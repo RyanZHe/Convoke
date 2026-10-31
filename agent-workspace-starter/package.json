@@ -1,0 +1,12 @@
+{
+  "name": "teammates-workspace-starter",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Local conversation-first prototype for a future Paperclip fork",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {"node": ">=20"}
+}
