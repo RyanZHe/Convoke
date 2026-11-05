@@ -71,6 +71,7 @@ test('plan usage API caches reads, supports refresh, retains stale reports, and 
   let calls = 0;
   const server = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', enabled: true, executablePath: process.execPath }, { id: 'claude', enabled: true, executablePath: process.execPath }] }),
     readPlanUsageImpl: async () => { if (++calls > 2) throw new Error('Offline'); return normalizeCodexUsage({ rateLimits }); },
+    readClaudePlanUsageImpl: async () => ({ runtimeId: 'claude', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', bucket: 'Claude', usedPercent: 50 }], source: 'Claude account usage' }),
     runLocalAgentImpl: async () => ({ content: 'Answer', runtimeId: 'claude', rateLimitEvents: [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.5 } }] }),
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));

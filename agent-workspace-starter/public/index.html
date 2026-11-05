@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#10131a" />
-  <title>Convoke — Your AI workspace</title>
+  <title>Convoke</title>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/app.js" type="module"></script>
 </head>
@@ -15,7 +15,7 @@
       <div class="side-section-head"><span>TEAMMATES</span><span class="muted-dot">●</span></div>
       <div id="agentList" class="nav-list"></div>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation">＋</button></div>
-      <div id="roomList" class="nav-list"></div>
+      <div id="roomList" class="nav-list"></div><details id="archivedRooms" class="archived-rooms"><summary>Archived <span id="archiveCount">0</span></summary><div id="archiveList" class="nav-list"></div></details>
       <div class="sidebar-bottom">
         <a href="#status" id="openStatus" class="nav-item settings-link"><span class="nav-icon">◉</span><span class="item-name">Agent status</span></a>
         <a href="#settings" id="openSettings" class="nav-item settings-link"><span class="nav-icon">⚙</span><span class="item-name">Settings</span></a>
@@ -50,7 +50,7 @@
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button>
         <div class="room-symbol" id="roomSymbol">#</div>
         <div class="room-ident"><h1 id="roomTitle">Product Lab</h1><span id="roomSubtitle">Group conversation</span></div>
-        <div class="header-actions"><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
+        <div class="header-actions"><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
       </header>
       <div class="thread" id="messages" aria-live="polite"></div>
       <div class="compose-area">
@@ -63,7 +63,12 @@
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
             <button class="mode" data-mode="delegate" type="button">Delegate</button>
           </div></div>
-          <div class="chat-runtime-picker" id="singleAgentPicker"><label for="chatRuntime">Local agent</label><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select><span id="chatRuntimeHint" role="status">Uses your CLI sign-in</span></div>
+          <div class="chat-runtime-picker" id="singleAgentPicker">
+            <label class="picker-field" id="askTeammateField" hidden><span>Teammate</span><select id="askTeammate"></select></label>
+            <label class="picker-field"><span>Agent</span><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select></label>
+            <label class="picker-field picker-model"><span>Model</span><select id="chatModel"><option value="">CLI default model</option></select><input id="chatCustomModel" class="picker-custom-model" placeholder="Enter model ID" maxlength="150" aria-label="Custom model ID" hidden></label>
+            <span id="chatRuntimeHint" role="status">Uses your CLI sign-in</span>
+          </div>
           <div class="compare-agent-picker" id="compareAgentPicker" hidden>
             <div class="compare-agent-heading"><span>Agents in this comparison</span><label class="sr-only" for="compareAddAgent">Add agent to comparison</label><select id="compareAddAgent"><option value="">Add agent…</option></select></div>
             <div id="compareAgentList" class="compare-agent-list" role="group" aria-label="Agents in this comparison"></div>
@@ -93,6 +98,7 @@
     <p id="planUsageUpdated" class="usage-updated" role="status">Checking plan usage…</p>
   </div>
   <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="form-label">Invite teammates</div><div id="roomParticipants" class="participant-choices"></div><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>
+<dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. External Paperclip tasks are kept.</p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

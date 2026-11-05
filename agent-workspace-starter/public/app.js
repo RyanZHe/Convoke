@@ -5,6 +5,8 @@ let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'product-room';
 let currentMode = 'discuss';
 let busy = false;
+let conversationMutation = false;
+let pendingDeleteId;
 let timer;
 let chatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
 let chatRuntimes = [];
@@ -113,6 +115,83 @@ async function loadChatModels() {
   try { chatModels = (await request('/api/chat/models')).models; if (state && !busy) renderCompareAgents(); }
   catch { /* Each agent still supports a default or a custom model ID. */ }
 }
+let chatModelSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatModelSelections = saved; } catch {}
+let askTeammateSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-ask-teammates')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) askTeammateSelections = saved; } catch {}
+function resolvedRuntime() {
+  if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
+  return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
+}
+// Model chosen in the composer for a runtime; falls back to that runtime's saved default.
+function chatModel(id = resolvedRuntime()?.id) {
+  if (!id) return '';
+  return chatModelSelections[id] ?? chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
+}
+function askTeammates() {
+  const selected = room();
+  return selected ? selected.participantIds.filter(id => teammate(id)?.enabled) : [];
+}
+function askTeammate() {
+  const ids = askTeammates();
+  const saved = askTeammateSelections[room()?.id];
+  return ids.includes(saved) ? saved : ids[0];
+}
+function renderSinglePicker() {
+  const runtime = resolvedRuntime();
+  const id = runtime?.id;
+  // Teammate: only meaningful in Ask, and only when there is more than one to choose from.
+  const teammates = askTeammates();
+  const teammateField = $('askTeammateField');
+  teammateField.hidden = currentMode !== 'ask' || teammates.length < 2;
+  const teammateSelect = $('askTeammate');
+  teammateSelect.replaceChildren();
+  for (const tid of teammates) { const option = child(teammateSelect, 'option', '', `${teammate(tid)?.icon || ''} ${teammate(tid)?.name || tid}`.trim()); option.value = tid; }
+  teammateSelect.value = askTeammate() || '';
+  teammateSelect.disabled = busy;
+  // Model: catalog for the resolved agent, plus CLI default and a custom ID.
+  const select = $('chatModel'); const custom = $('chatCustomModel');
+  const model = chatModel(id);
+  select.replaceChildren();
+  const defaults = child(select, 'option', '', id === 'cursor-agent' ? 'CLI default (billing varies)' : 'CLI default model'); defaults.value = '';
+  const choices = [...(id ? chatModels[id] || [] : [])];
+  if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
+  for (const choice of choices) { const option = child(select, 'option', '', choice.label); option.value = choice.id; }
+  if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
+  select.value = model;
+  select.disabled = busy || !runtime?.enabled;
+  if (select.value !== '__custom__') custom.hidden = true;
+  custom.disabled = busy;
+  $('chatRuntimeHint').textContent = runtime?.enabled
+    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model || 'CLI default model'}`
+    : 'Agent unavailable · check Status / Settings';
+}
+function saveChatModel(model) {
+  const id = resolvedRuntime()?.id; if (!id) return;
+  chatModelSelections[id] = model;
+  localStorage.setItem('convoke-chat-models', JSON.stringify(chatModelSelections));
+  renderSinglePicker(); renderInspector();
+}
+$('chatModel').onchange = () => {
+  const custom = $('chatCustomModel');
+  if ($('chatModel').value === '__custom__') { custom.hidden = false; custom.value = chatModel(); custom.focus(); return; }
+  saveChatModel($('chatModel').value);
+};
+$('chatCustomModel').addEventListener('input', () => $('chatCustomModel').setCustomValidity(''));
+$('chatCustomModel').addEventListener('keydown', event => {
+  if (event.key === 'Enter') { event.preventDefault(); $('chatCustomModel').blur(); }
+  if (event.key === 'Escape') { $('chatCustomModel').hidden = true; renderSinglePicker(); }
+});
+$('chatCustomModel').addEventListener('change', () => {
+  const value = $('chatCustomModel').value.trim();
+  if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
+  saveChatModel(value);
+});
+$('askTeammate').onchange = () => {
+  askTeammateSelections[room().id] = $('askTeammate').value;
+  localStorage.setItem('convoke-ask-teammates', JSON.stringify(askTeammateSelections));
+  renderInspector();
+};
 function compareAgentIds() {
   const saved = compareSelections[room().id] ?? room().compareSettings?.runtimeIds;
   return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : chatRuntimes.filter(r => r.enabled).map(r => r.id);
@@ -124,8 +203,10 @@ function changeCompareAgents(ids) {
   renderModes(); renderInspector();
 }
 function renderCompareAgents() {
+  if (!room()) return;
   const comparing = currentMode === 'compare';
-  $('singleAgentPicker').hidden = comparing;
+  $('singleAgentPicker').hidden = comparing || currentMode === 'delegate';
+  renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
   const list = $('compareAgentList'); list.replaceChildren();
@@ -139,13 +220,13 @@ function renderCompareAgents() {
     child(modelLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} model`);
     const modelSelect = child(modelLabel, 'select', 'compare-model-select');
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
-    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Options from Cursor CLI --list-models, saved settings, and custom model IDs.' }[id];
+    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
     modelSelect.disabled = busy || !runtime?.enabled;
-    const defaults = child(modelSelect, 'option', '', 'CLI default model'); defaults.value = '';
+    const defaults = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'CLI default (billing varies)' : 'CLI default model'); defaults.value = '';
     const choices = [...(chatModels[id] || [])];
-    if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: model });
+    if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
     for (const choice of choices) { const option = child(modelSelect, 'option', '', choice.label); option.value = choice.id; }
-    const custom = child(modelSelect, 'option', '', 'Custom model…'); custom.value = '__custom__';
+    const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
     modelSelect.value = model;
     const customInput = child(modelLabel, 'input', 'compare-custom-model');
     customInput.hidden = true; customInput.value = model; customInput.placeholder = 'Enter model ID'; customInput.maxLength = 150;
@@ -162,6 +243,7 @@ function renderCompareAgents() {
     customInput.oninput = () => customInput.setCustomValidity('');
     customInput.onchange = applyCustom;
     customInput.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); applyCustom(); } };
+    if (id === 'cursor-agent') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
     const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
@@ -187,12 +269,12 @@ function createAvatar(id) {
   node.textContent = agent?.icon || (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
   return node;
 }
-function room() { return state.conversations.find(c => c.id === currentRoomId) || state.conversations[0]; }
+function room() { return state.conversations.find(c => c.id === currentRoomId) || state.conversations.find(c => !c.archivedAt); }
 function setRoom(id) {
   if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
-  currentMode = room().type === 'group' ? 'discuss' : 'ask';
+  currentMode = room()?.type === 'group' ? 'discuss' : 'ask';
   render();
 }
 async function request(url, opts = {}) {
@@ -212,7 +294,7 @@ function renderNavigation() {
   for (const a of state.teammates) {
     if (!a.enabled) continue;
     const button = elem('button', 'nav-item');
-    const direct = state.conversations.find(c => c.type === 'direct' && c.participantIds[0] === a.id);
+    const direct = state.conversations.find(c => c.type === 'direct' && !c.archivedAt && c.participantIds[0] === a.id);
     if (direct?.id === currentRoomId) button.classList.add('active');
     button.append(createAvatar(a.id));
     const metadata = child(button, 'div', 'item-meta');
@@ -225,15 +307,24 @@ function renderNavigation() {
     agents.append(button);
   }
   const rooms = $('roomList'); rooms.replaceChildren();
-  for (const c of state.conversations.filter(c => c.type === 'group')) {
+  for (const c of state.conversations.filter(c => !c.archivedAt)) {
     const button = elem('button', 'nav-item');
     if (c.id === currentRoomId) button.classList.add('active');
-    child(button, 'div', 'nav-icon', '#');
+    child(button, 'div', 'nav-icon', c.type === 'group' ? '#' : '✦');
     const metadata = child(button, 'div', 'item-meta');
     child(metadata, 'span', 'item-name', c.title);
     child(metadata, 'span', 'item-sub', `${c.participantIds.length} teammates`);
     button.onclick = () => setRoom(c.id);
     rooms.append(button);
+  }
+  const archived = state.conversations.filter(c => c.archivedAt);
+  $('archiveCount').textContent = archived.length;
+  const archiveList = $('archiveList'); archiveList.replaceChildren();
+  for (const c of archived) {
+    const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : ''));
+    button.title = c.title;
+    child(button, 'span', 'nav-icon', '▤'); child(button, 'span', 'item-name', c.title);
+    button.onclick = () => setRoom(c.id);
   }
   const caps = $('connectionStatus'); caps.replaceChildren();
   child(caps, 'span', chatRuntimes.some(r => r.enabled) ? 'connected' : '', `Local agents ${chatRuntimes.filter(r => r.enabled).length} ●`);
@@ -255,6 +346,7 @@ function renderMessages({ preserveScroll = false } = {}) {
   const previousTop = messages.scrollTop;
   const atBottom = messages.scrollHeight - messages.clientHeight - previousTop < 70;
   messages.replaceChildren();
+  if (!room()) return;
   const items = state.messages.filter(m => m.conversationId === room().id);
   const operation = state.operations?.find(item => item.conversationId === room().id);
   const active = operation?.agents || [];
@@ -348,7 +440,59 @@ function renderModes() {
   if (selected.participantIds.includes('builder') && teammate('builder')?.enabled) assignee.value = 'builder';
   renderCompareAgents();
 }
-function render() { if (!state) return; renderNavigation(); renderModes(); renderInspector(); renderMessages(); renderPage(); }
+function render() {
+  if (!state) return;
+  const selected = room();
+  currentRoomId = selected?.id || null;
+  if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
+  else localStorage.removeItem('teammates-room');
+  renderNavigation(); renderPage();
+  $('archiveRoom').hidden = $('deleteRoom').hidden = !selected;
+  document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
+  $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
+  const running = state.operations?.some(operation => operation.conversationId === selected?.id);
+  $('archiveRoom').disabled = $('deleteRoom').disabled = busy || conversationMutation || running;
+  if (!selected) {
+    $('roomTitle').textContent = 'No conversation selected';
+    $('roomSubtitle').textContent = 'Create a conversation or open an archived one';
+    $('roomSymbol').textContent = '#'; $('messages').replaceChildren();
+    const empty = child($('messages'), 'div', 'empty');
+    child(empty, 'p', '', 'Start a conversation with a teammate, use + to create a room, or restore a conversation from Archived.');
+    $('participants').replaceChildren(); $('taskList').replaceChildren(); return;
+  }
+  renderModes(); renderInspector(); renderMessages();
+  if (selected.archivedAt) $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
+}
+$('archiveRoom').onclick = async () => {
+  const selected = room(); if (!selected || busy || conversationMutation) return;
+  const archived = !selected.archivedAt;
+  conversationMutation = true; render();
+  try {
+    await request('/api/conversations/' + selected.id, { method: 'PATCH', body: JSON.stringify({ archived }) });
+    if (archived) { currentRoomId = null; $('archivedRooms').open = true; }
+    toast(archived ? 'Conversation archived' : 'Conversation restored');
+  } catch (error) { toast(error.message); }
+  finally { conversationMutation = false; render(); }
+};
+$('deleteRoom').onclick = () => {
+  const selected = room(); if (!selected || busy || conversationMutation) return;
+  pendingDeleteId = selected.id;
+  $('deleteRoomDescription').textContent = 'Delete “' + selected.title + '”? This cannot be undone.';
+  $('deleteRoomDialog').showModal(); $('cancelDeleteRoom').focus();
+};
+$('cancelDeleteRoom').onclick = () => $('deleteRoomDialog').close();
+$('deleteRoomForm').onsubmit = async event => {
+  event.preventDefault(); if (!pendingDeleteId || conversationMutation) return;
+  conversationMutation = true; $('confirmDeleteRoom').disabled = true;
+  try {
+    await request('/api/conversations/' + pendingDeleteId, { method: 'DELETE' });
+    delete compareSelections[pendingDeleteId]; delete compareModelSelections[pendingDeleteId];
+    localStorage.setItem('teammates-compare-agents', JSON.stringify(compareSelections));
+    localStorage.setItem('convoke-compare-models', JSON.stringify(compareModelSelections));
+    currentRoomId = null; $('deleteRoomDialog').close(); toast('Conversation deleted');
+  } catch (error) { toast(error.message); }
+  finally { conversationMutation = false; $('confirmDeleteRoom').disabled = false; render(); }
+};
 function setBusy(value, message = '') {
   busy = value; $('sendButton').disabled = value; $('addRoom').disabled = value;
   $('chatRuntime').disabled = value;
@@ -375,7 +519,7 @@ async function pollChatProgress() {
 }
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
-  const body = $('draft').value.trim(); if (!body || busy) return;
+  const body = $('draft').value.trim(); if (!body || busy || !room() || room().archivedAt) return;
   if (currentMode === 'compare') {
     for (const input of document.querySelectorAll('.compare-custom-model:not([hidden])')) {
       if (!validModelId(input.value.trim())) { input.setCustomValidity('Enter a valid model ID.'); input.reportValidity(); return; }
@@ -385,13 +529,20 @@ $('composerForm').addEventListener('submit', async event => {
   const mode = currentMode;
   const assignee = $('assignee').value;
   const runtimeId = chatRuntimeId;
+  if (mode !== 'compare' && mode !== 'delegate' && !$('chatCustomModel').hidden) {
+    const value = $('chatCustomModel').value.trim();
+    if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
+    saveChatModel(value);
+  }
+  const model = mode === 'compare' || mode === 'delegate' ? '' : chatModel();
+  const teammateId = mode === 'ask' ? askTeammate() : undefined;
   const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
   const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
   if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   $('draft').value = '';
-  setBusy(true, mode === 'delegate' ? 'Creating a Paperclip task…' : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : `Waiting for ${chatRuntimeNames[runtimeId] || 'a local agent'}…`);
+  setBusy(true, mode === 'delegate' ? 'Creating a Paperclip task…' : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
   chatPollTimer = setInterval(refreshChatProgress, 500);
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, assignee, runtimeId, compareRuntimeIds, compareModels }) }); }
+  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, assignee, runtimeId, model, teammateId, compareRuntimeIds, compareModels }) }); }
   catch (error) { toast(error.message); }
   finally { clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress(); setBusy(false); render(); loadPlanUsage(true); }
 });
@@ -453,8 +604,7 @@ function updateChatRuntimes(result) {
   }
   if (!['auto', ...Object.keys(chatRuntimeNames)].includes(chatRuntimeId)) chatRuntimeId = 'auto';
   picker.value = chatRuntimeId;
-  const selected = chatRuntimeId === 'auto' ? available[0] : chatRuntimes.find(r => r.id === chatRuntimeId);
-  $('chatRuntimeHint').textContent = selected?.enabled ? `${selected.name} · ${selected.model || 'CLI default model'}` : 'Agent unavailable · check Status / Settings';
+  if (state) renderSinglePicker();
   if (state) { renderNavigation(); renderCompareAgents(); renderInspector(); }
 }
 $('chatRuntime').onchange = () => {
@@ -572,8 +722,8 @@ window.addEventListener('hashchange', () => { render(); if (location.hash === '#
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
-  if (!state.conversations.some(c => c.id === currentRoomId)) currentRoomId = state.conversations[0].id;
-  currentMode = room().type === 'group' ? 'discuss' : 'ask';
+  if (!state.conversations.some(c => c.id === currentRoomId)) currentRoomId = state.conversations.find(c => !c.archivedAt)?.id;
+  currentMode = room()?.type === 'group' ? 'discuss' : 'ask';
   render();
   loadChatRuntimes();
   loadChatModels();

@@ -20,6 +20,10 @@ export function parseCursorModels(stdout) {
   });
 }
 
+// Premium's included weekly pool covers these families; CLI availability alone
+// also includes separately billed third-party models. Keep discovered IDs/variants.
+export const isCursorPremiumModel = id => /^(?:(?:cursor-)?grok-4\.[567]|composer-2\.5)(?:-|$)/.test(id);
+
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile) }) {
   const models = { codex: [], claude: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku' }], 'cursor-agent': [] };
@@ -37,13 +41,13 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
         const command = agentCommand(runtime.executablePath, ['--list-models']);
         const childEnv = { ...env, NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
         const { stdout } = await execFileImpl(command.file, command.args, { cwd: os.tmpdir(), env: childEnv, windowsHide: true, windowsVerbatimArguments: command.windowsVerbatimArguments, timeout: 8000, maxBuffer: 256 * 1024 });
-        models['cursor-agent'] = parseCursorModels(stdout);
+        models['cursor-agent'] = parseCursorModels(stdout).filter(model => isCursorPremiumModel(model.id));
       } catch { /* Offline/unavailable catalogs still allow a custom model ID. */ }
     })(),
   ]);
   for (const id of CHAT_RUNTIME_IDS) {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
-    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: configured });
+    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured });
   }
   return models;
 }

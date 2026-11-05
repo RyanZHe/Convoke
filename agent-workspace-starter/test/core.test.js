@@ -103,6 +103,6 @@ test('UI assets are served without an external build step', async () => {
   try {
     const response = await fetch(`http://127.0.0.1:${app.address().port}/`);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /Convoke — Your AI workspace/);
+    assert.match(await response.text(), /<title>Convoke<\/title>/);
   } finally { app.close(); }
 });
