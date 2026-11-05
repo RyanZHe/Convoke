@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, session } from 'electron';
+import { app, BrowserWindow, dialog, Menu, session, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -205,8 +205,10 @@ async function openWindow() {
       if (!document.getElementById('planUsage').matches(':popover-open')) throw new Error('Plan usage is inaccessible with both panels collapsed');
       const codexBars = [...document.querySelectorAll('.usage-card[data-usage-agent="codex"] progress')].map(bar => bar.value);
       if (JSON.stringify(codexBars) !== '[39,6]') throw new Error('Plan usage percentages are incorrect');
-      const cursor = document.querySelector('.usage-card[data-usage-agent="cursor-agent"]');
-      if (!cursor.textContent.includes('not exposed') || cursor.querySelector('progress')) throw new Error('Unavailable plan usage was displayed as a measured percentage');
+      for (const [id, expected] of [['claude', 25], ['cursor-agent', 12]]) {
+        const card = document.querySelector('.usage-card[data-usage-agent="' + id + '"]');
+        if (card.querySelector('progress')?.value !== expected || !card.textContent.includes('account usage')) throw new Error('Direct subscription quota did not render for ' + id);
+      }
       document.getElementById('toggleUsage').click();
       document.getElementById('toggleInfo').click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');
@@ -230,6 +232,35 @@ async function openWindow() {
       const header = document.querySelector('#chatPage .chat-header').getBoundingClientRect();
       const composer = document.querySelector('.compose-area').getBoundingClientRect();
       if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));
+    })()`);
+    await window.webContents.executeJavaScript(`(async () => {
+      const waitFor = async (check) => {
+        const deadline = Date.now() + 5000;
+        while (!check()) {
+          if (Date.now() > deadline) throw new Error('Conversation action did not complete');
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+      };
+      document.getElementById('archiveRoom').click();
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 1);
+      document.querySelector('#archiveList button').click();
+      if (document.getElementById('archiveRoom').textContent !== 'Restore' || !document.querySelector('.compose-area').hidden) throw new Error('Archive did not open read-only');
+      document.getElementById('archiveRoom').click();
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 0);
+      if (document.querySelector('.compose-area').hidden) throw new Error('Restore did not enable composer');
+      document.getElementById('deleteRoom').click();
+      if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
+      document.getElementById('cancelDeleteRoom').click();
+      if (document.getElementById('roomTitle').textContent !== 'Product Lab') throw new Error('Cancel deleted conversation');
+      document.getElementById('deleteRoom').click();
+      document.getElementById('deleteRoomForm').requestSubmit();
+      await waitFor(() => !document.getElementById('deleteRoomDialog').open);
+      document.getElementById('deleteRoom').click();
+      document.getElementById('deleteRoomForm').requestSubmit();
+      await waitFor(() => document.getElementById('roomTitle').textContent === 'No conversation selected');
+      document.querySelector('#agentList button').click();
+      await waitFor(() => document.getElementById('roomTitle').textContent === 'Manager');
+      if (document.querySelector('.compose-area').hidden) throw new Error('Cannot start chat after deleting all conversations');
     })()`);
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
@@ -255,7 +286,10 @@ if (!app.requestSingleInstanceLock()) {
     }
     const accessToken = randomBytes(32).toString('hex');
     server = createApp({ env: { ...process.env, DATA_FILE: dataFile }, accessToken,
+      decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
       ...(smokeTest ? {
+        readClaudePlanUsageImpl: async () => ({ runtimeId: 'claude', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', bucket: 'Claude', usedPercent: 25, resetsAt: new Date(Date.now() + 3600000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Claude account usage' }),
+        readCursorPlanUsageImpl: async () => ({ runtimeId: 'cursor-agent', status: 'available', windows: [{ id: 'total', label: 'Monthly included', bucket: 'Cursor', usedPercent: 12, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Cursor account usage' }),
         readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),
         discoverChatModelsImpl: async () => ({ codex: [{ id: 'test-codex-choice', label: 'Test Codex model' }], claude: [{ id: 'sonnet', label: 'Sonnet' }], 'cursor-agent': [{ id: 'test-cursor-choice', label: 'Test Cursor model' }] }),
         detectRuntimesImpl: async () => ({ platform: process.platform, scannedAt: new Date().toISOString(), runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), installed: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), selected: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), executablePath: ['codex', 'claude', 'cursor-agent'].includes(runtime.id) ? process.execPath : null, configuredPath: '' })) }),

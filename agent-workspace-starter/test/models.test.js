@@ -15,12 +15,12 @@ test('model discovery uses visible cached Codex models and read-only Cursor cata
     },
     execFileImpl: async (file, args, options) => {
       command = { file, args, options };
-      return { stdout: '\u001b[32mcursor-model\u001b[0m - Cursor Model (current)\nother-model - Other Model\n' };
+      return { stdout: '\u001b[32mcomposer-2.5\u001b[0m - Composer 2.5 (current)\ngrok-4.7-medium - Grok 4.7 Medium\ncursor-grok-4.6-high-fast - Grok 4.6 Fast\ncursor-grok-4.5-high - Grok 4.5\nclaude-opus-5 - Claude Opus 5\ngpt-5.6-sol-high - GPT Sol\ngemini-3.1-pro - Gemini Pro\nauto - Auto\ngrok-4.50 - Future model\n' };
     },
   });
   assert.deepEqual(models.codex.map(model => model.id), ['configured-model', 'cached-model']);
   assert.deepEqual(models.claude.map(model => model.id), ['sonnet', 'opus', 'haiku']);
-  assert.deepEqual(models['cursor-agent'], [{ id: 'cursor-model', label: 'Cursor Model' }, { id: 'other-model', label: 'Other Model' }]);
+  assert.deepEqual(models['cursor-agent'], [{ id: 'composer-2.5', label: 'Composer 2.5' }, { id: 'grok-4.7-medium', label: 'Grok 4.7 Medium' }, { id: 'cursor-grok-4.6-high-fast', label: 'Grok 4.6 Fast' }, { id: 'cursor-grok-4.5-high', label: 'Grok 4.5' }]);
   assert.deepEqual(command.args, ['--list-models']);
   assert.equal(command.options.env.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(command.options.windowsHide, true);

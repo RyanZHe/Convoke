@@ -68,9 +68,10 @@ export function mentionedParticipants(text, participantIds) {
   const mentions = [...String(text).matchAll(/@([a-z][\w-]*)\b/gi)].map(m => m[1].toLowerCase());
   return TEAMMATES.filter(a => participantIds.includes(a.id) && mentions.includes(a.id)).map(a => a.id);
 }
-export function discussionTargets(room, text, mode = 'discuss') {
+export function discussionTargets(room, text, mode = 'discuss', preferredId) {
   const mentioned = mentionedParticipants(text, room.participantIds);
-  if (mode === 'ask') return [mentioned[0] || room.participantIds[0]];
+  const preferred = room.participantIds.includes(preferredId) ? preferredId : null;
+  if (mode === 'ask') return [mentioned[0] || preferred || room.participantIds[0]];
   return (mentioned.length ? mentioned : room.participantIds).slice(0, MAX_GROUP_REPLIES);
 }
 export class Store {

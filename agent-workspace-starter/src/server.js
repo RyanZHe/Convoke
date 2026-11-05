@@ -7,8 +7,9 @@ import { buildAgentMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, selectChatRuntime, createLocalRunner } from './local-agents.js';
 import { paperclipConfig, paperclipRequest, createPaperclipTask } from './paperclip.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
-import { discoverChatModels, validateCompareModels } from './models.js';
+import { discoverChatModels, validateCompareModels, validModelId } from './models.js';
 import { readCodexPlanUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
+import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, '..', 'public');
@@ -50,7 +51,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   store.save();
   return message;
 }
-async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, runtimeId, compareRuntimeIds, compareModels, detectRuntimesImpl, runLocalAgent, signal, turnId, operation }) {
+async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, runtimeId, model, teammateId, compareRuntimeIds, compareModels, detectRuntimesImpl, runLocalAgent, signal, turnId, operation }) {
   const roomId = room.id;
   const agents = configuredAgents(store.data);
   if (mode === 'delegate') {
@@ -67,7 +68,9 @@ async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, 
     return;
   }
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
-  const selectedRuntime = mode === 'compare' ? null : selectChatRuntime(runtimes, runtimeId);
+  const pickedRuntime = mode === 'compare' ? null : selectChatRuntime(runtimes, runtimeId);
+  // An explicit model from the composer overrides the runtime's saved default for this turn only.
+  const selectedRuntime = pickedRuntime && model ? { ...pickedRuntime, model } : pickedRuntime;
   const run = async (runtime, messages) => {
     const agent = { runtimeId: runtime.id, runtimeName: runtime.name, model: null, requestedModel: runtime.model || null };
     const recordUsage = events => {
@@ -121,9 +124,10 @@ async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, 
   }
   const availableRoom = { ...room, participantIds: room.participantIds.filter(id => agents.find(a => a.id === id)?.enabled) };
   const mentions = [...body.matchAll(/@([a-z][\w-]*)\b/gi)].map(m => m[1].toLowerCase());
+  if (mode === 'ask' && teammateId && !availableRoom.participantIds.includes(teammateId)) throw new Error('Selected teammate is not available in this conversation.');
   if (agents.some(a => !a.enabled && room.participantIds.includes(a.id) && mentions.includes(a.id))) throw new Error('A mentioned teammate is disabled. Enable them in Settings to get a reply.');
   if (!availableRoom.participantIds.length) throw new Error('No available teammates in this conversation. Enable a teammate in Settings.');
-  const targets = discussionTargets(availableRoom, body, mode);
+  const targets = discussionTargets(availableRoom, body, mode, teammateId);
   const errors = [];
   for (const target of targets) {
     const context = conversationContext(store.data, roomId, 16);
@@ -138,7 +142,7 @@ async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, 
   }
   if (errors.length) throw new Error(errors.join('; '));
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, accessToken, runLocalAgentImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const runner = createLocalRunner();
   const runningRooms = new Set();
@@ -146,6 +150,26 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const getState = () => ({ ...responseState(storage, env), operations: [...operations.values()] });
   let modelCatalog;
   let codexUsage, codexUsageTask, codexUsageCheckedAt = 0;
+  const subscriptionUsage = new Map();
+  async function getSubscriptionUsage(runtime, id, refresh) {
+    if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${id === 'claude' ? 'Claude Code' : 'Cursor Agent'} in Settings to check its plan.`); }
+    const cached = subscriptionUsage.get(id) || { checkedAt: 0 };
+    subscriptionUsage.set(id, cached);
+    if (!cached.task && (refresh || Date.now() - cached.checkedAt > 60000)) {
+      const reader = id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+      cached.task = Promise.resolve().then(() => reader({ env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
+        cached.value = result;
+      }).catch(cause => {
+        // Retain measurements only for a temporary failure of the same credential/account.
+        const retain = ['network', 'rate_limit', 'response'].includes(cause.code) && cause.accountKey && cause.accountKey === cached.value?.accountKey && cached.value?.windows?.length;
+        const reason = ['credentials', 'auth', 'network', 'rate_limit', 'response'].includes(cause.code) ? cause.message : 'Could not check subscription usage. Try Refresh.';
+        cached.value = retain ? { ...cached.value, stale: true, reason: `${reason} Showing last reported usage.` } : unavailableUsage(id, reason);
+      }).finally(() => { cached.checkedAt = Date.now(); cached.task = null; });
+    }
+    await cached.task;
+    const { accountKey, ...publicValue } = cached.value;
+    return publicValue;
+  }
   async function getCodexUsage(runtime, refresh) {
     if (!runtime?.enabled) return unavailableUsage('codex', 'Enable Codex in Settings to check its plan.');
     if (!codexUsageTask && (refresh || !codexUsage || Date.now() - codexUsageCheckedAt > 60000)) {
@@ -178,9 +202,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'GET' && pathname === '/api/state') return respond(res, 200, getState());
       if (req.method === 'GET' && pathname === '/api/usage') {
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-        const codex = await getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), url.searchParams.get('refresh') === '1');
-        const claude = storage.data.planUsage?.claude || unavailableUsage('claude', 'Plan usage appears here when a Claude reply reports rate limits.');
-        const cursor = unavailableUsage('cursor-agent', 'Subscription usage is not exposed by the connected Cursor CLI. Check Cursor account usage.');
+        const refresh = url.searchParams.get('refresh') === '1';
+        const [codex, claude, cursor] = await Promise.all([
+          getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
+          getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
+          getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
+        ]);
         return respond(res, 200, { agents: [codex, claude, cursor] });
       }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
@@ -219,6 +246,24 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         return respond(res, 201, { room, state: responseState(storage, env) });
       }
+      const conversationMatch = pathname.match(/^\/api\/conversations\/([\w-]+)$/);
+      if (conversationMatch && ['PATCH', 'DELETE'].includes(req.method)) {
+        const room = storage.data.conversations.find(c => c.id === conversationMatch[1]);
+        if (!room) return respond(res, 404, { error: 'Conversation not found' });
+        const payload = req.method === 'PATCH' ? await readBody(req) : null;
+        if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving or deleting this conversation.' });
+        if (req.method === 'PATCH') {
+          if (typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
+          room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+        } else {
+          storage.data.conversations = storage.data.conversations.filter(c => c.id !== room.id);
+          storage.data.messages = storage.data.messages.filter(m => m.conversationId !== room.id);
+          // Remove local links only; Paperclip owns the external tasks.
+          storage.data.tasks = storage.data.tasks.filter(t => t.conversationId !== room.id);
+        }
+        storage.save();
+        return respond(res, 200, { state: getState() });
+      }
       const settingsMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/compare-settings$/);
       if (req.method === 'PUT' && settingsMatch) {
         const conversation = getRoom(storage, settingsMatch[1]);
@@ -231,9 +276,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       const match = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages$/);
       if (req.method === 'POST' && match) {
         const room = getRoom(storage, match[1]);
-        const { body, mode = 'ask', assignee = 'builder', runtimeId = 'auto', compareRuntimeIds, compareModels: requestedModels } = await readBody(req);
+        const { body, mode = 'ask', assignee = 'builder', runtimeId = 'auto', model = '', teammateId, compareRuntimeIds, compareModels: requestedModels } = await readBody(req);
+        if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
+        if (!validModelId(model)) throw new Error('Choose a valid model ID.');
+        if (teammateId !== undefined && (typeof teammateId !== 'string' || !room.participantIds.includes(teammateId))) throw new Error('Selected teammate is not in this conversation.');
         if (mode === 'compare' && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error('Choose at least two different supported agents for Compare.');
         const compareModels = mode === 'compare' ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
         if (runningRooms.has(room.id)) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
@@ -246,7 +294,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [] };
         operations.set(room.id, operation);
         try {
-          await executeMode({ store: storage, env, room, body, mode, assignee, fetchImpl, runtimeId, compareRuntimeIds, compareModels, detectRuntimesImpl, runLocalAgent: runLocalAgentImpl || runner.run, signal: controller.signal, turnId: turn.id, operation });
+          await executeMode({ store: storage, env, room, body, mode, assignee, fetchImpl, runtimeId, model: mode === 'compare' ? '' : model, teammateId: mode === 'ask' ? teammateId : undefined, compareRuntimeIds, compareModels, detectRuntimesImpl, runLocalAgent: runLocalAgentImpl || runner.run, signal: controller.signal, turnId: turn.id, operation });
           operations.delete(room.id);
           return respond(res, 200, { state: responseState(storage, env) });
         } catch (err) {

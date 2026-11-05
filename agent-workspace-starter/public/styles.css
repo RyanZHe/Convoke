@@ -89,3 +89,14 @@ html,body{height:100%;overflow:hidden}
 @media(max-width:1150px){.shell{--left-width:230px;--right-width:0px}}
 @media(max-width:700px){.shell{--left-width:64px}.usage-button span{display:none}.chat-header{gap:9px}.header-actions{gap:7px}.usage-button{padding:7px;font-size:10px}.chat-header .room-symbol{display:none}}
 @media(max-height:720px){.thread{padding-block:16px}.composer textarea{min-height:56px;padding-top:10px}.compose-area{padding-top:6px;padding-bottom:8px}.footnote{display:none}}
+
+.archived-rooms{margin-top:20px;min-height:32px}.archived-rooms summary{cursor:pointer;padding:8px 12px;color:#9ca8be;font-size:12px}.archived-rooms summary span{float:right}.danger-button{color:#ffd1d1;background:#65393f}.danger-button:hover{background:#81454d}#deleteRoomDialog p{font-size:13px;line-height:1.6;color:#b8c2d3}.sidebar{overflow-y:auto}.header-actions{flex-wrap:wrap;gap:7px}@media(max-width:700px){.archived-rooms summary{font-size:10px;padding:8px 0}.header-actions .secondary-button{font-size:10px;padding:7px}.chat-header{flex-wrap:wrap}}
+
+.chat-runtime-picker{align-items:flex-end;gap:10px 12px}
+.picker-field{display:flex;flex-direction:column;gap:5px;min-width:0;flex:0 1 180px}
+.picker-field[hidden]{display:none}
+.picker-field>span{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:#7f8ca3}
+.picker-field select,.picker-custom-model{width:100%;min-width:0;background:#111720;color:#e7eaf1;border:1px solid #364154;border-radius:7px;padding:7px;font-size:12px}
+.picker-field select:focus-visible,.picker-custom-model:focus-visible{outline:2px solid #7c6cf0;outline-offset:1px}
+.picker-model{flex-basis:220px}
+#chatRuntimeHint{flex:1 1 160px;align-self:center;padding-top:14px}

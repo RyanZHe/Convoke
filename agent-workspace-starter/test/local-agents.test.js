@@ -129,6 +129,22 @@ test('explicit local routing preserves context and returns CLI failures without 
   }, [runtime('codex')], async () => { throw new Error('Please sign in'); });
 });
 
+test('Ask honors the picked teammate and model; @mentions still win', async () => {
+  await withApi(async ({ calls, send, store }) => {
+    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', model: 'opus', teammateId: 'researcher' })).status, 200);
+    assert.equal(calls[0].runtime.id, 'claude');
+    assert.equal(calls[0].runtime.model, 'opus');
+    assert.equal(store.data.messages.at(-1).senderId, 'researcher');
+    assert.equal(store.data.messages.at(-1).requestedModel, 'opus');
+    assert.equal((await send({ body: '@Builder hi', mode: 'ask', teammateId: 'researcher' })).status, 200);
+    assert.equal(store.data.messages.at(-1).senderId, 'builder');
+    assert.equal(calls[1].runtime.model, undefined);
+    assert.equal((await send({ body: 'hi', mode: 'ask', model: 'bad model!' })).status, 400);
+    assert.equal((await send({ body: 'hi', mode: 'ask', teammateId: 'nobody' })).status, 400);
+    assert.equal(calls.length, 2);
+  });
+});
+
 test('Compare and Synthesize use available local CLIs and require two independent agents', async () => {
   await withApi(async ({ send, calls, store }) => {
     assert.equal((await send({ body: 'Compare plans', mode: 'compare' })).status, 200);
