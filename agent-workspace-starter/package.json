@@ -1,12 +1,55 @@
 {
-  "name": "teammates-workspace-starter",
+  "name": "convoke-workspace",
   "version": "0.1.0",
   "type": "module",
   "private": true,
+  "main": "desktop/main.js",
   "description": "Local conversation-first prototype for a future Paperclip fork",
   "scripts": {
-    "start": "node src/server.js",
-    "test": "node --test test/*.test.js"
+    "start": "electron .",
+    "start:web": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "test:desktop": "electron . --smoke-test",
+    "pack": "electron-builder --dir",
+    "dist:win": "electron-builder --win nsis",
+    "dist:mac": "electron-builder --mac dmg zip"
   },
-  "engines": {"node": ">=20"}
+  "engines": {
+    "node": ">=22"
+  },
+  "build": {
+    "appId": "com.convoke.workspace",
+    "productName": "Convoke",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "desktop/**",
+      "src/**",
+      "public/**",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "dompurify": "^3.4.17",
+    "marked": "^18.1.3"
+  }
 }

@@ -42,9 +42,22 @@ test('manual paths take precedence and missing overrides never fall back to anot
   assert.match(result.runtimes.find(r => r.id === 'claude').error, /missing/);
 }));
 
+test('discovers native Windows Cursor CLI outside the inherited PATH', { skip: process.platform !== 'win32' }, async () => fixture(async dir => {
+  const cursorDir = path.join(dir, 'cursor-agent');
+  await mkdir(cursorDir);
+  await writeFile(path.join(cursorDir, 'agent.ps1'), 'not used');
+  await writeFile(path.join(cursorDir, 'agent.cmd'), 'not launched');
+  const result = await detectRuntimes({ env: { LOCALAPPDATA: dir }, home: dir, platform: 'win32' });
+  const cursor = result.runtimes.find(runtime => runtime.id === 'cursor-agent');
+  assert.equal(cursor.executablePath, path.join(cursorDir, 'agent.cmd'));
+  assert.equal(cursor.enabled, true);
+}));
+
 test('validates runtime IDs, booleans, absolute executable paths, and permits all disabled', () => {
   const settings = RUNTIMES.map(r => ({ id: r.id, enabled: false, executablePath: '' }));
   assert.equal(Object.keys(validateRuntimeSettings(settings)).length, RUNTIMES.length);
+  assert.equal(validateRuntimeSettings(settings.map(r => ({ ...r, model: 'test-model-v1' }))).codex.model, 'test-model-v1');
+  assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, model: '--model evil & command' }))), /Model must/);
   assert.throws(() => validateRuntimeSettings(settings.slice(1)));
   assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, id: 'unknown' }))));
   assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, executablePath: 'relative-path' }))));
@@ -65,6 +78,10 @@ test('runtime API rescans, persists preferences after reload, and rejects missin
     const put = body => fetch(base + '/api/settings/runtimes', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     assert.equal((await put({ runtimes })).status, 200);
     assert.equal(new Store(filename).data.runtimeSettings.codex.enabled, false);
+    runtimes[0].model = 'test-model-v1';
+    const savedModels = await (await put({ runtimes })).json();
+    assert.equal(savedModels.runtimes.find(r => r.id === 'codex').model, 'test-model-v1');
+    assert.equal(new Store(filename).data.runtimeSettings.codex.model, 'test-model-v1');
     runtimes[0].executablePath = path.join(dir, executableName('missing'));
     assert.equal((await put({ runtimes })).status, 400);
     assert.equal(store.data.runtimeSettings.codex.executablePath, '');
