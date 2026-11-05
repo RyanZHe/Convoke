@@ -26,6 +26,8 @@ export function validateRuntimeSettings(runtimes, platform = process.platform) {
     if (executablePath.length > 2048 || /[\0\r\n]/.test(executablePath) || (executablePath && !paths.isAbsolute(executablePath))) throw new Error('Executable paths must be absolute file paths');
     if (platform === 'win32' && executablePath && !/\.(exe|cmd|bat)$/i.test(executablePath)) throw new Error('Choose an .exe, .cmd, or .bat executable');
     settings[runtime.id] = { enabled: runtime.enabled, executablePath };
+    if (runtime.model !== undefined && (typeof runtime.model !== 'string' || runtime.model.length > 150 || (runtime.model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(runtime.model)))) throw new Error('Model must be a model ID using letters, numbers, dots, colons, slashes, underscores, or hyphens');
+    if (runtime.model) settings[runtime.id].model = runtime.model;
   }
   return settings;
 }
@@ -53,6 +55,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
     const override = preference?.executablePath || '';
     const directories = [...pathDirs, ...common];
     if (runtime.id === 'codex') directories.push(...codexBins);
+    if (windows && local && runtime.id === 'cursor-agent') directories.push(paths.join(local, 'cursor-agent'));
     if (windows && local && runtime.kind === 'desktop') {
       const folder = runtime.id === 'cursor' ? 'cursor' : 'Antigravity';
       directories.push(paths.join(local, 'Programs', folder, 'bin'), paths.join(local, 'Programs', folder, 'resources', 'app', 'bin'), paths.join(local, 'Programs', folder));
@@ -71,7 +74,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
       }
     }
     if (override && !executablePath) error = 'The configured file is missing or not executable.';
-    return { ...runtime, installed: Boolean(executablePath), executablePath, configuredPath: override, enabled: Boolean(executablePath) && (preference?.enabled ?? true), selected: preference?.enabled ?? Boolean(executablePath), source: override ? 'manual' : 'automatic', error: executablePath ? null : error };
+    return { ...runtime, model: preference?.model || null, installed: Boolean(executablePath), executablePath, configuredPath: override, enabled: Boolean(executablePath) && (preference?.enabled ?? true), selected: preference?.enabled ?? Boolean(executablePath), source: override ? 'manual' : 'automatic', error: executablePath ? null : error };
   }));
   return { runtimes, scannedAt: new Date().toISOString(), platform };
 }

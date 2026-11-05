@@ -23,7 +23,7 @@ export function updateAgentSettings(data, agents) {
       clean[field] = agent[field].trim();
       if ((!clean[field] && field !== 'model') || clean[field].length > max) throw new Error(`Provide ${field} (max ${max} characters)`);
     }
-    if (clean.model && !/^[a-zA-Z0-9_.:/-]+$/.test(clean.model)) throw new Error('Use a valid OpenRouter model ID');
+    if (clean.model && !/^[a-zA-Z0-9_.:/-]+$/.test(clean.model)) throw new Error('Use a valid model ID');
     settings[agent.id] = clean;
   }
   if (!Object.values(settings).some(a => a.enabled)) throw new Error('Keep at least one teammate available');
@@ -40,7 +40,7 @@ export function seededData() {
       { id: 'manager-dm', type: 'direct', title: 'Manager', participantIds: ['manager'], createdAt: now },
     ],
     messages: [
-      { id: randomUUID(), conversationId: 'product-room', senderId: 'system', kind: 'info', body: 'Product Lab is ready. Try @Builder, Discuss, Compare, Fusion or Delegate. Live model execution requires an OpenRouter API key.', createdAt: now },
+      { id: randomUUID(), conversationId: 'product-room', senderId: 'system', kind: 'info', body: 'Product Lab is ready. Choose a local agent below and try Ask or Discuss. Sign in through the agent’s own CLI. No OpenRouter key is needed.', createdAt: now },
     ],
     tasks: [],
   };
@@ -79,6 +79,11 @@ export class Store {
     fs.mkdirSync(path.dirname(filename), { recursive: true });
     if (fs.existsSync(filename)) {
       this.data = JSON.parse(fs.readFileSync(filename, 'utf8'));
+      for (const message of this.data.messages) {
+        if (message.senderId === 'system' && message.kind === 'info' && message.body === 'Product Lab is ready. Try @Builder, Discuss, Compare, Fusion or Delegate. Live model execution requires an OpenRouter API key.') {
+          message.body = 'Product Lab is ready. Choose a local agent below and try Ask or Discuss. Sign in through the agent’s own CLI. No OpenRouter key is needed.';
+        }
+      }
     } else {
       this.data = seededData();
       this.save();

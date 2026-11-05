@@ -1,4 +1,4 @@
-# Teammates — Product Requirements & Implementation Plan
+# Convoke — Product Requirements & Implementation Plan
 
 > Status: v0.1, October 30, 2026. This is a proposed **chat-first extension** to Paperclip, not an official Paperclip feature or a completed fork.
 

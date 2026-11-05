@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { seededData, newConversation, addMessage, mentionedParticipants, discussionTargets } from '../src/core.js';
-import { buildAgentMessages, compareModelsFromEnv, callOpenRouter } from '../src/providers.js';
+import { buildAgentMessages } from '../src/providers.js';
 import { createPaperclipTask } from '../src/paperclip.js';
 import { createApp } from '../src/server.js';
 
@@ -26,18 +26,6 @@ test('@mentions target only listed participants; rounds bounded', () => {
   assert.deepEqual(discussionTargets(room, '@Builder and @Researcher', 'ask'), ['builder']);
 });
 
-test('OpenRouter Fusion uses real model slug and forced tool call', async () => {
-  let request;
-  const fakeFetch = async (url, opts) => {
-    request = { url, headers: opts.headers, payload: JSON.parse(opts.body) };
-    return { ok: true, json: async () => ({ choices: [{ message: { content: 'Synthesized answer' } }], model: 'provider/judge' }) };
-  };
-  const result = await callOpenRouter({ model: 'openrouter/fusion', messages: [{ role: 'user', content: 'Compare X and Y' }], apiKey: 'redacted', fetchImpl: fakeFetch, forceFusion: true });
-  assert.equal(request.payload.model, 'openrouter/fusion');
-  assert.equal(request.payload.tool_choice, 'required');
-  assert.equal(result.content, 'Synthesized answer');
-});
-
 test('Paperclip bridge builds assigned task with an origin link', async () => {
   let called;
   const fakeFetch = async (url, opts) => {
@@ -52,33 +40,32 @@ test('Paperclip bridge builds assigned task with an origin link', async () => {
   assert.match(called.url, /companies\/company-1\/issues/);
 });
 
-test('API persists user message and refuses to invent live AI replies without credentials', async () => {
-  const app = createApp({ store: mockStore(), env: {} });
+test('API persists messages and gives actionable errors when no local agent is enabled', async () => {
+  const app = createApp({ store: mockStore(), env: {}, detectRuntimesImpl: async () => ({ runtimes: [] }) });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
   try {
     const base = `http://127.0.0.1:${app.address().port}`;
     const result = await fetch(`${base}/api/conversations/product-room/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: '@Builder how would you implement it?', mode: 'discuss' }) });
     assert.equal(result.status, 424);
     const data = await result.json();
-    assert.match(data.error, /OPENROUTER_API_KEY/);
+    assert.match(data.error, /No enabled local chat agent/);
     assert.equal(data.state.messages.filter(m => m.senderId === 'you').length, 1);
     assert.equal(data.state.messages.filter(m => m.senderId === 'builder').length, 0);
   } finally { app.close(); }
 });
 
-test('model selection is explicit and limited', () => {
-  assert.deepEqual(compareModelsFromEnv('x,y,x,z,w'), ['x', 'y', 'z']);
+test('teammate prompts preserve their role', () => {
   assert.match(buildAgentMessages('builder', 'you: Hello')[0].content, /Builder/);
 });
 
-test('group discussions call only the mentioned model and append a real attributed answer', async () => {
+test('group discussions call a local agent without any API key and attribute the answer', async () => {
   const store = mockStore();
   const requests = [];
-  const fakeFetch = async (url, opts) => {
-    requests.push(JSON.parse(opts.body));
-    return { ok: true, json: async () => ({ model: 'test/model', choices: [{ message: { content: 'I suggest a smaller scope.' } }] }) };
+  const runLocalAgentImpl = async options => {
+    requests.push(options);
+    return { content: 'I suggest a smaller scope.', runtimeId: options.runtime.id, runtimeName: options.runtime.name };
   };
-  const app = createApp({ store, env: { OPENROUTER_API_KEY: 'redacted' }, fetchImpl: fakeFetch });
+  const app = createApp({ store, env: {}, runLocalAgentImpl, detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, executablePath: '/codex' }] }) });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
   try {
     const base = `http://127.0.0.1:${app.address().port}`;
@@ -87,6 +74,8 @@ test('group discussions call only the mentioned model and append a real attribut
     const payload = await response.json();
     assert.equal(requests.length, 1);
     assert.match(requests[0].messages[0].content, /software engineer/);
+    assert.equal(requests[0].runtime.id, 'codex');
+    assert.equal(payload.state.messages.find(m => m.senderId === 'builder')?.runtimeId, 'codex');
     assert.equal(payload.state.messages.find(m => m.senderId === 'builder')?.body, 'I suggest a smaller scope.');
     assert.equal(payload.state.messages.filter(m => m.senderId === 'researcher').length, 0);
   } finally { app.close(); }
@@ -114,6 +103,6 @@ test('UI assets are served without an external build step', async () => {
   try {
     const response = await fetch(`http://127.0.0.1:${app.address().port}/`);
     assert.equal(response.status, 200);
-    assert.match(await response.text(), /Teammates — Your AI workspace/);
+    assert.match(await response.text(), /Convoke — Your AI workspace/);
   } finally { app.close(); }
 });

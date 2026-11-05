@@ -4,40 +4,53 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <meta name="theme-color" content="#10131a" />
-  <title>Teammates — Your AI workspace</title>
+  <title>Convoke — Your AI workspace</title>
   <link rel="stylesheet" href="/styles.css" />
   <script src="/app.js" type="module"></script>
 </head>
 <body>
   <div class="shell">
-    <aside class="sidebar">
-      <div class="brand"><span class="brandmark">✳</span><span>teammates<span class="brand-sub">labs</span></span></div>
+    <aside class="sidebar" id="sidebar">
+      <div class="brand"><span class="brandmark">✳</span><span>Convoke</span></div>
       <div class="side-section-head"><span>TEAMMATES</span><span class="muted-dot">●</span></div>
       <div id="agentList" class="nav-list"></div>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation">＋</button></div>
       <div id="roomList" class="nav-list"></div>
       <div class="sidebar-bottom">
+        <a href="#status" id="openStatus" class="nav-item settings-link"><span class="nav-icon">◉</span><span class="item-name">Agent status</span></a>
         <a href="#settings" id="openSettings" class="nav-item settings-link"><span class="nav-icon">⚙</span><span class="item-name">Settings</span></a>
         <div class="env-card"><span class="env-icon">◈</span><div><strong>Local workspace</strong><small>Early functional prototype</small></div></div>
         <div id="connectionStatus" class="connection"></div>
       </div>
     </aside>
+    <main class="settings-panel" id="statusPage" hidden aria-labelledby="statusTitle">
+      <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button><div class="room-symbol">◉</div><div class="room-ident"><h1 id="statusTitle">Agent status</h1><span>Local agents on this computer</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
+      <div class="settings-content">
+        <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / STATUS</span><h2>Your local agents.</h2><p>See which agents are installed and enabled for this workspace.</p></div>
+        <div class="settings-section-title"><h3 id="agentStatusSummary">Checking availability…</h3><button id="refreshAgentStatus" type="button" class="secondary-button">Refresh ↻</button></div>
+        <p id="agentStatusScan" class="settings-help" role="status" aria-live="polite">Checking local installations…</p>
+        <div class="runtime-notice">Chat supports Codex, Claude Code, and Cursor Agent CLI using their existing sign-in. Desktop installations are listed separately. Installation does not verify sign-in or running sessions.</div>
+        <div id="agentStatusCards" class="status-grid"></div>
+        <p class="settings-help">Refreshes every 30 seconds while this tab is open. <a href="#settings">Manage agents and executable paths →</a></p>
+      </div>
+    </main>
     <main class="settings-panel" id="settingsPage" hidden aria-labelledby="settingsTitle">
-      <header class="chat-header"><div class="room-symbol">⚙</div><div class="room-ident"><h1 id="settingsTitle">Settings</h1><span>Make this workspace yours</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
+      <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button><div class="room-symbol">⚙</div><div class="room-ident"><h1 id="settingsTitle">Settings</h1><span>Make this workspace yours</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
       <form id="runtimeSettingsForm" class="settings-content">
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
         <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>
         <p class="settings-help" id="scanStatus" role="status" aria-live="polite">Checking command paths and common install locations…</p>
-        <div class="runtime-notice">Detection confirms an installed executable. Authentication and local task execution are not connected yet. Chat currently uses OpenRouter; delegation uses Paperclip.</div>
+        <div class="runtime-notice">Enable a Codex, Claude Code, or Cursor Agent CLI installation to use it for chat. Sign in using that agent’s own CLI. Desktop apps alone cannot answer chats. Delegation uses Paperclip.</div>
         <div id="runtimeCards" class="agent-settings-cards"></div>
         <div class="settings-save"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
       </form>
     </main>
     <main class="chat-panel" id="chatPage">
       <header class="chat-header">
+        <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button>
         <div class="room-symbol" id="roomSymbol">#</div>
         <div class="room-ident"><h1 id="roomTitle">Product Lab</h1><span id="roomSubtitle">Group conversation</span></div>
-        <div class="header-actions"><span class="beta-pill">PREVIEW</span><button id="toggleInfo" class="icon-button" aria-label="Toggle details">☷</button></div>
+        <div class="header-actions"><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
       </header>
       <div class="thread" id="messages" aria-live="polite"></div>
       <div class="compose-area">
@@ -47,25 +60,37 @@
             <button class="mode" data-mode="ask" type="button">Ask</button>
             <button class="mode" data-mode="discuss" type="button">Discuss</button>
             <button class="mode" data-mode="compare" type="button">Compare</button>
-            <button class="mode" data-mode="fusion" type="button">Fusion <span class="sparkle">✦</span></button>
+            <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
             <button class="mode" data-mode="delegate" type="button">Delegate</button>
           </div></div>
+          <div class="chat-runtime-picker" id="singleAgentPicker"><label for="chatRuntime">Local agent</label><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select><span id="chatRuntimeHint" role="status">Uses your CLI sign-in</span></div>
+          <div class="compare-agent-picker" id="compareAgentPicker" hidden>
+            <div class="compare-agent-heading"><span>Agents in this comparison</span><label class="sr-only" for="compareAddAgent">Add agent to comparison</label><select id="compareAddAgent"><option value="">Add agent…</option></select></div>
+            <div id="compareAgentList" class="compare-agent-list" role="group" aria-label="Agents in this comparison"></div>
+            <p id="compareAgentHint" class="compare-agent-hint" role="status"></p>
+          </div>
           <form id="composerForm">
             <label class="sr-only" for="draft">Your message</label>
             <textarea id="draft" rows="2" placeholder="Message your team… Use @Builder to mention an agent" maxlength="10000"></textarea>
             <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask a teammate</span><label id="delegateTarget" hidden>Assign to <select id="assignee"><option value="builder">Builder</option><option value="researcher">Researcher</option><option value="manager">Manager</option></select></label></div><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div>
           </form>
         </div>
-        <p class="footnote">Messages stay on this computer. Provider calls only happen when you send.</p>
+        <p class="footnote">Chat uses your selected local CLI and its provider account. Messages are sent only when you submit.</p>
       </div>
     </main>
     <aside class="inspector" id="inspector">
-      <div class="inspector-heading"><span>WORKSPACE</span><span class="tiny-circle">●</span></div>
+      <div class="inspector-heading"><span>WORKSPACE</span><button type="button" id="closeInfo" class="icon-button" aria-label="Close right panel">×</button></div>
       <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
       <section class="inspector-section"><div class="section-flex"><h2>Linked work</h2><button id="refreshTasks" class="minimal-button">Refresh ↻</button></div><div id="taskList"></div></section>
-      <section class="inspector-section"><h2>How it works</h2><div class="how-card"><div class="how-icon">✧</div><strong>Independent minds, one room.</strong><p>Discuss with persistent teammates. Compare several models. Use Fusion for deliberate synthesis. Delegate real tasks to Paperclip.</p></div></section>
+      <section class="inspector-section"><h2>How it works</h2><div class="how-card"><div class="how-icon">✧</div><strong>Local agents, one room.</strong><p>Choose Codex, Claude Code, or Cursor Agent CLI to answer as your teammates. Compare installed agents or synthesize their answers. Delegate tasks to Paperclip.</p></div></section>
       <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
     </aside>
+  </div>
+  <div id="planUsage" class="usage-popover" popover="auto" aria-labelledby="planUsageTitle">
+    <div class="usage-popover-heading"><h2 id="planUsageTitle">Plan usage</h2><button type="button" id="refreshPlanUsage" class="secondary-button">Refresh ↻</button></div>
+    <p class="usage-explainer">Subscription limits reported by your signed-in agents.</p>
+    <div id="planUsageCards" aria-live="polite"></div>
+    <p id="planUsageUpdated" class="usage-updated" role="status">Checking plan usage…</p>
   </div>
   <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="form-label">Invite teammates</div><div id="roomParticipants" class="participant-choices"></div><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

@@ -1,21 +1,195 @@
+import { renderMarkdown } from './markdown.js';
+
 const $ = id => document.getElementById(id);
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'product-room';
 let currentMode = 'discuss';
 let busy = false;
 let timer;
+let chatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+let chatRuntimes = [];
+let layoutPrefs = { leftCollapsed: false, rightCollapsed: false };
+let rightOverlayOpen = false;
+const wideLayout = matchMedia('(min-width:1151px)');
+let layoutSave = Promise.resolve();
+function renderPanels() {
+  const auxiliary = ['#settings', '#status'].includes(location.hash);
+  const rightVisible = !auxiliary && !layoutPrefs.rightCollapsed && (wideLayout.matches || rightOverlayOpen);
+  const shell = document.querySelector('.shell');
+  shell.classList.toggle('left-collapsed', layoutPrefs.leftCollapsed);
+  shell.classList.toggle('right-collapsed', !rightVisible);
+  $('inspector').classList.toggle('visible', rightVisible && !wideLayout.matches);
+  for (const button of document.querySelectorAll('[data-toggle-sidebar]')) {
+    button.setAttribute('aria-expanded', String(!layoutPrefs.leftCollapsed));
+    button.setAttribute('aria-label', layoutPrefs.leftCollapsed ? 'Show left panel' : 'Hide left panel');
+    button.title = button.getAttribute('aria-label');
+  }
+  $('toggleInfo').setAttribute('aria-expanded', String(rightVisible));
+  $('toggleInfo').setAttribute('aria-label', rightVisible ? 'Hide right panel' : 'Show right panel');
+  $('toggleInfo').title = $('toggleInfo').getAttribute('aria-label');
+}
+function saveLayout() {
+  const settings = { ...layoutPrefs }; if (state) state.uiSettings = settings;
+  layoutSave = layoutSave.then(() => request('/api/settings/layout', { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save panel layout: ' + error.message));
+  renderPanels();
+}
+for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.onclick = () => { layoutPrefs.leftCollapsed = !layoutPrefs.leftCollapsed; saveLayout(); };
+wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
+let planUsage = [];
+let usageTask;
+function renderPlanUsage() {
+  const cards = $('planUsageCards'); cards.replaceChildren();
+  for (const agent of planUsage) {
+    const card = child(cards, 'section', 'usage-card'); card.dataset.usageAgent = agent.runtimeId;
+    const heading = child(card, 'div', 'usage-card-heading');
+    child(heading, 'strong', '', chatRuntimeNames[agent.runtimeId]);
+    if (agent.plan) child(heading, 'span', 'usage-plan', agent.plan);
+    if (!agent.windows.length) child(card, 'p', 'usage-unavailable', agent.reason || 'Usage unavailable.');
+    for (const window of agent.windows) {
+      const row = child(card, 'div', 'usage-window');
+      const label = child(row, 'div', 'usage-window-label');
+      child(label, 'span', '', `${window.bucket} · ${window.label}`);
+      child(label, 'strong', '', window.usedPercent === null ? window.limitStatus === 'rejected' ? 'Limit reached' : 'Percentage unavailable' : `${Math.round(window.usedPercent)}% used`);
+      if (window.usedPercent !== null) {
+        const bar = child(row, 'progress', window.usedPercent >= 90 ? 'usage-high' : ''); bar.max = 100; bar.value = window.usedPercent;
+        bar.setAttribute('aria-label', `${chatRuntimeNames[agent.runtimeId]} ${window.label} usage`);
+      }
+      if (window.resetsAt) {
+        const reset = new Date(window.resetsAt);
+        child(row, 'small', 'usage-reset', `${reset.getTime() <= Date.now() ? 'Window ended' : 'Resets'} ${reset.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+      }
+    }
+    if (agent.stale) child(card, 'p', 'usage-stale', agent.reason);
+    if (agent.updatedAt) child(card, 'small', 'usage-source', `${agent.source || 'Agent report'} · ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+  }
+  const selectedIds = currentMode === 'compare' && state ? compareAgentIds() : [chatRuntimeId === 'auto' ? chatRuntimes.find(r => r.enabled)?.id || 'codex' : chatRuntimeId];
+  const relevant = planUsage.filter(agent => selectedIds.includes(agent.runtimeId));
+  const reached = relevant.find(agent => agent.windows.some(window => window.limitStatus === 'rejected'));
+  const known = relevant.flatMap(agent => agent.windows.filter(window => window.usedPercent !== null).map(window => ({ ...window, runtimeId: agent.runtimeId, stale: agent.stale || window.resetsAt && Date.parse(window.resetsAt) <= Date.now() })));
+  const mostUsed = known.sort((a, b) => b.usedPercent - a.usedPercent)[0];
+  $('usageSummary').textContent = reached ? `${chatRuntimeNames[reached.runtimeId]} · Limit reached` : mostUsed ? `${chatRuntimeNames[mostUsed.runtimeId]} ${Math.round(mostUsed.usedPercent)}%${mostUsed.stale ? ' · stale' : ''}` : planUsage.length ? 'Unavailable' : 'Checking…';
+}
+function loadPlanUsage(refresh = false) {
+  if (usageTask) return usageTask;
+  $('refreshPlanUsage').disabled = true;
+  usageTask = (async () => {
+    try {
+      const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
+      planUsage = result.agents; renderPlanUsage();
+      $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
+    } catch { $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; $('usageSummary').textContent = 'Unavailable'; }
+    finally { $('refreshPlanUsage').disabled = false; usageTask = null; }
+  })();
+  return usageTask;
+}
+$('refreshPlanUsage').onclick = () => loadPlanUsage(true);
+$('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
+setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
+const chatRuntimeNames = { codex: 'Codex', claude: 'Claude Code', 'cursor-agent': 'Cursor Agent' };
+let compareSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('teammates-compare-agents')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareSelections = saved; } catch {}
+let compareModelSelections = {};
+let chatModels = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-compare-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareModelSelections = saved; } catch {}
+const validModelId = value => typeof value === 'string' && value.length <= 150 && (!value || /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value));
+function compareModel(id) {
+  return compareModelSelections[room().id]?.[id] ?? room().compareSettings?.models?.[id] ?? chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
+}
+let compareSettingsSave = Promise.resolve();
+function persistCompareSettings() {
+  const conversation = room();
+  const runtimeIds = compareAgentIds();
+  const settings = { runtimeIds, models: Object.fromEntries(runtimeIds.map(id => [id, compareModel(id)])) };
+  conversation.compareSettings = settings;
+  compareSettingsSave = compareSettingsSave.then(() => request(`/api/conversations/${conversation.id}/compare-settings`, { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save comparison settings: ' + error.message));
+}
+function saveCompareModel(id, model) {
+  compareModelSelections[room().id] = { ...compareModelSelections[room().id], [id]: model };
+  localStorage.setItem('convoke-compare-models', JSON.stringify(compareModelSelections));
+  persistCompareSettings();
+  renderCompareAgents(); renderInspector();
+}
+async function loadChatModels() {
+  try { chatModels = (await request('/api/chat/models')).models; if (state && !busy) renderCompareAgents(); }
+  catch { /* Each agent still supports a default or a custom model ID. */ }
+}
+function compareAgentIds() {
+  const saved = compareSelections[room().id] ?? room().compareSettings?.runtimeIds;
+  return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : chatRuntimes.filter(r => r.enabled).map(r => r.id);
+}
+function changeCompareAgents(ids) {
+  compareSelections[room().id] = ids;
+  localStorage.setItem('teammates-compare-agents', JSON.stringify(compareSelections));
+  persistCompareSettings();
+  renderModes(); renderInspector();
+}
+function renderCompareAgents() {
+  const comparing = currentMode === 'compare';
+  $('singleAgentPicker').hidden = comparing;
+  $('compareAgentPicker').hidden = !comparing;
+  const ids = compareAgentIds();
+  const list = $('compareAgentList'); list.replaceChildren();
+  for (const id of ids) {
+    const runtime = chatRuntimes.find(r => r.id === id);
+    const chip = child(list, 'div', `compare-agent-chip${runtime?.enabled ? '' : ' unavailable'}`);
+    const identity = child(chip, 'div');
+    child(identity, 'strong', '', chatRuntimeNames[id]);
+    const model = compareModel(id);
+    const modelLabel = child(identity, 'label', 'compare-model-field');
+    child(modelLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} model`);
+    const modelSelect = child(modelLabel, 'select', 'compare-model-select');
+    modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
+    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Options from Cursor CLI --list-models, saved settings, and custom model IDs.' }[id];
+    modelSelect.disabled = busy || !runtime?.enabled;
+    const defaults = child(modelSelect, 'option', '', 'CLI default model'); defaults.value = '';
+    const choices = [...(chatModels[id] || [])];
+    if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: model });
+    for (const choice of choices) { const option = child(modelSelect, 'option', '', choice.label); option.value = choice.id; }
+    const custom = child(modelSelect, 'option', '', 'Custom model…'); custom.value = '__custom__';
+    modelSelect.value = model;
+    const customInput = child(modelLabel, 'input', 'compare-custom-model');
+    customInput.hidden = true; customInput.value = model; customInput.placeholder = 'Enter model ID'; customInput.maxLength = 150;
+    customInput.setAttribute('aria-label', `Custom model for ${chatRuntimeNames[id]}`);
+    modelSelect.onchange = () => {
+      if (modelSelect.value === '__custom__') { customInput.hidden = false; customInput.focus(); }
+      else saveCompareModel(id, modelSelect.value);
+    };
+    const applyCustom = () => {
+      const value = customInput.value.trim();
+      if (!validModelId(value)) { customInput.setCustomValidity('Enter a valid model ID.'); customInput.reportValidity(); return; }
+      customInput.setCustomValidity(''); saveCompareModel(id, value);
+    };
+    customInput.oninput = () => customInput.setCustomValidity('');
+    customInput.onchange = applyCustom;
+    customInput.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); applyCustom(); } };
+    if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
+    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
+    remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
+    remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
+  }
+  const available = chatRuntimes.filter(r => r.enabled && !ids.includes(r.id));
+  const picker = $('compareAddAgent'); picker.replaceChildren();
+  const placeholder = child(picker, 'option', '', available.length ? '+ Add agent…' : 'All available agents added'); placeholder.value = '';
+  for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
+  picker.disabled = busy || !available.length;
+  const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
+  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.`;
+  $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing);
+  renderPlanUsage();
+}
+$('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
 function teammate(id) { return state?.teammates.find(t => t.id === id); }
 function createAvatar(id) {
   const agent = teammate(id);
-  const node = elem('div', `agent-avatar avatar-${agent ? agent.id : id === 'you' ? 'you' : id === 'fusion' ? 'fusion' : id.startsWith('model:') ? 'model' : 'system'}`);
-  node.textContent = agent?.icon || (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : id.startsWith('model:') ? '◈' : '●');
+  const node = elem('div', `agent-avatar avatar-${agent ? agent.id : id === 'you' ? 'you' : id === 'fusion' ? 'fusion' : /^(model|local):/.test(id) ? 'model' : 'system'}`);
+  node.textContent = agent?.icon || (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
   return node;
 }
 function room() { return state.conversations.find(c => c.id === currentRoomId) || state.conversations[0]; }
 function setRoom(id) {
-  if (location.hash === '#settings') location.hash = '#chat';
+  if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
   currentMode = room().type === 'group' ? 'discuss' : 'ask';
@@ -62,12 +236,43 @@ function renderNavigation() {
     rooms.append(button);
   }
   const caps = $('connectionStatus'); caps.replaceChildren();
-  child(caps, 'span', state.capabilities.openrouter ? 'connected' : '', `OpenRouter ${state.capabilities.openrouter ? '●' : '○'}`);
+  child(caps, 'span', chatRuntimes.some(r => r.enabled) ? 'connected' : '', `Local agents ${chatRuntimes.filter(r => r.enabled).length} ●`);
   child(caps, 'span', state.capabilities.paperclip ? 'connected' : '', `Paperclip ${state.capabilities.paperclip ? '●' : '○'}`);
 }
-function renderMessages() {
-  const messages = $('messages'); messages.replaceChildren();
+function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
+function typingCard(parent, agent, waiting = false) {
+  const card = child(parent, 'article', 'message typing-message');
+  card.append(createAvatar(`local:${agent.runtimeId}`));
+  const inner = child(card, 'div', 'message-body');
+  child(inner, 'div', 'message-name', chatRuntimeNames[agent.runtimeId] || agent.runtimeName);
+  child(inner, 'div', 'model-label', agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent');
+  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is typing`);
+  if (!waiting) child(status, 'span', 'typing-dots', '•••');
+  return card;
+}
+function renderMessages({ preserveScroll = false } = {}) {
+  const messages = $('messages');
+  const previousTop = messages.scrollTop;
+  const atBottom = messages.scrollHeight - messages.clientHeight - previousTop < 70;
+  messages.replaceChildren();
   const items = state.messages.filter(m => m.conversationId === room().id);
+  const operation = state.operations?.find(item => item.conversationId === room().id);
+  const active = operation?.agents || [];
+  const comparisonGroups = new Map();
+  let legacyGroup = null;
+  function comparisonGroup(id, ids = []) {
+    if (!comparisonGroups.has(id)) {
+      const group = child(messages, 'section', 'comparison-grid');
+      group.setAttribute('aria-label', 'Agent comparison');
+      const slots = new Map();
+      for (const runtimeId of ids) {
+        const slot = child(group, 'div', 'comparison-column'); slots.set(runtimeId, slot);
+        if (operation?.replyToId === id) typingCard(slot, active.find(a => a.runtimeId === runtimeId) || { runtimeId }, !active.some(a => a.runtimeId === runtimeId));
+      }
+      comparisonGroups.set(id, { group, slots });
+    }
+    return comparisonGroups.get(id);
+  }
   if (!items.length) {
     const empty = child(messages, 'div', 'empty'); const content = child(empty, 'div', 'empty-inner');
     child(content, 'span', 'empty-glyph', '✧');
@@ -75,24 +280,46 @@ function renderMessages() {
     child(content, 'p', 'Ask a question, invite multiple teammates, or explore several AI perspectives. Use @Builder or @Researcher for a focused response.');
   }
   for (const msg of items) {
-    const wrap = child(messages, 'article', `message ${msg.senderId === 'you' ? 'you' : ''} ${msg.kind || 'message'}`);
+    let parent = messages;
+    if (msg.senderId === 'you') legacyGroup = null;
+    if (msg.senderId !== 'you' && (msg.comparisonId || msg.kind === 'comparison')) {
+      const id = msg.comparisonId || (legacyGroup ||= `legacy-${msg.id}`);
+      const { group, slots } = comparisonGroup(id, msg.comparisonRuntimeIds);
+      const runtimeId = msg.runtimeId || msg.senderId.replace('local:', '');
+      if (!slots.has(runtimeId)) slots.set(runtimeId, child(group, 'div', 'comparison-column'));
+      parent = slots.get(runtimeId); parent.replaceChildren();
+    }
+    const wrap = child(parent, 'article', `message ${msg.senderId === 'you' ? 'you' : ''} ${msg.kind || 'message'}`);
     wrap.append(createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
-    const name = teammate(msg.senderId)?.name || (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Fusion' : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : 'System');
+    const name = teammate(msg.senderId)?.name || (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : 'System');
     child(heading, 'span', 'message-name', name);
     child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
-    child(inner, 'div', 'bubble', msg.body);
+    if (msg.runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', msg.runtimeName);
+    if (msg.runtimeId || msg.senderId.startsWith('local:')) {
+      const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel));
+      label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
+    }
+    const bubble = child(inner, 'div', 'bubble');
+    bubble.append(renderMarkdown(msg.body));
+    if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
-  messages.scrollTop = messages.scrollHeight;
+  for (const agent of active) {
+    const grouped = comparisonGroups.get(operation.replyToId)?.slots.get(agent.runtimeId);
+    if (!grouped || operation.mode === 'fusion' && items.some(m => m.replyToId === operation.replyToId && m.runtimeId === agent.runtimeId && m.kind === 'comparison')) typingCard(messages, agent);
+  }
+  messages.scrollTop = preserveScroll && !atBottom ? previousTop : messages.scrollHeight;
 }
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
-  for (const id of room().participantIds) {
-    const a = teammate(id); if (!a) continue;
-    const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(id));
-    const info = child(item, 'div'); child(info, 'span', 'name', a.name); child(info, 'span', 'role', a.title);
+  const comparing = currentMode === 'compare';
+  for (const id of comparing ? compareAgentIds() : room().participantIds) {
+    const a = comparing ? chatRuntimes.find(r => r.id === id) : teammate(id);
+    if (!a) continue;
+    const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(comparing ? `local:${id}` : id));
+    const info = child(item, 'div'); child(info, 'span', 'name', comparing ? chatRuntimeNames[id] : a.name); child(info, 'span', 'role', comparing ? a.enabled ? compareModel(id) || 'CLI default model' : 'Unavailable' : a.title);
   }
   const tasks = $('taskList'); tasks.replaceChildren();
   const linked = state.tasks.filter(t => t.conversationId === room().id);
@@ -112,35 +339,61 @@ function renderModes() {
   $('roomSymbol').textContent = selected.type === 'group' ? '#' : teammate(selected.participantIds[0])?.icon || '✦';
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   $('delegateTarget').hidden = currentMode !== 'delegate';
-  const hints = { ask: 'One teammate · Auto-routed by @mention', discuss: 'Bounded round · Up to 3 agent replies', compare: 'Independent model outputs · 3 models', fusion: 'OpenRouter multi-model deliberation', delegate: 'Create an assigned Paperclip task' };
+  const hints = { ask: 'One teammate · Selected local CLI', discuss: 'Up to 3 teammate replies · Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent', delegate: 'Create an assigned Paperclip task' };
   $('modeHint').textContent = hints[currentMode];
   const assignee = $('assignee'); assignee.replaceChildren();
   for (const id of selected.participantIds.filter(id => teammate(id)?.enabled)) {
     const option = elem('option', '', teammate(id)?.name || id); option.value = id; assignee.append(option);
   }
   if (selected.participantIds.includes('builder') && teammate('builder')?.enabled) assignee.value = 'builder';
+  renderCompareAgents();
 }
 function render() { if (!state) return; renderNavigation(); renderModes(); renderInspector(); renderMessages(); renderPage(); }
 function setBusy(value, message = '') {
   busy = value; $('sendButton').disabled = value; $('addRoom').disabled = value;
+  $('chatRuntime').disabled = value;
   $('operationState').hidden = !value;
   $('operationState').textContent = message;
+  renderCompareAgents();
 }
 $('modeSwitch').addEventListener('click', event => {
   const button = event.target.closest('[data-mode]'); if (!button) return;
-  currentMode = button.dataset.mode; renderModes();
+  currentMode = button.dataset.mode; renderModes(); renderInspector();
 });
+let chatPollTimer;
+let chatPollTask;
+function refreshChatProgress() {
+  return chatPollTask ||= pollChatProgress().finally(() => { chatPollTask = null; });
+}
+async function pollChatProgress() {
+  try {
+    state = await request('/api/state');
+    renderMessages({ preserveScroll: true });
+    const operation = state.operations?.find(item => item.conversationId === room().id);
+    $('operationState').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is typing`).join(' · ') : 'Preparing response…';
+  } catch { /* The submit request reports connection errors. */ }
+}
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
   const body = $('draft').value.trim(); if (!body || busy) return;
+  if (currentMode === 'compare') {
+    for (const input of document.querySelectorAll('.compare-custom-model:not([hidden])')) {
+      if (!validModelId(input.value.trim())) { input.setCustomValidity('Enter a valid model ID.'); input.reportValidity(); return; }
+    }
+  }
   const conversationId = room().id;
   const mode = currentMode;
   const assignee = $('assignee').value;
+  const runtimeId = chatRuntimeId;
+  const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
+  const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
+  if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   $('draft').value = '';
-  setBusy(true, mode === 'delegate' ? 'Creating a Paperclip task…' : mode === 'fusion' ? 'Running multi-model deliberation…' : mode === 'compare' ? 'Comparing independent models…' : 'Getting teammate replies…');
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, assignee }) }); }
+  setBusy(true, mode === 'delegate' ? 'Creating a Paperclip task…' : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : `Waiting for ${chatRuntimeNames[runtimeId] || 'a local agent'}…`);
+  chatPollTimer = setInterval(refreshChatProgress, 500);
+  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, assignee, runtimeId, compareRuntimeIds, compareModels }) }); }
   catch (error) { toast(error.message); }
-  finally { setBusy(false); render(); }
+  finally { clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress(); setBusy(false); render(); loadPlanUsage(true); }
 });
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
 $('addRoom').onclick = () => {
@@ -164,16 +417,98 @@ $('roomForm').addEventListener('submit', async event => {
   } catch (err) { toast(err.message); }
 });
 $('refreshTasks').onclick = async () => { try { await request('/api/tasks/refresh', { method: 'POST' }); render(); toast('Task statuses refreshed'); } catch (error) { toast(error.message); } };
-$('toggleInfo').onclick = () => $('inspector').classList.toggle('visible');
+$('toggleInfo').onclick = () => {
+  const visible = $('toggleInfo').getAttribute('aria-expanded') === 'true';
+  layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
+};
+$('closeInfo').onclick = () => { layoutPrefs.rightCollapsed = true; rightOverlayOpen = false; saveLayout(); };
 function renderPage() {
   const settings = location.hash === '#settings';
+  const status = location.hash === '#status';
+  const auxiliary = settings || status;
   $('settingsPage').hidden = !settings;
-  $('chatPage').hidden = settings;
-  $('inspector').classList.toggle('hidden', settings);
-  document.querySelector('.shell').classList.toggle('show-settings', settings);
+  $('statusPage').hidden = !status;
+  $('chatPage').hidden = auxiliary;
+  $('inspector').classList.toggle('hidden', auxiliary);
+  document.querySelector('.shell').classList.toggle('show-settings', auxiliary);
   $('openSettings').classList.toggle('active', settings);
-  if (settings) document.querySelectorAll('#agentList .active, #roomList .active').forEach(node => node.classList.remove('active'));
+  $('openStatus').classList.toggle('active', status);
+  for (const [id, active] of [['openSettings', settings], ['openStatus', status]]) {
+    if (active) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
+  if (auxiliary) document.querySelectorAll('#agentList .active, #roomList .active').forEach(node => node.classList.remove('active'));
+  renderPanels();
 }
+let statusLoading = false;
+function updateChatRuntimes(result) {
+  chatRuntimes = result.runtimes.filter(r => Object.hasOwn(chatRuntimeNames, r.id));
+  const picker = $('chatRuntime'); picker.replaceChildren();
+  const available = ['codex', 'claude', 'cursor-agent'].map(id => chatRuntimes.find(r => r.id === id)).filter(r => r?.enabled);
+  const automatic = child(picker, 'option', '', `Auto · ${available[0]?.name || 'no agent available'}`); automatic.value = 'auto';
+  for (const [id, name] of Object.entries(chatRuntimeNames)) {
+    const runtime = chatRuntimes.find(r => r.id === id);
+    const option = child(picker, 'option', '', `${name}${runtime?.enabled ? '' : runtime?.installed ? ' · disabled' : ' · not found'}`);
+    option.value = id; option.disabled = !runtime?.enabled;
+  }
+  if (!['auto', ...Object.keys(chatRuntimeNames)].includes(chatRuntimeId)) chatRuntimeId = 'auto';
+  picker.value = chatRuntimeId;
+  const selected = chatRuntimeId === 'auto' ? available[0] : chatRuntimes.find(r => r.id === chatRuntimeId);
+  $('chatRuntimeHint').textContent = selected?.enabled ? `${selected.name} · ${selected.model || 'CLI default model'}` : 'Agent unavailable · check Status / Settings';
+  if (state) { renderNavigation(); renderCompareAgents(); renderInspector(); }
+}
+$('chatRuntime').onchange = () => {
+  chatRuntimeId = $('chatRuntime').value;
+  localStorage.setItem('teammates-chat-runtime', chatRuntimeId);
+  updateChatRuntimes({ runtimes: chatRuntimes });
+};
+async function loadChatRuntimes() {
+  try { updateChatRuntimes(await request('/api/settings/runtimes')); }
+  catch (error) { $('chatRuntimeHint').textContent = 'Could not check agents. Open Agent status to retry.'; }
+}
+async function refreshAgentStatus() {
+  if (statusLoading) return;
+  statusLoading = true;
+  $('refreshAgentStatus').disabled = true;
+  $('agentStatusCards').setAttribute('aria-busy', 'true');
+  $('agentStatusScan').textContent = 'Checking local installations…';
+  try {
+    const result = await request('/api/settings/runtimes');
+    updateChatRuntimes(result);
+    const cards = $('agentStatusCards'); cards.replaceChildren();
+    const priority = ['codex', 'claude', 'cursor', 'cursor-agent', 'gemini', 'opencode', 'antigravity'];
+    for (const id of priority) {
+      const runtime = result.runtimes.find(r => r.id === id);
+      if (!runtime) continue;
+      const status = !runtime.installed ? 'Not found' : runtime.enabled ? 'Available' : 'Disabled';
+      const card = child(cards, 'article', 'agent-settings-card status-card');
+      const heading = child(card, 'div', 'agent-settings-heading');
+      child(heading, 'div', 'agent-avatar avatar-model', runtime.icon);
+      const identity = child(heading, 'div', 'agent-settings-identity');
+      child(identity, 'h3', '', runtime.name);
+      child(identity, 'span', '', runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app');
+      child(heading, 'span', 'runtime-status ' + (runtime.enabled ? 'installed' : ''), status);
+      const facts = child(card, 'dl', 'status-facts');
+      for (const [label, value] of [['Installation', runtime.installed ? 'Detected' : 'Not detected'], ['Workspace', runtime.selected ? 'Enabled' : 'Disabled'], ['Chat', Object.hasOwn(chatRuntimeNames, id) ? runtime.enabled ? 'Ready to try' : 'Unavailable' : 'No chat adapter'], ['Sign-in', 'Checked when you send']]) {
+        const row = child(facts, 'div'); child(row, 'dt', '', label); child(row, 'dd', '', value);
+      }
+      if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
+      else child(card, 'p', 'runtime-missing', 'No executable found in the scanned locations.');
+      if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
+      child(card, 'a', 'status-configure', 'Configure →').href = '#settings';
+    }
+    $('agentStatusSummary').textContent = `${chatRuntimes.filter(r => r.enabled).length} chat CLIs enabled · ${result.runtimes.filter(r => r.installed).length} installations detected`;
+    $('agentStatusScan').textContent = `Last checked ${new Date(result.scannedAt).toLocaleTimeString()} · PATH and common install locations. WSL installations are not scanned.`;
+  } catch (error) {
+    $('agentStatusScan').textContent = 'Check failed: ' + error.message + '. Displayed results may be out of date. Refresh to retry.';
+  } finally {
+    statusLoading = false; $('refreshAgentStatus').disabled = false;
+    $('agentStatusCards').setAttribute('aria-busy', 'false');
+  }
+}
+$('refreshAgentStatus').onclick = refreshAgentStatus;
+setInterval(() => { if (location.hash === '#status' && !document.hidden) refreshAgentStatus(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#status') refreshAgentStatus(); });
 let runtimeState = null;
 let runtimeLoading = false;
 function renderRuntimeSettings() {
@@ -193,12 +528,20 @@ function renderRuntimeSettings() {
     if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
     else child(card, 'p', 'runtime-missing', 'No executable found in the scanned locations.');
     if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
+    if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
+      const modelField = child(card, 'label', 'settings-field runtime-model');
+      child(modelField, 'span', '', 'Chat model');
+      const modelInput = child(modelField, 'input'); modelInput.name = 'model'; modelInput.value = runtime.model || ''; modelInput.maxLength = 150;
+      modelInput.placeholder = 'CLI default';
+      child(modelField, 'small', '', 'Optional model ID passed to this agent. Leave blank to use its default.');
+    }
     const details = child(card, 'details', 'runtime-details'); child(details, 'summary', '', 'Custom executable path');
     const label = child(details, 'label', 'settings-field'); child(label, 'span', '', runtime.name + ' executable path');
     const input = child(label, 'input'); input.name = 'executablePath'; input.value = runtime.configuredPath; input.maxLength = 2048;
     input.placeholder = runtime.executablePath || (runtimeState.platform === 'win32' ? 'C:\\path\\to\\agent.exe' : '/absolute/path/to/agent');
     child(label, 'small', '', 'Optional. Leave blank for automatic discovery. Enter a file path, without command arguments.');
-    if (runtime.kind === 'desktop') child(card, 'p', 'runtime-caption', 'Desktop installation detected separately from an agent CLI. An execution adapter is still required.');
+    if (runtime.kind === 'desktop') child(card, 'p', 'runtime-caption', 'Desktop installation detected separately from an agent CLI. For Cursor chat, install Cursor Agent CLI.');
+    else if (!Object.hasOwn(chatRuntimeNames, runtime.id)) child(card, 'p', 'runtime-caption', 'Installation discovery only. A chat adapter is not connected for this CLI.');
   }
   $('runtimeCount').textContent = runtimeState.runtimes.filter(r => r.installed).length + ' detected';
   $('scanStatus').textContent = 'Last scanned ' + new Date(runtimeState.scannedAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) + ' · PATH and common install locations on this computer. WSL installations are not scanned.';
@@ -208,7 +551,7 @@ async function scanRuntimes() {
   runtimeLoading = true; $('scanRuntimes').disabled = true; $('saveRuntimeSettings').disabled = true;
   $('scanStatus').textContent = 'Scanning installed runtimes…';
   try {
-    runtimeState = await request('/api/settings/runtimes'); renderRuntimeSettings();
+    runtimeState = await request('/api/settings/runtimes'); renderRuntimeSettings(); updateChatRuntimes(runtimeState);
     $('settingsStatus').textContent = 'Runtime preferences are saved on this computer.';
   } catch (error) { $('scanStatus').textContent = 'Scan failed: ' + error.message; }
   finally { runtimeLoading = false; $('scanRuntimes').disabled = false; $('saveRuntimeSettings').disabled = !runtimeState; }
@@ -217,19 +560,24 @@ $('scanRuntimes').onclick = scanRuntimes;
 $('runtimeSettingsForm').addEventListener('input', () => { $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.'; });
 $('runtimeSettingsForm').addEventListener('submit', async event => {
   event.preventDefault(); if (runtimeLoading || !runtimeState) return;
-  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim() }));
+  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '' }));
   runtimeLoading = true; $('saveRuntimeSettings').disabled = true; $('scanRuntimes').disabled = true;
   try {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });
-    renderRuntimeSettings(); $('settingsStatus').textContent = 'Runtime preferences saved.';
+    renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); $('settingsStatus').textContent = 'Runtime preferences saved.';
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
-window.addEventListener('hashchange', () => { renderPage(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); });
+window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 try {
   state = await request('/api/state');
+  layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
   if (!state.conversations.some(c => c.id === currentRoomId)) currentRoomId = state.conversations[0].id;
   currentMode = room().type === 'group' ? 'discuss' : 'ask';
   render();
+  loadChatRuntimes();
+  loadChatModels();
+  loadPlanUsage();
   if (location.hash === '#settings') scanRuntimes();
+  if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }

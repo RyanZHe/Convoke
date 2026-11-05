@@ -1,0 +1,301 @@
+import { app, BrowserWindow, dialog, Menu, session } from 'electron';
+import { randomBytes } from 'node:crypto';
+import { copyFile, mkdir } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import path from 'node:path';
+import { createApp } from '../src/server.js';
+import { RUNTIMES } from '../src/runtimes.js';
+import { desktopProfilePath } from '../src/desktop-profile.js';
+
+app.setName('Convoke');
+const smokeTest = process.argv.includes('--smoke-test');
+app.setPath('userData', smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-profile-${process.pid}`) : desktopProfilePath(app.getPath('appData')));
+let server;
+let window;
+let baseUrl;
+let closing = false;
+
+async function openWindow() {
+  window = new BrowserWindow({
+    title: 'Convoke', width: 1440, height: 960, minWidth: 900, minHeight: 640,
+    backgroundColor: '#10131a', show: false,
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', (event, url) => {
+    if (new URL(url).origin !== baseUrl) event.preventDefault();
+  });
+  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  window.once('ready-to-show', () => { if (!smokeTest) window.show(); });
+  window.on('closed', () => { window = null; });
+  await window.loadURL(baseUrl);
+  if (smokeTest) {
+    const result = await window.webContents.executeJavaScript(`(async () => {
+      const state = await fetch('/api/state').then(r => r.json());
+      return { title: document.title, rooms: state.conversations?.length,
+        nodeAvailable: typeof process !== 'undefined' || typeof require !== 'undefined' };
+    })()`);
+    if (!result.title.includes('Convoke') || !result.rooms || result.nodeAvailable) throw new Error(`Desktop smoke test failed: ${JSON.stringify(result)}`);
+    for (const [width, height] of [[1440, 960], [900, 640]]) {
+      window.setSize(width, height);
+      await window.webContents.executeJavaScript(`(async () => {
+        const { renderMarkdown } = await import('/markdown.js');
+        const messages = document.getElementById('messages');
+        const sample = document.createElement('div'); sample.className = 'bubble';
+        sample.append(renderMarkdown('# Heading\\n\\n**Bold** and *italic* with [link](https://example.com)\\n\\n- One\\n  - Nested\\n\\n1. First\\n\\n> Quote\\n\\n~~~js\\nconst safe = "<b>code</b>";\\n~~~\\n\\n| A | B |\\n| --- | --- |\\n| 1 | 2 |\\n\\n- [x] Done\\n\\n<script>alert(1)</script><img src=x onerror=alert(1)><a href="javascript:alert(1)">bad</a><div id="messages" style="position:fixed">text</div>'));
+        for (const selector of ['h1', 'strong', 'em', 'a[href="https://example.com"]', 'ul ul', 'ol', 'blockquote', 'pre code', 'table', 'input[type="checkbox"][disabled][checked]']) {
+          if (!sample.querySelector(selector)) throw new Error('Markdown missing: ' + selector);
+        }
+        if (sample.querySelector('script,img,[onerror],[style],[id],a[href^="javascript:"]')) throw new Error('Unsafe message HTML survived');
+        if (!sample.querySelector('pre code').textContent.includes('<b>code</b>')) throw new Error('Code escaping failed');
+        messages.replaceChildren();
+        for (let i = 0; i < 35; i++) {
+          const article = document.createElement('article'); article.className = 'message';
+          article.append(sample.cloneNode(true)); messages.append(article);
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const fixed = [...document.querySelectorAll('.sidebar, .inspector, #chatPage .chat-header, .compose-area')];
+        const before = fixed.map(node => node.getBoundingClientRect().toJSON());
+        messages.scrollTop = messages.scrollHeight;
+        window.scrollTo(0, 500);
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        if (messages.scrollTop <= 0 || messages.scrollHeight <= messages.clientHeight) throw new Error('Chat does not scroll');
+        if (window.scrollY || document.documentElement.scrollHeight > innerHeight) throw new Error('Workspace scrolls outside chat');
+        fixed.forEach((node, i) => {
+          const after = node.getBoundingClientRect();
+          if (after.top !== before[i].top || after.bottom !== before[i].bottom) throw new Error('Pane moved while scrolling');
+        });
+        const composer = document.querySelector('.compose-area').getBoundingClientRect();
+        if (composer.bottom > innerHeight || composer.top < 0) throw new Error('Composer outside viewport');
+      })()`);
+    }
+    window.setSize(1440, 960);
+    console.log('Markdown safety and chat scrolling checks passed at desktop and compact sizes');
+    const status = await window.webContents.executeJavaScript(`(async () => {
+      document.getElementById('openStatus').click();
+      const deadline = Date.now() + 15000;
+      while (!document.querySelector('#agentStatusCards .status-card') || document.getElementById('refreshAgentStatus').disabled) {
+        if (Date.now() > deadline) throw new Error('Status scan did not complete: ' + document.getElementById('agentStatusScan').textContent);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const names = [...document.querySelectorAll('#agentStatusCards h3')].map(n => n.textContent);
+      if (!['Codex', 'Claude Code', 'Cursor'].every(name => names.includes(name))) throw new Error('Missing agent status cards');
+      if (document.getElementById('statusPage').hidden || !document.getElementById('chatPage').hidden) throw new Error('Status routing failed');
+      document.querySelector('.status-configure').click();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (document.getElementById('settingsPage').hidden) throw new Error('Status settings link failed');
+      document.querySelector('.settings-back').click();
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (document.getElementById('chatPage').hidden) throw new Error('Return to chat failed');
+      const picker = document.getElementById('chatRuntime');
+      picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
+      document.querySelector('[data-mode="ask"]').click();
+      document.getElementById('draft').value = '@Builder Desktop smoke request';
+      document.getElementById('composerForm').requestSubmit();
+      const replyDeadline = Date.now() + 5000;
+      while (!document.getElementById('messages').textContent.includes('Desktop test reply from claude')) {
+        if (Date.now() > replyDeadline) throw new Error('Local chat UI did not render the selected agent reply');
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!document.getElementById('messages').textContent.includes('Claude Code')) throw new Error('Missing runtime attribution');
+      while (document.getElementById('sendButton').disabled) await new Promise(resolve => setTimeout(resolve, 50));
+      document.querySelector('[data-mode="compare"]').click();
+      if (!document.getElementById('singleAgentPicker').hidden || document.getElementById('compareAgentPicker').hidden) throw new Error('Compare still shows single-agent picker');
+      if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Comparison participants missing');
+      document.getElementById('draft').value = 'Compare desktop smoke request';
+      document.getElementById('composerForm').requestSubmit();
+      const waitFor = async (check, description) => {
+        const deadline = Date.now() + 8000;
+        while (!check()) {
+          if (Date.now() > deadline) throw new Error(description);
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+      };
+      await waitFor(() => document.querySelectorAll('.comparison-grid .typing-status').length === 3, 'Missing per-agent typing columns');
+      const statuses = [...document.querySelectorAll('.comparison-grid .typing-status')].map(n => n.textContent);
+      for (const name of ['Codex', 'Claude Code', 'Cursor Agent']) {
+        if (!statuses.some(text => text.includes(name + ' is typing'))) throw new Error('Missing named typing indicator: ' + name);
+      }
+      await waitFor(() => document.querySelector('.comparison-grid .comparison') && document.querySelector('.comparison-grid .typing-status'), 'Partial comparison not displayed');
+      await waitFor(() => !document.getElementById('sendButton').disabled, 'Compare did not finish');
+      const columns = [...document.querySelectorAll('.comparison-grid .comparison-column')];
+      if (columns.length !== 3 || columns.some(n => !n.querySelector('.comparison'))) throw new Error('Comparison answers missing');
+      const bounds = columns.map(n => n.getBoundingClientRect());
+      if (bounds.some(b => b.top !== bounds[0].top) || bounds[1].left <= bounds[0].left) throw new Error('Comparison answers not side by side');
+      if (document.querySelector('.typing-status')) throw new Error('Typing indicator remained after completion');
+      for (const column of columns) {
+        if (!column.querySelector('.model-label').textContent.includes('test-model-')) throw new Error('Response model missing');
+      }
+      document.querySelector('[aria-label="Remove Claude Code from comparison"]').click();
+      document.querySelector('[aria-label="Remove Cursor Agent from comparison"]').click();
+      if (!document.getElementById('sendButton').disabled) throw new Error('Compare allows fewer than two agents');
+      const addAgent = id => {
+        const picker = document.getElementById('compareAddAgent'); picker.value = id; picker.dispatchEvent(new Event('change'));
+      };
+      addAgent('cursor-agent');
+      if (document.getElementById('sendButton').disabled || document.querySelectorAll('.compare-agent-chip').length !== 2) throw new Error('Could not add agent to comparison');
+      document.querySelector('[data-mode="ask"]').click();
+      if (document.getElementById('singleAgentPicker').hidden || !document.getElementById('compareAgentPicker').hidden) throw new Error('Ask lost single-agent picker');
+      document.querySelector('[data-mode="compare"]').click();
+      const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['product-room'];
+      if (JSON.stringify(savedAgents) !== JSON.stringify(['codex', 'cursor-agent'])) throw new Error('Comparison selection not saved');
+      const inspectorNames = [...document.querySelectorAll('#participants .name')].map(node => node.textContent);
+      if (inspectorNames.includes('Claude Code') || !inspectorNames.includes('Cursor Agent')) throw new Error('Inspector participants do not match comparison');
+      const codexModel = document.querySelector('.compare-model-select[data-agent="codex"]');
+      if (![...codexModel.options].some(option => option.value === 'test-codex-choice')) throw new Error('Discovered model choices missing');
+      codexModel.value = 'test-codex-choice'; codexModel.dispatchEvent(new Event('change'));
+      const cursorModel = document.querySelector('.compare-model-select[data-agent="cursor-agent"]');
+      cursorModel.value = '__custom__'; cursorModel.dispatchEvent(new Event('change'));
+      const customModel = document.querySelector('[aria-label="Custom model for Cursor Agent"]');
+      if (customModel.hidden) throw new Error('Custom model entry missing');
+      customModel.value = 'custom-cursor-model'; customModel.dispatchEvent(new Event('change'));
+      document.getElementById('draft').value = 'Compare selected agents only';
+      document.getElementById('composerForm').requestSubmit();
+      if (!document.getElementById('compareAddAgent').disabled || [...document.querySelectorAll('.compare-agent-remove')].some(button => !button.disabled)) throw new Error('Participants editable during response');
+      await waitFor(() => !document.getElementById('sendButton').disabled, 'Selected comparison did not finish');
+      const groups = document.querySelectorAll('.comparison-grid');
+      const selectedColumns = groups[groups.length - 1].querySelectorAll('.comparison-column');
+      if (selectedColumns.length !== 2 || groups[groups.length - 1].textContent.includes('Claude Code')) throw new Error('Removed agent still answered');
+      const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent);
+      if (!modelLabels.some(label => label === 'Model: test-codex-choice (selected)') || !modelLabels.some(label => label === 'Model: custom-cursor-model')) throw new Error('Selected and reported models not distinguished');
+      const savedState = await fetch('/api/state').then(response => response.json());
+      const models = savedState.conversations.find(room => room.id === 'product-room').compareSettings.models;
+      if (models.codex !== 'test-codex-choice' || models['cursor-agent'] !== 'custom-cursor-model') throw new Error('Comparison models not persisted with chat');
+      addAgent('claude');
+      if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Removed agent cannot be re-added');
+      console.log('Compare participant display, add/remove, selection persistence, and selected-agent routing passed');
+      document.getElementById('openSettings').click();
+      await waitFor(() => document.querySelectorAll('.runtime-model input').length === 3, 'Chat model settings missing');
+      document.querySelector('#settingsPage .settings-back').click();
+      console.log('Comparison columns, partial results, named typing indicators, model labels, and model settings passed');
+      return { names, summary: document.getElementById('agentStatusSummary').textContent };
+    })()`);
+    console.log('Agent status check passed:', JSON.stringify(status));
+    const comparisonWidths = [];
+    for (const width of [1440, 1920, 1440]) {
+      window.setSize(width, 960);
+      comparisonWidths.push(await window.webContents.executeJavaScript(`(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const grid = document.querySelector('.comparison-grid');
+        const columns = [...grid.querySelectorAll('.comparison-column')].map(node => node.getBoundingClientRect());
+        if (columns.some(column => Math.abs(column.width - columns[0].width) > 1 || column.top !== columns[0].top)) throw new Error('Comparison panels lost equal side-by-side sizing');
+        if (grid.scrollWidth > grid.clientWidth + 1) throw new Error('Wide comparison unnecessarily overflows horizontally');
+        if (document.documentElement.scrollWidth > innerWidth) throw new Error('Comparison expands beyond window');
+        return { viewport: innerWidth, panel: columns[0].width };
+      })()`));
+    }
+    if (comparisonWidths[1].panel <= comparisonWidths[0].panel + 50) throw new Error('Comparison panels did not expand with window');
+    if (Math.abs(comparisonWidths[2].panel - comparisonWidths[0].panel) > 1) throw new Error('Comparison panels did not shrink back with window');
+    console.log('Comparison resize check passed:', JSON.stringify(comparisonWidths));
+    const panels = await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const width = () => document.getElementById('chatPage').getBoundingClientRect().width;
+      const originalWidth = width();
+      document.querySelector('#chatPage [data-toggle-sidebar]').click(); await frame();
+      if (getComputedStyle(document.getElementById('sidebar')).display !== 'none' || width() <= originalWidth + 200) throw new Error('Left panel did not collapse and release its space');
+      const leftCollapsedWidth = width();
+      document.getElementById('toggleInfo').click(); await frame();
+      if (getComputedStyle(document.getElementById('inspector')).display !== 'none' || width() <= leftCollapsedWidth + 200) throw new Error('Right panel did not collapse and release its space');
+      document.getElementById('toggleUsage').click();
+      const deadline = Date.now() + 5000;
+      while (!document.querySelector('.usage-card[data-usage-agent="codex"] progress')) {
+        if (Date.now() > deadline) throw new Error('Plan usage did not load');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      if (!document.getElementById('planUsage').matches(':popover-open')) throw new Error('Plan usage is inaccessible with both panels collapsed');
+      const codexBars = [...document.querySelectorAll('.usage-card[data-usage-agent="codex"] progress')].map(bar => bar.value);
+      if (JSON.stringify(codexBars) !== '[39,6]') throw new Error('Plan usage percentages are incorrect');
+      const cursor = document.querySelector('.usage-card[data-usage-agent="cursor-agent"]');
+      if (!cursor.textContent.includes('not exposed') || cursor.querySelector('progress')) throw new Error('Unavailable plan usage was displayed as a measured percentage');
+      document.getElementById('toggleUsage').click();
+      document.getElementById('toggleInfo').click(); await frame();
+      if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');
+      document.getElementById('closeInfo').click(); await frame();
+      if (getComputedStyle(document.getElementById('inspector')).display !== 'none') throw new Error('Right panel close button failed');
+      document.getElementById('toggleInfo').click();
+      document.querySelector('#chatPage [data-toggle-sidebar]').click(); await frame();
+      if (Math.abs(width() - originalWidth) > 1) throw new Error('Panels did not restore original layout');
+      return { originalWidth, collapsedWidth: leftCollapsedWidth, planUsage: codexBars };
+    })()`);
+    console.log('Panel collapse and plan usage checks passed:', JSON.stringify(panels));
+    window.setSize(900, 640);
+    await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      await frame();
+      const button = document.getElementById('toggleInfo');
+      if (button.getAttribute('aria-expanded') !== 'false') throw new Error('Compact details panel did not default to hidden');
+      button.click(); await frame();
+      if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Compact details panel could not open');
+      document.getElementById('closeInfo').click(); await frame();
+      const header = document.querySelector('#chatPage .chat-header').getBoundingClientRect();
+      const composer = document.querySelector('.compose-area').getBoundingClientRect();
+      if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));
+    })()`);
+    console.log('Desktop smoke test passed:', JSON.stringify(result));
+    app.quit();
+  }
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
+  });
+  app.whenReady().then(async () => {
+    app.setAppUserModelId('com.convoke.workspace');
+    const dataDir = smokeTest ? path.join(app.getPath('temp'), `teammates-smoke-${process.pid}`) : app.getPath('userData');
+    await mkdir(dataDir, { recursive: true });
+    const dataFile = path.join(dataDir, 'state.json');
+    if (!smokeTest) {
+      // Copy once; never replace an existing desktop workspace or change the original.
+      try {
+        await copyFile(path.join(app.getAppPath(), '.local', 'state.json'), dataFile, constants.COPYFILE_EXCL);
+      } catch (error) { if (!['ENOENT', 'EEXIST'].includes(error.code)) throw error; }
+    }
+    const accessToken = randomBytes(32).toString('hex');
+    server = createApp({ env: { ...process.env, DATA_FILE: dataFile }, accessToken,
+      ...(smokeTest ? {
+        readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),
+        discoverChatModelsImpl: async () => ({ codex: [{ id: 'test-codex-choice', label: 'Test Codex model' }], claude: [{ id: 'sonnet', label: 'Sonnet' }], 'cursor-agent': [{ id: 'test-cursor-choice', label: 'Test Cursor model' }] }),
+        detectRuntimesImpl: async () => ({ platform: process.platform, scannedAt: new Date().toISOString(), runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), installed: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), selected: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), executablePath: ['codex', 'claude', 'cursor-agent'].includes(runtime.id) ? process.execPath : null, configuredPath: '' })) }),
+        runLocalAgentImpl: async ({ runtime, onMetadata }) => {
+          const model = runtime.model ? runtime.id === 'codex' ? null : runtime.model : `test-model-${runtime.id}`;
+          if (model) onMetadata?.({ model });
+          await new Promise(resolve => setTimeout(resolve, { codex: 1400, claude: 2400, 'cursor-agent': 3300 }[runtime.id]));
+          return { content: `Desktop test reply from ${runtime.id}`, runtimeId: runtime.id, runtimeName: runtime.name, model, rateLimitEvents: runtime.id === 'claude' ? [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25, resetsAt: Math.floor(Date.now() / 1000) + 3600 } }] : [] };
+        },
+      } : {}),
+    });
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+    baseUrl = `http://127.0.0.1:${server.address().port}`;
+    session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${baseUrl}/*`] }, (details, callback) => {
+      callback({ requestHeaders: { ...details.requestHeaders, 'X-Convoke-Token': accessToken } });
+    });
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
+      { label: 'File', submenu: [{ role: process.platform === 'darwin' ? 'close' : 'quit' }] },
+      { role: 'editMenu' },
+      { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
+      { role: 'windowMenu' },
+    ]));
+    await openWindow();
+    app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow().catch(fail); });
+  }).catch(fail);
+}
+
+function fail(error) {
+  console.error(error);
+  if (!smokeTest) dialog.showErrorBox('Convoke could not start', error.message);
+  process.exitCode = 1;
+  app.exit(1);
+}
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.on('before-quit', event => {
+  if (!server || closing) return;
+  event.preventDefault();
+  closing = true;
+  server.cancelRuns();
+  server.close(() => app.quit());
+  server.closeAllConnections();
+});
