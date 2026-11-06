@@ -5,6 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentCommand, CHAT_RUNTIME_IDS } from './local-agents.js';
 
+// Claude Code aliases always resolve to the latest model in each family; availability depends on the plan.
+export const CLAUDE_MODELS = [
+  { id: 'fable', label: 'Fable', description: 'Most capable' },
+  { id: 'opus', label: 'Opus', description: 'Strong all-round' },
+  { id: 'sonnet', label: 'Sonnet', description: 'Fast and balanced' },
+  { id: 'haiku', label: 'Haiku', description: 'Quickest, lightest' },
+];
+
 export const validModelId = value => typeof value === 'string' && value.length <= 150 && (!value || /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value));
 
 export function validateCompareModels(models, runtimeIds) {
@@ -26,7 +34,7 @@ export const isCursorPremiumModel = id => /^(?:(?:cursor-)?grok-4\.[567]|compose
 
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile) }) {
-  const models = { codex: [], claude: [{ id: 'sonnet', label: 'Sonnet' }, { id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku' }], 'cursor-agent': [] };
+  const models = { codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [] };
   await Promise.all([
     (async () => {
       try {

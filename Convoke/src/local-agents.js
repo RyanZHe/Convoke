@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -22,6 +22,18 @@ export function agentArguments(id) {
   // The runner creates an empty per-request directory; trust applies to that cwd only.
   if (id === 'cursor-agent') return ['-p', '--mode', 'ask', '--output-format', 'stream-json', '--trust'];
   throw new Error('Unsupported local chat agent');
+}
+
+// Chats run with --setting-sources '' (no user settings), so Claude Code would ignore the
+// `model` in ~/.claude/settings.json. Resolve it here so Convoke can pass it explicitly.
+// ANTHROPIC_MODEL is inherited by the CLI and already outranks settings, so report it as-is.
+export async function readClaudeDefaultModel({ env = process.env, home = os.homedir(), readFileImpl = readFile } = {}) {
+  const valid = value => typeof value === 'string' && value.length <= 150 && /^[a-zA-Z0-9][a-zA-Z0-9._:/\[\]-]*$/.test(value);
+  if (env.ANTHROPIC_MODEL) return valid(env.ANTHROPIC_MODEL) ? { id: env.ANTHROPIC_MODEL, source: 'env' } : null;
+  try {
+    const settings = JSON.parse(await readFileImpl(path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'settings.json'), 'utf8'));
+    return valid(settings?.model) ? { id: settings.model, source: 'settings' } : null;
+  } catch { return null; }
 }
 
 export function reportedModel(events) {
@@ -80,7 +92,8 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
       try {
         cwd = await mkdtemp(path.join(os.tmpdir(), 'teammates-chat-'));
         const args = agentArguments(runtime.id);
-        if (runtime.model) args.push('--model', runtime.model);
+        const model = runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
+        if (model) args.push('--model', model);
         const command = agentCommand(runtime.executablePath, args);
         const childEnv = { ...env, NO_COLOR: '1' };
         // Do not inherit Electron's Node mode or a parent CLI's nested-session marker.

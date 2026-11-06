@@ -62,7 +62,7 @@ test('runner passes literal multiline prompts over stdin, cleans isolated cwd, a
   let captured;
   const spawnImpl = (file, args, options) => { captured = { file, args, options }; return spawn(process.execPath, [fixture, ...args], options); };
   const runner = createLocalRunner({ spawnImpl, timeoutMs: 1000, maxOutputBytes: 4000 });
-  const options = { runtime: runtime('claude'), messages: [{ role: 'user', content: 'Hi 中文\n$(touch nope) & echo %PATH% "quoted"' }], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', CLAUDECODE: '1' } };
+  const options = { runtime: runtime('claude'), messages: [{ role: 'user', content: 'Hi 中文\n$(touch nope) & echo %PATH% "quoted"' }], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: dir, ANTHROPIC_MODEL: '' } };
   try {
     const result = await runner.run(options);
     assert.match(result.content, /Hi 中文\n\$\(touch nope\)/);
@@ -71,6 +71,14 @@ test('runner passes literal multiline prompts over stdin, cleans isolated cwd, a
     assert.equal(captured.options.windowsHide, true);
     assert.ok(!captured.args.some(arg => arg.includes('touch nope')));
     await assert.rejects(access(captured.options.cwd));
+    assert.ok(!captured.args.includes('--model'));
+    await writeFile(path.join(dir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
+    await runner.run(options);
+    assert.deepEqual(captured.args.slice(-2), ['--model', 'sonnet'], 'settings default is passed because --setting-sources skips it');
+    await runner.run({ ...options, env: { ...options.env, ANTHROPIC_MODEL: 'haiku' } });
+    assert.ok(!captured.args.includes('--model'), 'ANTHROPIC_MODEL is inherited by the CLI');
+    await runner.run({ ...options, runtime: runtime('codex') }).catch(() => {}); // fixture speaks Claude's format; only args matter
+    assert.ok(!captured.args.includes('--model'), 'only Claude reads Claude settings');
     const configured = await runner.run({ ...options, runtime: { ...options.runtime, model: 'test-model-v1' } });
     assert.deepEqual(captured.args.slice(-2), ['--model', 'test-model-v1']);
     assert.equal(configured.requestedModel, 'test-model-v1');

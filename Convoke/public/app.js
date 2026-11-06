@@ -111,9 +111,24 @@ function saveCompareModel(id, model) {
   persistCompareSettings();
   renderCompareAgents(); renderInspector();
 }
+let chatModelDefaults = {};
 async function loadChatModels() {
-  try { chatModels = (await request('/api/chat/models')).models; if (state && !busy) renderCompareAgents(); }
+  try { ({ models: chatModels, defaults: chatModelDefaults = {} } = await request('/api/chat/models')); if (state && !busy) { renderCompareAgents(); renderSinglePicker(); } }
   catch { /* Each agent still supports a default or a custom model ID. */ }
+}
+// Readable name for a model ID, using the catalog label when the ID is a known alias.
+function modelName(id, model) { return (chatModels[id] || []).find(choice => choice.id === model)?.label || model; }
+function choiceLabel(choice) { return choice.description ? `${choice.label} — ${choice.description}` : choice.label; }
+// Text for the "no explicit model" option, naming the model it resolves to when known.
+function defaultModelLabel(id) {
+  if (id === 'cursor-agent') return 'CLI default (billing varies)';
+  const configured = chatModelDefaults[id];
+  return configured ? `Default (${modelName(id, configured.id)})` : 'CLI default model';
+}
+function defaultModelTitle(id) {
+  const configured = chatModelDefaults[id];
+  if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude Code picks one for your plan.' : '';
+  return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude Code settings.json (${configured.id}).`;
 }
 let chatModelSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatModelSelections = saved; } catch {}
@@ -153,17 +168,17 @@ function renderSinglePicker() {
   const select = $('chatModel'); const custom = $('chatCustomModel');
   const model = chatModel(id);
   select.replaceChildren();
-  const defaults = child(select, 'option', '', id === 'cursor-agent' ? 'CLI default (billing varies)' : 'CLI default model'); defaults.value = '';
+  const defaults = child(select, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
   const choices = [...(id ? chatModels[id] || [] : [])];
   if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-  for (const choice of choices) { const option = child(select, 'option', '', choice.label); option.value = choice.id; }
+  for (const choice of choices) { const option = child(select, 'option', '', choiceLabel(choice)); option.value = choice.id; }
   if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
   select.value = model;
   select.disabled = busy || !runtime?.enabled;
   if (select.value !== '__custom__') custom.hidden = true;
   custom.disabled = busy;
   $('chatRuntimeHint').textContent = runtime?.enabled
-    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model || 'CLI default model'}`
+    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}`
     : 'Agent unavailable · check Status / Settings';
 }
 function saveChatModel(model) {
@@ -222,10 +237,10 @@ function renderCompareAgents() {
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
     modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
     modelSelect.disabled = busy || !runtime?.enabled;
-    const defaults = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'CLI default (billing varies)' : 'CLI default model'); defaults.value = '';
+    const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
     const choices = [...(chatModels[id] || [])];
     if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-    for (const choice of choices) { const option = child(modelSelect, 'option', '', choice.label); option.value = choice.id; }
+    for (const choice of choices) { const option = child(modelSelect, 'option', '', choiceLabel(choice)); option.value = choice.id; }
     const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
     modelSelect.value = model;
     const customInput = child(modelLabel, 'input', 'compare-custom-model');
@@ -411,7 +426,7 @@ function renderInspector() {
     const a = comparing ? chatRuntimes.find(r => r.id === id) : teammate(id);
     if (!a) continue;
     const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(comparing ? `local:${id}` : id));
-    const info = child(item, 'div'); child(info, 'span', 'name', comparing ? chatRuntimeNames[id] : a.name); child(info, 'span', 'role', comparing ? a.enabled ? compareModel(id) || 'CLI default model' : 'Unavailable' : a.title);
+    const info = child(item, 'div'); child(info, 'span', 'name', comparing ? chatRuntimeNames[id] : a.name); child(info, 'span', 'role', comparing ? a.enabled ? (compareModel(id) ? modelName(id, compareModel(id)) : defaultModelLabel(id)) : 'Unavailable' : a.title);
   }
   const tasks = $('taskList'); tasks.replaceChildren();
   const linked = state.tasks.filter(t => t.conversationId === room().id);
