@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { discoverChatModels, parseCursorModels, validateCompareModels } from '../src/models.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
+import { readClaudeDefaultModel } from '../src/local-agents.js';
 
 test('model discovery uses visible cached Codex models and read-only Cursor catalog output', async () => {
   let command;
@@ -19,7 +20,8 @@ test('model discovery uses visible cached Codex models and read-only Cursor cata
     },
   });
   assert.deepEqual(models.codex.map(model => model.id), ['configured-model', 'cached-model']);
-  assert.deepEqual(models.claude.map(model => model.id), ['sonnet', 'opus', 'haiku']);
+  assert.deepEqual(models.claude.map(model => model.id), ['fable', 'opus', 'sonnet', 'haiku']);
+  assert.ok(models.claude.every(model => model.description));
   assert.deepEqual(models['cursor-agent'], [{ id: 'composer-2.5', label: 'Composer 2.5' }, { id: 'grok-4.7-medium', label: 'Grok 4.7 Medium' }, { id: 'cursor-grok-4.6-high-fast', label: 'Grok 4.6 Fast' }, { id: 'cursor-grok-4.5-high', label: 'Grok 4.5' }]);
   assert.deepEqual(command.args, ['--list-models']);
   assert.equal(command.options.env.ELECTRON_RUN_AS_NODE, undefined);
@@ -47,4 +49,16 @@ test('Convoke retains an existing workspace profile and uses its own name for fr
   assert.equal(desktopProfilePath(base, () => false), current);
   assert.equal(desktopProfilePath(base, file => file === legacy), legacy);
   assert.equal(desktopProfilePath(base, () => true), current);
+});
+
+test('Claude default model comes from ANTHROPIC_MODEL, then Claude settings, and ignores bad values', async () => {
+  const home = path.resolve('test-home');
+  const settings = model => async file => { assert.equal(file, path.join(home, '.claude', 'settings.json')); return JSON.stringify({ model }); };
+  assert.deepEqual(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings('sonnet') }), { id: 'sonnet', source: 'settings' });
+  assert.deepEqual(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings('opus[1m]') }), { id: 'opus[1m]', source: 'settings' });
+  assert.deepEqual(await readClaudeDefaultModel({ env: { ANTHROPIC_MODEL: 'fable' }, home, readFileImpl: settings('sonnet') }), { id: 'fable', source: 'env' });
+  assert.deepEqual(await readClaudeDefaultModel({ env: { CLAUDE_CONFIG_DIR: path.resolve('cfg') }, home, readFileImpl: async file => { assert.equal(file, path.join(path.resolve('cfg'), 'settings.json')); return '{"model":"haiku"}'; } }), { id: 'haiku', source: 'settings' });
+  assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings('--bad & cmd') }), null);
+  assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings(undefined) }), null);
+  assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: async () => { throw new Error('missing'); } }), null);
 });
