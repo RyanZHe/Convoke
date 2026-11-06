@@ -25,7 +25,7 @@ A chat-first proof of concept for a general-purpose AI team workspace **intended
 Requires Node.js >= 22. Development uses Electron; packaged apps include their own runtime.
 
 ```bash
-cd agent-workspace-starter
+cd Convoke
 npm ci
 npm test
 npm start
