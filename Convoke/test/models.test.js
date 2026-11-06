@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { discoverChatModels, parseCursorModels, validateCompareModels } from '../src/models.js';
+import { discoverChatModels, parseCursorModels, readCursorDefaultModel, validateCompareModels } from '../src/models.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { readClaudeDefaultModel } from '../src/local-agents.js';
 
@@ -16,13 +16,20 @@ test('model discovery uses visible cached Codex models and read-only Cursor cata
     },
     execFileImpl: async (file, args, options) => {
       command = { file, args, options };
-      return { stdout: '\u001b[32mcomposer-2.5\u001b[0m - Composer 2.5 (current)\ngrok-4.7-medium - Grok 4.7 Medium\ncursor-grok-4.6-high-fast - Grok 4.6 Fast\ncursor-grok-4.5-high - Grok 4.5\nclaude-opus-5 - Claude Opus 5\ngpt-5.6-sol-high - GPT Sol\ngemini-3.1-pro - Gemini Pro\nauto - Auto\ngrok-4.50 - Future model\n' };
+      return { stdout: '\u001b[32mcursor-grok-4.5-high\u001b[0m - Grok 4.5\ncursor-grok-4.6-high-fast - Grok 4.6 Fast\ngrok-4.7-medium-fast - Grok 4.7  Medium Fast​​\ncomposer-2.5 - Composer 2.5 (current)\ngrok-4.7-medium - Grok 4.7  Medium\nclaude-opus-5 - Claude Opus 5\ngpt-5.6-sol-high - GPT Sol\ngemini-3.1-pro - Gemini Pro\nauto - Auto\ngrok-4.50 - Future model\n' };
     },
   });
   assert.deepEqual(models.codex.map(model => model.id), ['configured-model', 'cached-model']);
   assert.deepEqual(models.claude.map(model => model.id), ['fable', 'opus', 'sonnet', 'haiku']);
   assert.ok(models.claude.every(model => model.description));
-  assert.deepEqual(models['cursor-agent'], [{ id: 'composer-2.5', label: 'Composer 2.5' }, { id: 'grok-4.7-medium', label: 'Grok 4.7 Medium' }, { id: 'cursor-grok-4.6-high-fast', label: 'Grok 4.6 Fast' }, { id: 'cursor-grok-4.5-high', label: 'Grok 4.5' }]);
+  // Premium only, grouped newest family first, CLI order kept within a family, labels cleaned of padding.
+  assert.deepEqual(models['cursor-agent'], [
+    { id: 'composer-2.5', label: 'Composer 2.5', group: 'Composer 2.5' },
+    { id: 'grok-4.7-medium-fast', label: 'Grok 4.7 Medium Fast', group: 'Grok 4.7' },
+    { id: 'grok-4.7-medium', label: 'Grok 4.7 Medium', group: 'Grok 4.7' },
+    { id: 'cursor-grok-4.6-high-fast', label: 'Grok 4.6 Fast', group: 'Grok 4.6' },
+    { id: 'cursor-grok-4.5-high', label: 'Grok 4.5', group: 'Grok 4.5' },
+  ]);
   assert.deepEqual(command.args, ['--list-models']);
   assert.equal(command.options.env.ELECTRON_RUN_AS_NODE, undefined);
   assert.equal(command.options.windowsHide, true);
@@ -61,4 +68,13 @@ test('Claude default model comes from ANTHROPIC_MODEL, then Claude settings, and
   assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings('--bad & cmd') }), null);
   assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: settings(undefined) }), null);
   assert.equal(await readClaudeDefaultModel({ env: {}, home, readFileImpl: async () => { throw new Error('missing'); } }), null);
+});
+
+test('Cursor default model comes from the Cursor CLI config and notes Premium coverage', async () => {
+  const home = path.resolve('test-home');
+  const config = model => async file => { assert.equal(file, path.join(home, '.cursor', 'cli-config.json')); return JSON.stringify({ model }); };
+  assert.deepEqual(await readCursorDefaultModel({ home, readFileImpl: config({ modelId: 'default', displayModelId: 'auto', displayName: 'Auto' }) }), { id: 'auto', label: 'Auto', source: 'cursor-config', premium: false });
+  assert.deepEqual(await readCursorDefaultModel({ home, readFileImpl: config({ modelId: 'composer-2.5' }) }), { id: 'composer-2.5', label: 'composer-2.5', source: 'cursor-config', premium: true });
+  assert.equal(await readCursorDefaultModel({ home, readFileImpl: config({ modelId: '--bad & cmd' }) }), null);
+  assert.equal(await readCursorDefaultModel({ home, readFileImpl: async () => { throw new Error('missing'); } }), null);
 });
