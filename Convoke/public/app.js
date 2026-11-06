@@ -121,14 +121,30 @@ function modelName(id, model) { return (chatModels[id] || []).find(choice => cho
 function choiceLabel(choice) { return choice.description ? `${choice.label} — ${choice.description}` : choice.label; }
 // Text for the "no explicit model" option, naming the model it resolves to when known.
 function defaultModelLabel(id) {
-  if (id === 'cursor-agent') return 'CLI default (billing varies)';
   const configured = chatModelDefaults[id];
+  if (id === 'cursor-agent') return configured ? `Default (${configured.label || modelName(id, configured.id)})${configured.premium ? '' : ' · billing varies'}` : 'CLI default (billing varies)';
   return configured ? `Default (${modelName(id, configured.id)})` : 'CLI default model';
 }
 function defaultModelTitle(id) {
   const configured = chatModelDefaults[id];
+  if (id === 'cursor-agent') {
+    if (!configured) return 'No model found in your Cursor CLI config; Cursor picks one, and billing varies.';
+    return `From your Cursor CLI config, ~/.cursor/cli-config.json (${configured.id}). ${configured.premium ? 'Covered by the Premium quota.' : 'Not in the Premium list, so billing varies.'}`;
+  }
   if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude Code picks one for your plan.' : '';
   return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude Code settings.json (${configured.id}).`;
+}
+// Adds model options, nesting choices that name a group (e.g. Cursor's Grok 4.7 variants) under an optgroup.
+function appendModelChoices(select, choices) {
+  const groups = new Map();
+  for (const choice of choices) {
+    let parent = select;
+    if (choice.group) {
+      if (!groups.has(choice.group)) { const optgroup = child(select, 'optgroup'); optgroup.label = choice.group; groups.set(choice.group, optgroup); }
+      parent = groups.get(choice.group);
+    }
+    const option = child(parent, 'option', '', choiceLabel(choice)); option.value = choice.id;
+  }
 }
 let chatModelSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatModelSelections = saved; } catch {}
@@ -171,7 +187,7 @@ function renderSinglePicker() {
   const defaults = child(select, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
   const choices = [...(id ? chatModels[id] || [] : [])];
   if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-  for (const choice of choices) { const option = child(select, 'option', '', choiceLabel(choice)); option.value = choice.id; }
+  appendModelChoices(select, choices);
   if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
   select.value = model;
   select.disabled = busy || !runtime?.enabled;
@@ -240,7 +256,7 @@ function renderCompareAgents() {
     const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
     const choices = [...(chatModels[id] || [])];
     if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-    for (const choice of choices) { const option = child(modelSelect, 'option', '', choiceLabel(choice)); option.value = choice.id; }
+    appendModelChoices(modelSelect, choices);
     const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
     modelSelect.value = model;
     const customInput = child(modelLabel, 'input', 'compare-custom-model');

@@ -7,7 +7,7 @@ import { buildAgentMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { paperclipConfig, paperclipRequest, createPaperclipTask } from './paperclip.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
-import { discoverChatModels, validateCompareModels, validModelId } from './models.js';
+import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 
@@ -142,7 +142,7 @@ async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, 
   }
   if (errors.length) throw new Error(errors.join('; '));
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const runner = createLocalRunner();
   const runningRooms = new Set();
@@ -219,8 +219,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       if (req.method === 'GET' && pathname === '/api/chat/models') {
         modelCatalog ||= detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} }).then(({ runtimes }) => discoverChatModelsImpl({ runtimes, env })).catch(error => { modelCatalog = null; throw error; });
-        // Read fresh each time so the label tracks edits to Claude settings without a restart.
-        return respond(res, 200, { models: await modelCatalog, defaults: { claude: await readClaudeDefaultModelImpl({ env }) } });
+        // Read fresh each time so the labels track edits to Claude/Cursor settings without a restart.
+        const [claude, cursor] = await Promise.all([readClaudeDefaultModelImpl({ env }), readCursorDefaultModelImpl()]);
+        return respond(res, 200, { models: await modelCatalog, defaults: { claude, 'cursor-agent': cursor } });
       }
       if (req.method === 'GET' && pathname === '/api/settings/runtimes') {
         return respond(res, 200, await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} }));
