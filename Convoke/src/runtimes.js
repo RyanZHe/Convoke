@@ -2,6 +2,7 @@ import { access, stat, readdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { EFFORT_LEVELS } from './local-agents.js';
 
 export const RUNTIMES = Object.freeze([
   { id: 'codex', name: 'Codex', vendor: 'OpenAI', commands: ['codex'], kind: 'cli', icon: '⌘' },
@@ -28,6 +29,8 @@ export function validateRuntimeSettings(runtimes, platform = process.platform) {
     settings[runtime.id] = { enabled: runtime.enabled, executablePath };
     if (runtime.model !== undefined && (typeof runtime.model !== 'string' || runtime.model.length > 150 || (runtime.model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(runtime.model)))) throw new Error('Model must be a model ID using letters, numbers, dots, colons, slashes, underscores, or hyphens');
     if (runtime.model) settings[runtime.id].model = runtime.model;
+    if (runtime.effort !== undefined && runtime.effort !== '' && !EFFORT_LEVELS[runtime.id]?.includes(runtime.effort)) throw new Error('Choose a supported thinking level for this agent');
+    if (runtime.effort) settings[runtime.id].effort = runtime.effort;
   }
   return settings;
 }
@@ -74,7 +77,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
       }
     }
     if (override && !executablePath) error = 'The configured file is missing or not executable.';
-    return { ...runtime, model: preference?.model || null, installed: Boolean(executablePath), executablePath, configuredPath: override, enabled: Boolean(executablePath) && (preference?.enabled ?? true), selected: preference?.enabled ?? Boolean(executablePath), source: override ? 'manual' : 'automatic', error: executablePath ? null : error };
+    return { ...runtime, model: preference?.model || null, effort: preference?.effort || null, installed: Boolean(executablePath), executablePath, configuredPath: override, enabled: Boolean(executablePath) && (preference?.enabled ?? true), selected: preference?.enabled ?? Boolean(executablePath), source: override ? 'manual' : 'automatic', error: executablePath ? null : error };
   }));
   return { runtimes, scannedAt: new Date().toISOString(), platform };
 }
