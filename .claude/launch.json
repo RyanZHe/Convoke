@@ -4,7 +4,7 @@
     {
       "name": "convoke-web",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["agent-workspace-starter/src/server.js"],
+      "runtimeArgs": ["Convoke/src/server.js"],
       "port": 3788
     }
   ]
