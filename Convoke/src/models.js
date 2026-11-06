@@ -42,7 +42,20 @@ export const CURSOR_PREMIUM_GROUPS = [
   { pattern: /^(?:cursor-)?grok-4\.5(?:-|$)/, group: 'Grok 4.5' },
 ];
 export function groupCursorModels(models) {
-  return CURSOR_PREMIUM_GROUPS.flatMap(({ pattern, group }) => models.filter(model => pattern.test(model.id)).map(model => ({ ...model, group })));
+  return CURSOR_PREMIUM_GROUPS.flatMap(({ pattern, group }) => models.filter(model => pattern.test(model.id)).map(model => ({ ...model, group, ...parseCursorVariant(model.id) })));
+}
+
+// Cursor encodes thinking level and speed in the model ID: grok-4.7-xhigh-fast, claude-4.6-opus-high-thinking.
+// Split an ID into the model it belongs to, its thinking level ('' when the ID names none) and whether it is the fast variant.
+// Pickers combine these back by looking up a real catalog ID, never by building a string.
+export function parseCursorVariant(id) {
+  let base = id, effort = '', fast = false, thinking = false;
+  if (base.endsWith('-fast')) { fast = true; base = base.slice(0, -5); }
+  if (base.endsWith('-thinking')) { thinking = true; base = base.slice(0, -9); }
+  const level = base.match(/-(none|minimal|low|medium|high|xhigh|extra-high|max)$/);
+  if (level) { effort = level[1] === 'extra-high' ? 'xhigh' : level[1]; base = base.slice(0, -level[0].length); }
+  if (!thinking && base.endsWith('-thinking')) { thinking = true; base = base.slice(0, -9); }
+  return { base: thinking ? `${base}-thinking` : base, effort, fast };
 }
 
 // The Cursor CLI resolves its default from ~/.cursor/cli-config.json (e.g. Auto), so name it in the picker.
@@ -79,7 +92,7 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
   ]);
   for (const id of CHAT_RUNTIME_IDS) {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
-    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured });
+    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
   }
   return models;
 }

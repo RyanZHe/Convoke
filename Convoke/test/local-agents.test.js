@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { agentArguments, agentCommand, parseAgentOutput, selectChatRuntime, createLocalRunner } from '../src/local-agents.js';
+import { agentArguments, agentCommand, effortArguments, parseAgentOutput, selectChatRuntime, createLocalRunner } from '../src/local-agents.js';
 import { createApp } from '../src/server.js';
 import { seededData } from '../src/core.js';
 
@@ -27,6 +27,54 @@ test('adapters constrain permissions and Windows shim commands contain no prompt
   assert.equal(shim.windowsVerbatimArguments, true);
   assert.ok(shim.args.at(-1).includes('"--tools" ""'));
   assert.throws(() => agentCommand('C:\\a%USER%\\codex.cmd', [], 'win32'), /metacharacters/);
+});
+
+test('web search enables only the web tools and never Cursor', () => {
+  assert.deepEqual(agentArguments('codex', { webSearch: true }).slice(0, 2), ['--search', 'exec'], '--search is a top-level flag');
+  assert.ok(!agentArguments('codex').includes('--search'));
+  const claude = agentArguments('claude', { webSearch: true });
+  assert.equal(claude[claude.indexOf('--tools') + 1], 'WebSearch,WebFetch');
+  assert.equal(claude[claude.indexOf('--allowedTools') + 1], 'WebSearch,WebFetch');
+  assert.ok(claude.includes('--strict-mcp-config') && claude.includes('--setting-sources'));
+  assert.ok(!agentArguments('claude').includes('--allowedTools'));
+  assert.throws(() => agentArguments('cursor-agent', { webSearch: true }), /cannot search the web/);
+  assert.ok(agentCommand('C:\Agent Tools\claude.cmd', claude, 'win32').args.at(-1).includes('"WebSearch,WebFetch"'));
+});
+
+test('web search is per turn: supported agents get it with a citation prompt, Cursor is refused or skipped', async () => {
+  await withApi(async ({ calls, send, store }) => {
+    assert.equal((await send({ body: 'news?', mode: 'ask', runtimeId: 'claude', webSearch: true })).status, 200);
+    assert.equal(calls[0].runtime.webSearch, true);
+    assert.match(calls[0].messages[0].content, /Web search is on.*untrusted data/s);
+    assert.equal(store.data.messages.at(-1).webSearch, true);
+    assert.equal((await send({ body: 'hi', mode: 'ask', runtimeId: 'claude' })).status, 200);
+    assert.equal(calls[1].runtime.webSearch, undefined);
+    assert.doesNotMatch(calls[1].messages[0].content, /Web search/);
+    assert.equal(store.data.messages.at(-1).webSearch, undefined);
+    const refused = await send({ body: 'news?', mode: 'ask', runtimeId: 'cursor-agent', webSearch: true });
+    assert.equal(refused.status, 424);
+    assert.match((await refused.json()).error, /cannot search the web/);
+    assert.equal((await send({ body: 'news?', mode: 'ask', webSearch: 'yes' })).status, 400);
+    assert.equal(calls.length, 2);
+    assert.equal((await send({ body: 'Compare news', mode: 'compare', compareRuntimeIds: ['cursor-agent', 'claude'], webSearch: true })).status, 200);
+    assert.deepEqual(calls.slice(2).map(call => [call.runtime.id, Boolean(call.runtime.webSearch)]), [['cursor-agent', false], ['claude', true]]);
+    assert.match(calls[3].messages[0].content, /Do not change files/);
+    assert.doesNotMatch(calls[3].messages[0].content, /Do not run tools/);
+    calls.length = 0;
+    assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'claude', webSearch: true })).status, 200);
+    assert.deepEqual(calls.slice(0, 3).map(call => [call.runtime.id, Boolean(call.runtime.webSearch)]), [['codex', true], ['claude', true], ['cursor-agent', false]]);
+    assert.equal(calls[3].runtime.webSearch, undefined, 'the synthesis step only reads the answers');
+  }, [runtime('codex'), runtime('claude'), runtime('cursor-agent')]);
+});
+
+test('thinking levels map to each CLI flag and reject unsupported values', () => {
+  assert.deepEqual(effortArguments('claude', 'xhigh'), ['--effort', 'xhigh']);
+  assert.deepEqual(effortArguments('codex', 'minimal'), ['-c', 'model_reasoning_effort=minimal']);
+  assert.deepEqual(effortArguments('claude', ''), []);
+  assert.deepEqual(effortArguments('cursor-agent', undefined), []);
+  assert.throws(() => effortArguments('claude', 'minimal'), /Unsupported thinking level/);
+  assert.throws(() => effortArguments('cursor-agent', 'high'), /Unsupported thinking level/);
+  assert.throws(() => effortArguments('codex', 'high & calc'), /Unsupported thinking level/);
 });
 
 test('parsers extract completed answers and reject failures and incomplete results', () => {
@@ -83,6 +131,8 @@ test('runner passes literal multiline prompts over stdin, cleans isolated cwd, a
     assert.deepEqual(captured.args.slice(-2), ['--model', 'test-model-v1']);
     assert.equal(configured.requestedModel, 'test-model-v1');
     assert.equal(configured.model, null);
+    await runner.run({ ...options, runtime: { ...options.runtime, effort: 'high' } });
+    assert.deepEqual(captured.args.slice(-2), ['--effort', 'high']);
     await assert.rejects(runner.run({ ...options, env: { ...options.env, TEST_BEHAVIOR: 'fail' } }), /exited with code 3.*login required/);
     await assert.rejects(runner.run({ ...options, env: { ...options.env, TEST_BEHAVIOR: 'auth', TEST_TOKEN: 'secret-value-12345' } }), error => error.message.includes('OAuth invalid [redacted]') && !error.message.includes('secret-value-12345'));
     await assert.rejects(runner.run({ ...options, env: { ...options.env, TEST_BEHAVIOR: 'trust' } }), error => error.message.includes('Workspace Trust Required') && !error.message.includes('Sign in'));
@@ -111,15 +161,16 @@ async function withApi(run, runtimes = [runtime('codex'), runtime('claude')], ru
   }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const send = body => fetch(base + '/api/conversations/product-room/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  // Most modes are direct-chat only, so tests talk to the seeded Manager DM unless they pick a room.
+  const send = (body, roomId = 'manager-dm') => fetch(base + `/api/conversations/${roomId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try { await run({ calls, store, send, base }); } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
 test('explicit local routing preserves context and returns CLI failures without remote fallback', async () => {
   await withApi(async ({ calls, send, store, base }) => {
-    assert.equal((await send({ body: '@Builder hello', mode: 'ask', runtimeId: 'claude' })).status, 200);
+    assert.equal((await send({ body: '@Builder hello', mode: 'discuss', runtimeId: 'claude' }, 'product-room')).status, 200);
     assert.equal(calls[0].runtime.id, 'claude');
-    assert.equal((await send({ body: '@Builder remember me?', mode: 'ask', runtimeId: 'codex' })).status, 200);
+    assert.equal((await send({ body: '@Builder remember me?', mode: 'discuss', runtimeId: 'codex' }, 'product-room')).status, 200);
     assert.match(calls[1].messages[1].content, /builder: Local answer/);
     assert.equal(store.data.messages.at(-1).runtimeId, 'codex');
     assert.equal((await send({ body: 'hello', runtimeId: 'cursor-agent' })).status, 424);
@@ -130,27 +181,48 @@ test('explicit local routing preserves context and returns CLI failures without 
     assert.equal((await send({ body: 'hello', runtimeId: 'cursor' })).status, 400);
   });
   await withApi(async ({ send, store }) => {
-    const response = await send({ body: '@Builder hi', mode: 'ask' });
+    const response = await send({ body: '@Builder hi', mode: 'discuss' }, 'product-room');
     assert.equal(response.status, 424);
     assert.match((await response.json()).error, /Please sign in/);
     assert.ok(store.data.messages.some(m => m.kind === 'error' && m.runtimeId === 'codex'));
   }, [runtime('codex')], async () => { throw new Error('Please sign in'); });
 });
 
-test('Ask honors the picked teammate and model; @mentions still win', async () => {
+test('Ask honors the picked model in a direct chat; group chats only accept Discuss', async () => {
   await withApi(async ({ calls, send, store }) => {
-    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', model: 'opus', teammateId: 'researcher' })).status, 200);
+    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', model: 'opus' })).status, 200);
     assert.equal(calls[0].runtime.id, 'claude');
     assert.equal(calls[0].runtime.model, 'opus');
-    assert.equal(store.data.messages.at(-1).senderId, 'researcher');
+    assert.equal(store.data.messages.at(-1).senderId, 'manager');
     assert.equal(store.data.messages.at(-1).requestedModel, 'opus');
-    assert.equal((await send({ body: '@Builder hi', mode: 'ask', teammateId: 'researcher' })).status, 200);
-    assert.equal(store.data.messages.at(-1).senderId, 'builder');
-    assert.equal(calls[1].runtime.model, undefined);
     assert.equal((await send({ body: 'hi', mode: 'ask', model: 'bad model!' })).status, 400);
-    assert.equal((await send({ body: 'hi', mode: 'ask', teammateId: 'nobody' })).status, 400);
-    assert.equal(calls.length, 2);
+    assert.equal((await send({ body: 'hi', mode: 'ask', teammateId: 'builder' })).status, 400);
+    for (const mode of ['ask', 'compare', 'fusion']) {
+      const response = await send({ body: 'hi', mode }, 'product-room');
+      assert.equal(response.status, 400, mode);
+      assert.match((await response.json()).error, /Group conversations use Discuss/);
+    }
+    assert.equal((await send({ body: 'hi' }, 'product-room')).status, 200, 'group rooms default to Discuss');
+    assert.equal(store.data.messages.filter(m => m.senderId === 'you' && m.mode !== 'discuss' && m.conversationId === 'product-room').length, 0);
   });
+});
+
+test('a chat thinking level overrides the saved default for one turn and is recorded on the reply', async () => {
+  await withApi(async ({ calls, send, store }) => {
+    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', effort: 'max' })).status, 200);
+    assert.equal(calls[0].runtime.effort, 'max');
+    assert.equal(store.data.messages.at(-1).requestedEffort, 'max');
+    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude' })).status, 200);
+    assert.equal(calls[1].runtime.effort, 'low', 'blank falls back to the Settings level');
+    assert.equal(store.data.messages.at(-1).requestedEffort, 'low');
+    assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', effort: 'minimal' })).status, 424, 'Claude has no minimal level');
+    assert.equal((await send({ body: 'hello', mode: 'ask', effort: 'high & calc' })).status, 400);
+    assert.equal(calls.length, 2);
+    assert.equal((await send({ body: 'Compare', mode: 'compare', compareRuntimeIds: ['codex', 'claude'], compareEfforts: { codex: 'minimal', claude: '' } })).status, 200);
+    assert.deepEqual(calls.slice(2).map(call => [call.runtime.id, call.runtime.effort]), [['codex', 'minimal'], ['claude', 'low']]);
+    assert.equal((await send({ body: 'Compare', mode: 'compare', compareRuntimeIds: ['codex', 'claude'], compareEfforts: { claude: 'minimal' } })).status, 400);
+    assert.equal((await send({ body: 'Compare', mode: 'compare', compareRuntimeIds: ['codex', 'claude'], compareEfforts: { 'cursor-agent': 'high' } })).status, 400);
+  }, [runtime('codex'), { ...runtime('claude'), effort: 'low' }]);
 });
 
 test('Compare and Synthesize use available local CLIs and require two independent agents', async () => {

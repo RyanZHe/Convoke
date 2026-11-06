@@ -89,7 +89,7 @@ test('plan usage API caches reads, supports refresh, retains stale reports, and 
     assert.equal((await send('/api/settings/layout', { leftCollapsed: true, rightCollapsed: true })).status, 200);
     assert.deepEqual((await get('/api/state')).uiSettings, { leftCollapsed: true, rightCollapsed: true });
     assert.equal((await send('/api/settings/layout', { leftCollapsed: 'yes', rightCollapsed: false })).status, 400);
-    assert.equal((await send('/api/conversations/product-room/messages', { body: 'Claude usage', mode: 'ask', runtimeId: 'claude' }, 'POST')).status, 200);
+    assert.equal((await send('/api/conversations/manager-dm/messages', { body: 'Claude usage', mode: 'ask', runtimeId: 'claude' }, 'POST')).status, 200);
     const reported = (await get('/api/usage')).agents.find(agent => agent.runtimeId === 'claude');
     assert.equal(reported.windows[0].usedPercent, 50);
     assert.equal(store.data.planUsage.claude.status, 'reported');
