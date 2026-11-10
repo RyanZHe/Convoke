@@ -1,0 +1,170 @@
+import path from 'node:path';
+
+// Live work in a project folder is shown as one ordered timeline per agent:
+//   { kind: 'text', text }                                             what the agent said along the way
+//   { kind: 'step', action, label, detail, status, output?, exitCode? } one tool call
+// Codex and Claude Code report these very differently; this module is the only place that knows how.
+const MAX_ENTRIES = 300;
+const MAX_TEXT = 20000;
+const MAX_DETAIL = 400;
+const MAX_OUTPUT = 1500;
+const MAX_CHANGED_FILES = 200;
+// A finished turn is stored with its message, so the saved copy is much smaller than the live one.
+const SAVED_ENTRIES = 60;
+const SAVED_TEXT = 500;
+const SAVED_OUTPUT = 500;
+
+const clip = (value, max) => { const text = String(value ?? ''); return text.length > max ? text.slice(0, max - 1) + '…' : text; };
+const tail = (value, max) => { const text = String(value ?? '').trimEnd(); return text.length > max ? '…' + text.slice(1 - max) : text; };
+
+// Paths inside the project are shown relative to it; anything else is shown as reported.
+export function displayPath(file, root) {
+  const text = String(file ?? '');
+  const flavor = /^[a-zA-Z]:[\\/]/.test(root || text) ? path.win32 : path.posix;
+  if (!root || !flavor.isAbsolute(text)) return text.replaceAll('\\', '/');
+  const relative = flavor.relative(root, text);
+  return relative && !relative.startsWith('..') && !flavor.isAbsolute(relative) ? relative.replaceAll('\\', '/') : text;
+}
+
+// Codex reports `"C:\...\powershell.exe" -Command '<what it ran>'`; show only what it ran.
+export function unwrapShell(command) {
+  const match = String(command ?? '').match(/^"?(?:[^"']*[\\/])?(?:powershell|pwsh|bash|zsh|sh|cmd)(?:\.exe)?"?\s+(?:-NoProfile\s+)?(?:-Command|-lc|-c|\/c)\s+(.+)$/is);
+  if (!match) return String(command ?? '');
+  const inner = match[1].trim();
+  return /^(['"]).*\1$/s.test(inner) ? inner.slice(1, -1) : inner;
+}
+
+function claudeTool(name, input, root) {
+  const file = input.file_path || input.notebook_path || '';
+  switch (name) {
+    case 'Bash': return { action: 'command', label: 'Command', detail: input.command };
+    case 'Read': return { action: 'read', label: 'Read', detail: displayPath(file, root) };
+    case 'Write': return { action: 'edit', label: 'Write', detail: displayPath(file, root), file };
+    case 'Edit': case 'MultiEdit': case 'NotebookEdit': return { action: 'edit', label: 'Edit', detail: displayPath(file, root), file };
+    case 'Glob': return { action: 'search', label: 'Find files', detail: input.pattern };
+    case 'Grep': return { action: 'search', label: 'Search', detail: `${input.pattern ?? ''}${input.path ? ` in ${displayPath(input.path, root)}` : ''}` };
+    case 'WebSearch': return { action: 'web', label: 'Web search', detail: input.query };
+    case 'WebFetch': return { action: 'web', label: 'Fetch', detail: input.url };
+    default: return { action: 'tool', label: String(name || 'Tool'), detail: '' };
+  }
+}
+
+export function createActivityTracker(runtimeId, { root = '' } = {}) {
+  const state = { entries: [], changedFiles: [], truncated: false };
+  // Tool results arrive later and refer back to the call by ID.
+  const steps = new Map();
+  const add = entry => {
+    if (state.entries.length >= MAX_ENTRIES) { state.truncated = true; return null; }
+    state.entries.push(entry);
+    return entry;
+  };
+  const changed = file => {
+    const shown = displayPath(file, root);
+    if (shown && !state.changedFiles.includes(shown) && state.changedFiles.length < MAX_CHANGED_FILES) state.changedFiles.push(shown);
+  };
+
+  function claude(event) {
+    // Events from a nested agent would interleave with the main timeline.
+    if (event.parent_tool_use_id) return false;
+    if (event.type === 'stream_event') {
+      const delta = event.event?.delta;
+      if (event.event?.type !== 'content_block_delta' || delta?.type !== 'text_delta' || !delta.text) return false;
+      let last = state.entries.at(-1);
+      if (!(last?.kind === 'text' && last.streaming)) last = add({ kind: 'text', text: '', streaming: true });
+      if (!last) return false;
+      if (last.text.length < MAX_TEXT) last.text += delta.text;
+      return true;
+    }
+    let updated = false;
+    if (event.type === 'assistant') {
+      for (const block of event.message?.content || []) {
+        if (block.type === 'text' && block.text?.trim()) {
+          // The complete block repeats what was streamed as deltas, so it replaces that entry rather than adding one.
+          const streamed = state.entries.findLast(entry => entry.kind === 'text' && entry.streaming);
+          if (streamed) { streamed.text = clip(block.text, MAX_TEXT); delete streamed.streaming; }
+          else add({ kind: 'text', text: clip(block.text, MAX_TEXT) });
+          updated = true;
+        } else if (block.type === 'tool_use') {
+          const { file, ...tool } = claudeTool(block.name, block.input || {}, root);
+          const step = add({ kind: 'step', ...tool, detail: clip(tool.detail, MAX_DETAIL), status: 'running' });
+          if (step) steps.set(block.id, { step, file });
+          updated = true;
+        }
+      }
+    } else if (event.type === 'user') {
+      for (const block of Array.isArray(event.message?.content) ? event.message.content : []) {
+        const known = block.type === 'tool_result' && steps.get(block.tool_use_id);
+        if (!known) continue;
+        const { step, file } = known;
+        step.status = block.is_error ? 'failed' : 'done';
+        const text = typeof block.content === 'string' ? block.content : (Array.isArray(block.content) ? block.content : []).filter(part => part.type === 'text').map(part => part.text).join('\n');
+        // File contents from Read are not activity; command output and failure reasons are.
+        if ((step.action === 'command' || block.is_error) && text.trim()) step.output = tail(text, MAX_OUTPUT);
+        if (step.action === 'edit' && !block.is_error) changed(file);
+        updated = true;
+      }
+    }
+    return updated;
+  }
+
+  function codex(event) {
+    const item = event.item;
+    if (!item || !['item.started', 'item.updated', 'item.completed'].includes(event.type)) return false;
+    if (item.type === 'agent_message') {
+      if (event.type !== 'item.completed' || !item.text?.trim()) return false;
+      return Boolean(add({ kind: 'text', text: clip(item.text.trim(), MAX_TEXT) }));
+    }
+    let status = ['failed', 'declined'].includes(item.status) ? 'failed' : event.type === 'item.completed' ? 'done' : 'running';
+    let fields;
+    if (item.type === 'command_execution') {
+      fields = { action: 'command', label: 'Command', detail: clip(unwrapShell(item.command), MAX_DETAIL) };
+      if (item.aggregated_output?.trim()) fields.output = tail(item.aggregated_output, MAX_OUTPUT);
+      if (Number.isInteger(item.exit_code)) fields.exitCode = item.exit_code;
+    } else if (item.type === 'file_change') {
+      const changes = Array.isArray(item.changes) ? item.changes : [];
+      fields = { action: 'edit', label: 'Edit', detail: clip(changes.map(change => `${['add', 'delete'].includes(change.kind) ? change.kind + ' ' : ''}${displayPath(change.path, root)}`).join(', '), MAX_DETAIL) };
+      if (status === 'done') for (const change of changes) changed(change.path);
+    } else if (item.type === 'web_search') {
+      fields = { action: 'web', label: 'Web search', detail: clip(item.query, MAX_DETAIL) };
+    } else if (item.type === 'mcp_tool_call') {
+      fields = { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
+    } else if (item.type === 'error') {
+      fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
+      status = 'failed';
+    } else return false; // reasoning and plan items are not shown
+    let step = steps.get(item.id)?.step;
+    if (!step) {
+      step = add({ kind: 'step' });
+      if (!step) return false;
+      steps.set(item.id, { step });
+    }
+    Object.assign(step, fields, { status });
+    return true;
+  }
+
+  return {
+    state,
+    // Returns true when the timeline changed.
+    push(event) {
+      if (!event || typeof event !== 'object') return false;
+      try { return runtimeId === 'codex' ? codex(event) : claude(event); } catch { return false; }
+    },
+  };
+}
+
+// The copy stored with a finished (or failed) turn. The closing text is the reply itself, so it is
+// dropped here; a step that never reported back was cut short and says so.
+export function finalizeActivity(state) {
+  if (!state) return null;
+  const entries = state.entries.map(({ streaming, ...entry }) => entry);
+  while (entries.at(-1)?.kind === 'text') entries.pop();
+  const kept = entries.slice(-SAVED_ENTRIES).map(entry => entry.kind === 'text'
+    ? { kind: 'text', text: clip(entry.text, SAVED_TEXT) }
+    : { ...entry, status: entry.status === 'running' ? 'stopped' : entry.status, ...(entry.output ? { output: tail(entry.output, SAVED_OUTPUT) } : {}) });
+  return {
+    entries: kept,
+    changedFiles: [...state.changedFiles],
+    stepCount: entries.filter(entry => entry.kind === 'step').length,
+    truncated: state.truncated || entries.length > kept.length,
+  };
+}

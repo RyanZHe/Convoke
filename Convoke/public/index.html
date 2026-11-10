@@ -54,14 +54,14 @@
       </header>
       <div class="thread" id="messages" aria-live="polite"></div>
       <div class="compose-area">
-        <div id="operationState" class="operation-state" hidden></div>
+        <div id="operationState" class="operation-state" hidden><span id="operationText"></span><button id="stopRun" type="button" class="stop-button">Stop</button></div>
         <div class="composer">
           <div class="compose-top"><span class="composer-label">Send with</span><div class="mode-switch" id="modeSwitch">
             <button class="mode" data-mode="discuss" type="button">Discuss</button>
             <button class="mode" data-mode="ask" type="button">Ask</button>
             <button class="mode" data-mode="compare" type="button">Compare</button>
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
-          </div><button id="webSearchToggle" class="web-toggle" type="button" aria-pressed="false"><span aria-hidden="true">🌐</span> Web search</button></div>
+          </div><button id="projectChip" class="project-chip" type="button" aria-haspopup="dialog">Add project folder</button><button id="webSearchToggle" class="web-toggle" type="button" aria-pressed="false"><span aria-hidden="true">🌐</span> Web search</button></div>
           <div class="chat-runtime-picker" id="singleAgentPicker">
             <label class="picker-field" id="askTeammateField" hidden><span>Teammate</span><select id="askTeammate"></select></label>
             <label class="picker-field"><span>Agent</span><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select></label>
@@ -87,6 +87,7 @@
     <aside class="inspector" id="inspector">
       <div class="inspector-heading"><span>WORKSPACE</span><button type="button" id="closeInfo" class="icon-button" aria-label="Close right panel">×</button></div>
       <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
+      <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
       <section class="inspector-section"><h2>How it works</h2><div class="how-card"><div class="how-icon">✧</div><strong>Local agents, one room.</strong><p>Choose Codex, Claude Code, or Cursor Agent CLI to answer as your teammates. Compare installed agents or synthesize their answers.</p></div></section>
       <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
     </aside>
@@ -98,6 +99,7 @@
     <p id="planUsageUpdated" class="usage-updated" role="status">Checking plan usage…</p>
   </div>
   <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="form-label">Invite teammates</div><div id="roomParticipants" class="participant-choices"></div><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>
+<dialog id="projectDialog" aria-labelledby="projectDialogTitle"><form id="projectForm" class="room-form"><div class="dialog-header"><h2 id="projectDialogTitle">Project folder</h2><button id="closeProject" type="button" class="icon-button" aria-label="Close">×</button></div><p class="dialog-help">Ask and Discuss replies in this conversation run inside this folder with Codex or Claude Code, and show their work as it happens.</p><label class="form-label" for="projectPath">Folder</label><div class="path-row"><input id="projectPath" placeholder="Full path to the folder" maxlength="1024" autocomplete="off" spellcheck="false" required/><button id="browseProject" type="button" class="secondary-button" hidden>Browse…</button></div><div class="form-label" id="projectAccessLabel">Access</div><div class="access-choices" role="radiogroup" aria-labelledby="projectAccessLabel"><label><input type="radio" name="projectAccess" value="read" checked/><span><strong>Read-only</strong><small>Reads and searches files. Changes nothing.</small></span></label><label><input type="radio" name="projectAccess" value="edit"/><span><strong>Can edit</strong><small>Changes files and runs commands in this folder without asking each time.</small></span></label></div><div class="dialog-actions"><button type="button" id="detachProject" class="secondary-button danger-button" hidden>Detach folder</button><button type="button" id="cancelProject" class="secondary-button">Cancel</button><button type="submit" id="saveProject" class="send-button">Use folder</button></div></form></dialog>
 <dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. External Paperclip tasks are kept.</p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>

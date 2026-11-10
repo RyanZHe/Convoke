@@ -286,6 +286,12 @@ if (!app.requestSingleInstanceLock()) {
     }
     const accessToken = randomBytes(32).toString('hex');
     server = createApp({ env: { ...process.env, DATA_FILE: dataFile }, accessToken,
+      // The renderer is sandboxed and has no file access, so the native folder dialog is opened from here.
+      pickFolderImpl: async () => {
+        const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };
+        const picked = await (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options));
+        return picked.canceled ? null : picked.filePaths[0] || null;
+      },
       decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
       ...(smokeTest ? {
         readClaudePlanUsageImpl: async () => ({ runtimeId: 'claude', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', bucket: 'Claude', usedPercent: 25, resetsAt: new Date(Date.now() + 3600000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Claude account usage' }),
