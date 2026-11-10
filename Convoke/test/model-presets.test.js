@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveModelPresets } from '../public/model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routePreset, routePrompt } from '../public/model-presets.js';
 import { groupCursorModels } from '../src/models.js';
 
 test('presets use discovered model families and explicit thinking levels', () => {
@@ -38,4 +38,29 @@ test('Light supports standard Composer with no encoded effort in a Cursor-only c
   assert.deepEqual(resolveModelPresets(runtimes, catalogs, { project: true }), [null, null, null, null]);
   const fastOnly = { 'cursor-agent': groupCursorModels([{ id: 'composer-2.5-fast', label: 'Composer 2.5 Fast' }]) };
   assert.equal(resolveModelPresets(runtimes, fastOnly)[0], null);
+});
+
+test('Auto routes to the chosen preset, or the nearest available one', () => {
+  const [light, standard, high, ultra] = ['light', 'standard', 'high', 'ultra'].map(label => ({ label }));
+  assert.equal(routePreset([light, standard, high, ultra], '', () => 2), high);
+  assert.equal(routePreset([light, null, high, ultra], '', () => 1), light);
+  assert.equal(routePreset([null, null, null, ultra], '', () => 0), ultra);
+  assert.equal(routePreset([null, null, null, null], '', () => 0), null);
+});
+
+test('routePrompt always names a preset', () => {
+  for (const text of ['', 'hi', 'What is 2 + 2?', 'Refactor the auth module and prove the migration is safe.\n'.repeat(40)]) {
+    const index = routePrompt(text);
+    assert.ok(Number.isInteger(index) && index >= 0 && index < MODEL_PRESETS.length, `routePrompt returned ${index}`);
+  }
+});
+
+test('routePrompt scales the preset with the difficulty of the request', () => {
+  assert.equal(routePrompt(''), 0);
+  assert.equal(routePrompt('What is the capital of France?'), 0);
+  assert.equal(routePrompt('Why does server.js throw on start?'), 1);
+  assert.equal(routePrompt('Write a friendly reply to this customer. ' + 'They asked about shipping times. '.repeat(8)), 1);
+  assert.equal(routePrompt('Refactor the auth module to use sessions'), 2);
+  assert.equal(routePrompt('Give me a thorough summary of this'), 2);
+  assert.equal(routePrompt('Do a thorough audit of the payment flow and design a migration plan'), 3);
 });

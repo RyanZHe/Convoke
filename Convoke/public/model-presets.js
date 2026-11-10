@@ -6,6 +6,25 @@ export const MODEL_PRESETS = [
   { label: 'Ultra', effort: 'max', description: 'Maximum thinking for thorough answers. Highest usage.', models: [['claude', /fable/i], ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i]] },
 ];
 
+// Auto mode: which preset a prompt deserves, as an index into MODEL_PRESETS (0 Light … 3 Ultra).
+export function routePrompt(text) {
+  const prompt = text.trim();
+  const words = prompt ? prompt.split(/\s+/).length : 0;
+  let level = words < 25 ? 0 : words < 150 ? 1 : 2;
+  // Code, stack traces, and file names need more than a quick answer.
+  if (/```|^\s+at \S.*:\d+|\b[\w-]+\.(js|ts|tsx|py|go|rs|java|cs|cpp|css|html|json|sql)\b/m.test(prompt)) level = Math.max(level, 1);
+  if (/\b(prove|proof|architect\w*|design|refactor\w*|debug\w*|root cause|trade-?offs?|step[- ]by[- ]step|optimi[sz]\w*|migrat\w*|audit\w*|analy[sz]\w*|strategy)\b/i.test(prompt)) level = Math.max(level, 2);
+  // Ultra is the costliest preset, so it takes an explicit request for depth on top of a hard task.
+  if (/\b(thorough(ly)?|exhaustive(ly)?|comprehensive(ly)?|rigorous(ly)?|in[- ]depth|deep dive)\b/i.test(prompt)) level = level >= 2 ? 3 : 2;
+  return level;
+}
+
+// The preset Auto sends with: the routed one, or the nearest available (cheaper on a tie). Null when none resolve.
+export function routePreset(presets, text, route = routePrompt) {
+  const want = route(text);
+  return [...presets.keys()].sort((a, b) => Math.abs(a - want) - Math.abs(b - want) || a - b).map(index => presets[index]).find(Boolean) || null;
+}
+
 export function resolveModelPresets(runtimes, catalogs, { project = false } = {}) {
   const enabled = runtimes.filter(runtime => runtime.enabled && (!project || runtime.id !== 'cursor-agent'));
   return MODEL_PRESETS.map(preset => {
