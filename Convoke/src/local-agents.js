@@ -151,7 +151,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
       // Only a directory created here is removed afterwards. A project folder is never cleaned up.
       let isolatedDir;
       try {
-        const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'teammates-chat-')));
+        const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'convoke-chat-')));
         const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
         const tracker = project ? createActivityTracker(runtime.id, { root: project.path }) : null;
         // The caller keeps this reference; the timeline grows in place as events arrive.

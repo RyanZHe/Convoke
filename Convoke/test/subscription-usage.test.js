@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { normalizeClaudePlanUsage, normalizeCursorPlanUsage, cursorSession, readClaudePlanUsage, readCursorPlanUsage, readCursorDatabaseToken, writeClaudeCredentials } from '../src/subscription-usage.js';
 import { createApp } from '../src/server.js';
-import { seededData } from '../src/core.js';
+import { seededData } from './fixtures.js';
 
 const response = data => new Response(JSON.stringify(data));
 const token = (user = 'user_test', expires = Date.now() / 1000 + 3600) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${user}`, exp: expires })).toString('base64url')}.signature`;
