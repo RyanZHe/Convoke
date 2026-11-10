@@ -1,42 +1,74 @@
+import { seededData } from './fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Store, configuredAgents } from '../src/core.js';
+import { Store, seededData as emptyData } from '../src/core.js';
 import { createApp } from '../src/server.js';
 
-test('agent settings persist and control replies without losing history', async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), 'teammates-settings-'));
-  const filename = path.join(dir, 'state.json');
-  const store = new Store(filename);
-  const calls = [];
-  const app = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes: [{ id: 'claude', name: 'Claude Code', enabled: true, executablePath: '/claude' }] }), runLocalAgentImpl: async options => {
-    calls.push(options);
-    return { content: 'Configured reply', runtimeId: 'claude', runtimeName: 'Claude Code' };
-  } });
-  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
-  const base = `http://127.0.0.1:${app.address().port}`;
-  const send = (url, method, body) => fetch(base + url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+test('legacy conversations retain history and runtime settings while removing persona settings', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'convoke-migration-'));
   try {
-    const agents = configuredAgents(store.data).map(a => ({ ...a, enabled: a.id === 'builder' }));
-    Object.assign(agents[1], { name: 'Ada', title: 'Lead engineer', model: '', modelRole: 'Always explain implementation tradeoffs.' });
-    assert.equal((await send('/api/settings/agents', 'PUT', { agents })).status, 200);
-    assert.equal(new Store(filename).data.agentSettings.builder.name, 'Ada');
-    assert.equal(store.data.conversations.length, 2);
-    assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: 'Review this plan', mode: 'discuss' })).status, 200);
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0].runtime.id, 'claude');
-    assert.match(calls[0].messages[0].content, /Always explain implementation tradeoffs/);
-    assert.match(calls[0].messages[0].content, /Ada/);
-    assert.equal((await send('/api/conversations', 'POST', { title: 'Disabled', participantIds: ['manager'] })).status, 400);
-    assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: '@Manager review', mode: 'discuss' })).status, 424);
-    assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: 'Build it', mode: 'delegate', assignee: 'manager' })).status, 424);
-    assert.equal(calls.length, 1);
-    assert.equal((await send('/api/settings/agents', 'PUT', { agents: agents.map(a => ({ ...a, enabled: false })) })).status, 400);
-    assert.equal(store.data.agentSettings.builder.enabled, true);
-    assert.equal((await send('/api/settings/agents', 'PUT', { agents: agents.map(a => ({ ...a, modelRole: '' })) })).status, 400);
-    const crossOrigin = await fetch(base + '/api/settings/agents', { method: 'PUT', headers: { 'Content-Type': 'application/json', Origin: 'http://other.example' }, body: JSON.stringify({ agents }) });
-    assert.equal(crossOrigin.status, 403);
-  } finally { await new Promise(resolve => app.close(resolve)); rmSync(dir, { recursive: true, force: true }); }
+    const filename = path.join(dir, 'state.json');
+    const data = seededData();
+    data.conversations[0].type = 'group';
+    data.conversations[0].participantIds = ['manager', 'builder'];
+    data.agentSettings = { builder: { enabled: false, modelRole: 'Old persona' } };
+    data.runtimeSettings = { codex: { enabled: true } };
+    data.messages.push({ id: 'old', conversationId: 'test-room', senderId: 'builder', body: 'Historical reply' });
+    writeFileSync(filename, JSON.stringify(data));
+    const migrated = new Store(filename).data;
+    assert.deepEqual(migrated.messages, data.messages);
+    assert.deepEqual(migrated.runtimeSettings, data.runtimeSettings);
+    assert.deepEqual(migrated.conversations.map(c => c.id), data.conversations.map(c => c.id));
+    assert.equal(migrated.conversations[0].type, 'chat');
+    assert.equal(Object.hasOwn(migrated.conversations[0], 'participantIds'), false);
+    assert.equal(Object.hasOwn(migrated, 'agentSettings'), false);
+    assert.deepEqual(new Store(filename).data, migrated);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('persona settings API is removed and state exposes no roster', async () => {
+  const store = { data: seededData(), save() {} };
+  const app = createApp({ store, env: {} });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  try {
+    const base = `http://127.0.0.1:${app.address().port}`;
+    const response = await fetch(base + '/api/settings/agents', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+    assert.equal(response.status, 404);
+    const state = await (await fetch(base + '/api/state')).json();
+    assert.equal(Object.hasOwn(state, 'teammates'), false);
+    assert.equal(Object.hasOwn(state.capabilities, 'assignees'), false);
+  } finally { await new Promise(resolve => app.close(resolve)); }
+});
+
+test('new workspaces have no starter conversations', () => {
+  assert.deepEqual(emptyData().conversations, []);
+  assert.deepEqual(emptyData().messages, []);
+});
+
+test('starter cleanup removes their messages and task links once while preserving user chats', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'convoke-starters-'));
+  try {
+    const filename = path.join(dir, 'state.json');
+    const data = seededData();
+    delete data.starterConversationsRemoved;
+    data.conversations.push(
+      { id: 'product-room', title: 'Product Lab' },
+      { id: 'manager-dm', title: 'Chat' },
+      { id: 'custom-builder', title: 'Builder' },
+      { id: 'custom-manager', title: 'Manager' },
+    );
+    data.messages.push({ id: 'removed', conversationId: 'product-room', body: 'Starter history' });
+    data.tasks.push({ id: 'removed-task', conversationId: 'custom-builder' }, { id: 'keep-task', conversationId: 'test-chat' });
+    writeFileSync(filename, JSON.stringify(data));
+    const migrated = new Store(filename);
+    assert.deepEqual(migrated.data.conversations.map(c => c.id), ['test-room', 'test-chat']);
+    assert.deepEqual(migrated.data.messages, data.messages.filter(m => m.id !== 'removed'));
+    assert.deepEqual(migrated.data.tasks.map(t => t.id), ['keep-task']);
+    migrated.data.conversations.push({ id: 'user-created', title: 'Manager' });
+    migrated.save();
+    assert.equal(new Store(filename).data.conversations.at(-1).id, 'user-created');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

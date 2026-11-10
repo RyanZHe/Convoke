@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "main": "desktop/main.js",
-  "description": "Local conversation-first prototype for a future Paperclip fork",
+  "description": "Local workspace for agent chats, comparisons, and project work",
   "scripts": {
     "start": "electron .",
     "start:web": "node src/server.js",

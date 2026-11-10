@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentArguments, agentCommand, effortArguments, parseAgentOutput, selectChatRuntime, createLocalRunner } from '../src/local-agents.js';
 import { createApp } from '../src/server.js';
-import { seededData } from '../src/core.js';
+import { seededData } from './fixtures.js';
 
 const runtime = id => ({ id, name: id === 'claude' ? 'Claude Code' : 'Codex', enabled: true, installed: true, executablePath: process.execPath });
 
@@ -162,16 +162,16 @@ async function withApi(run, runtimes = [runtime('codex'), runtime('claude')], ru
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   // Most modes are direct-chat only, so tests talk to the seeded Manager DM unless they pick a room.
-  const send = (body, roomId = 'manager-dm') => fetch(base + `/api/conversations/${roomId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const send = (body, roomId = 'test-chat') => fetch(base + `/api/conversations/${roomId}/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try { await run({ calls, store, send, base }); } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
 test('explicit local routing preserves context and returns CLI failures without remote fallback', async () => {
   await withApi(async ({ calls, send, store, base }) => {
-    assert.equal((await send({ body: '@Builder hello', mode: 'discuss', runtimeId: 'claude' }, 'product-room')).status, 200);
+    assert.equal((await send({ body: '@Builder hello', mode: 'ask', runtimeId: 'claude' }, 'test-room')).status, 200);
     assert.equal(calls[0].runtime.id, 'claude');
-    assert.equal((await send({ body: '@Builder remember me?', mode: 'discuss', runtimeId: 'codex' }, 'product-room')).status, 200);
-    assert.match(calls[1].messages[1].content, /builder: Local answer/);
+    assert.equal((await send({ body: '@Builder remember me?', mode: 'ask', runtimeId: 'codex' }, 'test-room')).status, 200);
+    assert.match(calls[1].messages[1].content, /local:claude: Local answer/);
     assert.equal(store.data.messages.at(-1).runtimeId, 'codex');
     assert.equal((await send({ body: 'hello', runtimeId: 'cursor-agent' })).status, 424);
     assert.equal(calls.length, 2);
@@ -181,29 +181,28 @@ test('explicit local routing preserves context and returns CLI failures without 
     assert.equal((await send({ body: 'hello', runtimeId: 'cursor' })).status, 400);
   });
   await withApi(async ({ send, store }) => {
-    const response = await send({ body: '@Builder hi', mode: 'discuss' }, 'product-room');
+    const response = await send({ body: '@Builder hi', mode: 'ask' }, 'test-room');
     assert.equal(response.status, 424);
     assert.match((await response.json()).error, /Please sign in/);
     assert.ok(store.data.messages.some(m => m.kind === 'error' && m.runtimeId === 'codex'));
   }, [runtime('codex')], async () => { throw new Error('Please sign in'); });
 });
 
-test('Ask honors the picked model in a direct chat; group chats only accept Discuss', async () => {
+test('Ask honors the picked model in every chat; removed modes are rejected', async () => {
   await withApi(async ({ calls, send, store }) => {
     assert.equal((await send({ body: 'hello', mode: 'ask', runtimeId: 'claude', model: 'opus' })).status, 200);
     assert.equal(calls[0].runtime.id, 'claude');
     assert.equal(calls[0].runtime.model, 'opus');
-    assert.equal(store.data.messages.at(-1).senderId, 'manager');
+    assert.equal(store.data.messages.at(-1).senderId, 'local:claude');
     assert.equal(store.data.messages.at(-1).requestedModel, 'opus');
     assert.equal((await send({ body: 'hi', mode: 'ask', model: 'bad model!' })).status, 400);
-    assert.equal((await send({ body: 'hi', mode: 'ask', teammateId: 'builder' })).status, 400);
-    for (const mode of ['ask', 'compare', 'fusion']) {
-      const response = await send({ body: 'hi', mode }, 'product-room');
+    for (const mode of ['discuss', 'delegate']) {
+      const response = await send({ body: 'hi', mode }, 'test-room');
       assert.equal(response.status, 400, mode);
-      assert.match((await response.json()).error, /Group conversations use Discuss/);
+      assert.match((await response.json()).error, /Invalid execution mode/);
     }
-    assert.equal((await send({ body: 'hi' }, 'product-room')).status, 200, 'group rooms default to Discuss');
-    assert.equal(store.data.messages.filter(m => m.senderId === 'you' && m.mode !== 'discuss' && m.conversationId === 'product-room').length, 0);
+    assert.equal((await send({ body: 'hi' }, 'test-room')).status, 200, 'all rooms default to Ask');
+    assert.equal(store.data.messages.at(-1).senderId, 'local:codex');
   });
 });
 
@@ -266,10 +265,10 @@ test('Compare passes each selected model to its agent and records selected versu
     assert.equal(replies[1].requestedModel, 'sonnet');
     assert.equal(replies[1].model, 'resolved-claude-model');
     const settings = { runtimeIds: ['codex', 'claude'], models: selected };
-    const saved = await fetch(base + '/api/conversations/product-room/compare-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) });
+    const saved = await fetch(base + '/api/conversations/test-room/compare-settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(settings) });
     assert.equal(saved.status, 200);
-    assert.deepEqual(store.data.conversations.find(room => room.id === 'product-room').compareSettings, settings);
-    assert.deepEqual((await (await fetch(base + '/api/state')).json()).conversations.find(room => room.id === 'product-room').compareSettings, settings);
+    assert.deepEqual(store.data.conversations.find(room => room.id === 'test-room').compareSettings, settings);
+    assert.deepEqual((await (await fetch(base + '/api/state')).json()).conversations.find(room => room.id === 'test-room').compareSettings, settings);
     assert.equal((await send({ body: 'Invalid model', mode: 'compare', compareRuntimeIds: ['codex', 'claude'], compareModels: { codex: 'unsafe & command' } })).status, 400);
     assert.equal(calls.length, 2);
   }, [{ ...runtime('codex'), model: 'global-default' }, runtime('claude')], async options => {

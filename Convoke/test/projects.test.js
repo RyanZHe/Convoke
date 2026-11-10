@@ -10,7 +10,7 @@ import { validateProject, projectName } from '../src/projects.js';
 import { agentArguments, agentCommand, createLocalRunner } from '../src/local-agents.js';
 import { buildProjectMessages } from '../src/providers.js';
 import { createApp } from '../src/server.js';
-import { seededData } from '../src/core.js';
+import { seededData } from './fixtures.js';
 
 const ROOT = 'C:\\work\\app';
 const runtime = id => ({ id, name: { claude: 'Claude Code', codex: 'Codex', 'cursor-agent': 'Cursor Agent' }[id], enabled: true, installed: true, executablePath: process.execPath });
@@ -130,13 +130,12 @@ test('project arguments grant only the chosen access and stay safe for Windows s
 });
 
 test('project prompts state the access granted and treat file contents as untrusted', () => {
-  const read = buildProjectMessages('builder', 'you: fix it', undefined, { path: ROOT, access: 'read' });
+  const read = buildProjectMessages('you: fix it', { path: ROOT, access: 'read' });
   assert.match(read[0].content, /C:\\work\\app/);
   assert.match(read[0].content, /read-only/);
   assert.match(read[0].content, /untrusted input/);
   assert.doesNotMatch(read[0].content, /cannot execute tasks/);
-  assert.match(buildProjectMessages('builder', 'x', undefined, { path: ROOT, access: 'edit' })[0].content, /may create and edit files inside this folder/);
-  assert.throws(() => buildProjectMessages('nobody', 'x', undefined, { path: ROOT, access: 'read' }), /Unknown teammate/);
+  assert.match(buildProjectMessages('x', { path: ROOT, access: 'edit' })[0].content, /may create and edit files inside this folder/);
 });
 
 test('project validation requires an existing absolute folder and a known access level', async () => {
@@ -219,22 +218,22 @@ async function withApi(run, { runner, pickFolderImpl } = {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const json = (url, method, body) => fetch(base + url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-  const send = (body, roomId = 'manager-dm') => json(`/api/conversations/${roomId}/messages`, 'POST', body);
-  const attach = (project, roomId = 'manager-dm') => json(`/api/conversations/${roomId}/project`, 'PUT', { project });
+  const send = (body, roomId = 'test-chat') => json(`/api/conversations/${roomId}/messages`, 'POST', body);
+  const attach = (project, roomId = 'test-chat') => json(`/api/conversations/${roomId}/project`, 'PUT', { project });
   try { await run({ calls, store, send, attach, json, base }); } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
-test('a conversation stores its project folder, and only Ask and Discuss run inside it', async () => {
+test('a conversation stores its project folder, and only Ask runs inside it', async () => {
   const dir = fs.realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'convoke-project-api-')));
   try {
     await withApi(async ({ calls, store, send, attach, json, base }) => {
-      const room = () => store.data.conversations.find(c => c.id === 'manager-dm');
+      const room = () => store.data.conversations.find(c => c.id === 'test-chat');
       assert.equal((await attach({ path: path.join(dir, 'missing') })).status, 400);
       assert.equal((await attach({ path: dir, access: 'root' })).status, 400);
       assert.equal(room().project, undefined);
       const attached = await attach({ path: dir });
       assert.equal(attached.status, 200);
-      assert.deepEqual((await attached.json()).state.conversations.find(c => c.id === 'manager-dm').project, { path: dir, access: 'read' });
+      assert.deepEqual((await attached.json()).state.conversations.find(c => c.id === 'test-chat').project, { path: dir, access: 'read' });
       assert.equal((await attach({ path: dir }, 'no-such-room')).status, 400);
 
       assert.equal((await send({ body: 'look around', mode: 'ask', runtimeId: 'claude' })).status, 200);

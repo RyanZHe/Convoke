@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/server.js';
-import { seededData } from '../src/core.js';
+import { seededData } from './fixtures.js';
 import { get } from 'node:http';
 
 test('desktop server requires its session token for assets and API access', async () => {

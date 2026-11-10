@@ -13,8 +13,6 @@
     <aside class="sidebar" id="sidebar">
       <div class="brand"><span class="brandmark">✳</span><span>Convoke</span></div>
       <button id="newChat" type="button" class="nav-item new-chat"><span class="nav-icon">✎</span><span class="item-name">New chat</span></button>
-      <div class="side-section-head"><span>TEAMMATES</span><span class="muted-dot">●</span></div>
-      <div id="agentList" class="nav-list"></div>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation">＋</button></div>
       <div id="roomList" class="nav-list"></div><details id="archivedRooms" class="archived-rooms"><summary>Archived <span id="archiveCount">0</span></summary><div id="archiveList" class="nav-list"></div></details>
       <div class="sidebar-bottom">
@@ -41,7 +39,7 @@
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
         <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>
         <p class="settings-help" id="scanStatus" role="status" aria-live="polite">Checking command paths and common install locations…</p>
-        <div class="runtime-notice">Enable a Codex, Claude Code, or Cursor Agent CLI installation to use it for chat. Sign in using that agent’s own CLI. Desktop apps alone cannot answer chats. Delegation uses Paperclip.</div>
+        <div class="runtime-notice">Enable a Codex, Claude Code, or Cursor Agent CLI installation to use it for chat. Sign in using that agent’s own CLI. Desktop apps alone cannot answer chats.</div>
         <div id="runtimeCards" class="agent-settings-cards"></div>
         <div class="settings-save"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
       </form>
@@ -50,7 +48,7 @@
       <header class="chat-header">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button>
         <div class="room-symbol" id="roomSymbol">#</div>
-        <div class="room-ident"><h1 id="roomTitle">Product Lab</h1><span id="roomSubtitle">Group conversation</span></div>
+        <div class="room-ident"><h1 id="roomTitle">New chat</h1><span id="roomSubtitle">Local agent conversation</span></div>
         <div class="header-actions"><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
       </header>
       <div class="thread" id="messages" aria-live="polite"></div>
@@ -59,7 +57,6 @@
         <div id="operationState" class="operation-state" hidden><span id="operationText"></span><button id="stopRun" type="button" class="stop-button">Stop</button></div>
         <div class="composer">
           <div class="compose-top"><span class="composer-label">Send with</span><div class="mode-switch" id="modeSwitch">
-            <button class="mode" data-mode="discuss" type="button">Discuss</button>
             <button class="mode" data-mode="ask" type="button">Ask</button>
             <button class="mode" data-mode="compare" type="button">Compare</button>
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
@@ -72,7 +69,6 @@
               <div class="model-range-wrap"><input id="modelPresetSlider" class="model-preset-slider" type="range" min="0" max="3" step="1" value="1" aria-label="Model preset" aria-describedby="modelPresetDescription"><div class="model-slider-stops" id="modelSliderStops" role="group" aria-label="Model presets"></div></div>
               <p id="modelPresetUsage" class="model-preset-usage">Uses your agent subscription</p>
               <details class="model-custom" id="modelCustomDetails"><summary>Custom <span aria-hidden="true">⌄</span></summary><div class="model-custom-fields">
-            <label class="picker-field" id="askTeammateField" hidden><span>Teammate</span><select id="askTeammate"></select></label>
             <label class="picker-field"><span>Agent</span><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select></label>
             <label class="picker-field picker-model"><span>Model</span><select id="chatModel"><option value="">CLI default model</option></select><input id="chatCustomModel" class="picker-custom-model" placeholder="Enter model ID" maxlength="150" aria-label="Custom model ID" hidden></label>
             <label class="picker-field picker-effort" id="chatEffortField" hidden title="How much the agent thinks before answering, in this chat. Higher levels are slower and use more of your plan."><span>Thinking</span><select id="chatEffort"><option value="">CLI default</option></select></label>
@@ -88,7 +84,7 @@
           <form id="composerForm">
             <label class="sr-only" for="draft">Your message</label>
             <textarea id="draft" rows="2" placeholder="Message your team… Use @Builder to mention an agent" maxlength="10000"></textarea>
-            <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask a teammate</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
+            <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
           </form>
         </div>
         <p class="footnote">Chat uses your selected local CLI and its provider account. Messages are sent only when you submit.</p>
@@ -98,7 +94,7 @@
       <div class="inspector-heading"><span>WORKSPACE</span><button type="button" id="closeInfo" class="icon-button" aria-label="Close right panel">×</button></div>
       <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
       <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
-      <section class="inspector-section"><h2>How it works</h2><div class="how-card"><div class="how-icon">✧</div><strong>Local agents, one room.</strong><p>Choose Codex, Claude Code, or Cursor Agent CLI to answer as your teammates. Compare installed agents or synthesize their answers.</p></div></section>
+      <section class="inspector-section"><h2>How it works</h2><div class="how-card"><div class="how-icon">✧</div><strong>Local agents, one room.</strong><p>Choose Codex, Claude Code, or Cursor Agent CLI to answer your messages. Compare installed agents or synthesize their answers.</p></div></section>
       <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
     </aside>
   </div>
@@ -108,9 +104,9 @@
     <div id="planUsageCards" aria-live="polite"></div>
     <p id="planUsageUpdated" class="usage-updated" role="status">Checking plan usage…</p>
   </div>
-  <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="form-label">Invite teammates</div><div id="roomParticipants" class="participant-choices"></div><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>
-<dialog id="projectDialog" aria-labelledby="projectDialogTitle"><form id="projectForm" class="room-form"><div class="dialog-header"><h2 id="projectDialogTitle">Project folder</h2><button id="closeProject" type="button" class="icon-button" aria-label="Close">×</button></div><p class="dialog-help">Ask and Discuss replies in this conversation run inside this folder with Codex or Claude Code, and show their work as it happens.</p><label class="form-label" for="projectPath">Folder</label><div class="path-row"><input id="projectPath" placeholder="Full path to the folder" maxlength="1024" autocomplete="off" spellcheck="false" required/><button id="browseProject" type="button" class="secondary-button" hidden>Browse…</button></div><div class="form-label" id="projectAccessLabel">Access</div><div class="access-choices" role="radiogroup" aria-labelledby="projectAccessLabel"><label><input type="radio" name="projectAccess" value="read" checked/><span><strong>Read-only</strong><small>Reads and searches files. Changes nothing.</small></span></label><label><input type="radio" name="projectAccess" value="edit"/><span><strong>Can edit</strong><small>Changes files and runs commands in this folder without asking each time.</small></span></label></div><div class="dialog-actions"><button type="button" id="detachProject" class="secondary-button danger-button" hidden>Detach folder</button><button type="button" id="cancelProject" class="secondary-button">Cancel</button><button type="submit" id="saveProject" class="send-button">Use folder</button></div></form></dialog>
-<dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. External Paperclip tasks are kept.</p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
+  <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>
+<dialog id="projectDialog" aria-labelledby="projectDialogTitle"><form id="projectForm" class="room-form"><div class="dialog-header"><h2 id="projectDialogTitle">Project folder</h2><button id="closeProject" type="button" class="icon-button" aria-label="Close">×</button></div><p class="dialog-help">Ask replies in this conversation run inside this folder with Codex or Claude Code, and show their work as it happens.</p><label class="form-label" for="projectPath">Folder</label><div class="path-row"><input id="projectPath" placeholder="Full path to the folder" maxlength="1024" autocomplete="off" spellcheck="false" required/><button id="browseProject" type="button" class="secondary-button" hidden>Browse…</button></div><div class="form-label" id="projectAccessLabel">Access</div><div class="access-choices" role="radiogroup" aria-labelledby="projectAccessLabel"><label><input type="radio" name="projectAccess" value="read" checked/><span><strong>Read-only</strong><small>Reads and searches files. Changes nothing.</small></span></label><label><input type="radio" name="projectAccess" value="edit"/><span><strong>Can edit</strong><small>Changes files and runs commands in this folder without asking each time.</small></span></label></div><div class="dialog-actions"><button type="button" id="detachProject" class="secondary-button danger-button" hidden>Detach folder</button><button type="button" id="cancelProject" class="secondary-button">Cancel</button><button type="submit" id="saveProject" class="send-button">Use folder</button></div></form></dialog>
+<dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. </p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>

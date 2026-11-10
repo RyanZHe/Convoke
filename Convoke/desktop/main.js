@@ -4,6 +4,7 @@ import { copyFile, mkdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { createApp } from '../src/server.js';
+import { Store } from '../src/core.js';
 import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 
@@ -40,7 +41,7 @@ async function openWindow() {
       const shell = document.querySelector('.shell');
       if (document.getElementById('chatHero').hidden || !document.getElementById('heroTitle').textContent.includes('Convoke')) throw new Error('Launch did not open the new-chat screen');
       if (!shell.classList.contains('left-collapsed') || !shell.classList.contains('right-collapsed')) throw new Error('New-chat screen shows side panels');
-      if (getComputedStyle(document.getElementById('modeSwitch')).display !== 'none') throw new Error('New-chat screen shows the mode picker');
+      if (getComputedStyle(document.getElementById('modeSwitch')).display === 'none') throw new Error('New-chat screen hides the mode picker');
       document.getElementById('modelPill').click();
       if (!document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Model pill did not open the pickers');
       const slider = document.getElementById('modelPresetSlider');
@@ -105,9 +106,8 @@ async function openWindow() {
       await new Promise(resolve => setTimeout(resolve, 100));
       if (document.getElementById('chatPage').hidden) throw new Error('Return to chat failed');
       const visibleModes = () => [...document.querySelectorAll('#modeSwitch [data-mode]')].filter(button => !button.hidden).map(button => button.dataset.mode);
-      if (JSON.stringify(visibleModes()) !== '["discuss"]') throw new Error('Group conversation must only offer Discuss');
-      document.querySelector('#agentList button').click();
-      if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Direct conversation did not open');
+      [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Chat').click();
+      if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Direct conversation did not open');
       if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
       for (const company of ['openai', 'claude', 'cursor']) {
         const image = new Image(); image.src = '/icons/' + company + '.svg';
@@ -135,7 +135,7 @@ async function openWindow() {
       presetPopover.hidePopover();
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       document.querySelector('[data-mode="ask"]').click();
-      document.getElementById('draft').value = '@Builder Desktop smoke request';
+      document.getElementById('draft').value = 'Desktop smoke request';
       document.getElementById('composerForm').requestSubmit();
       const replyDeadline = Date.now() + 5000;
       while (!document.getElementById('messages').textContent.includes('Desktop test reply from claude')) {
@@ -182,7 +182,7 @@ async function openWindow() {
       document.querySelector('[data-mode="ask"]').click();
       if (document.getElementById('singleAgentPicker').hidden || !document.getElementById('compareAgentPicker').hidden) throw new Error('Ask lost single-agent picker');
       document.querySelector('[data-mode="compare"]').click();
-      const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['manager-dm'];
+      const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['smoke-chat'];
       if (JSON.stringify(savedAgents) !== JSON.stringify(['codex', 'cursor-agent'])) throw new Error('Comparison selection not saved');
       const inspectorNames = [...document.querySelectorAll('#participants .name')].map(node => node.textContent);
       if (inspectorNames.includes('Claude Code') || !inspectorNames.includes('Cursor Agent')) throw new Error('Inspector participants do not match comparison');
@@ -204,7 +204,7 @@ async function openWindow() {
       const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent);
       if (!modelLabels.some(label => label === 'Model: test-codex-choice (selected)') || !modelLabels.some(label => label === 'Model: custom-cursor-model')) throw new Error('Selected and reported models not distinguished');
       const savedState = await fetch('/api/state').then(response => response.json());
-      const models = savedState.conversations.find(room => room.id === 'manager-dm').compareSettings.models;
+      const models = savedState.conversations.find(room => room.id === 'smoke-chat').compareSettings.models;
       if (models.codex !== 'test-codex-choice' || models['cursor-agent'] !== 'custom-cursor-model') throw new Error('Comparison models not persisted with chat');
       addAgent('claude');
       if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Removed agent cannot be re-added');
@@ -304,7 +304,7 @@ async function openWindow() {
       document.getElementById('deleteRoom').click();
       if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
       document.getElementById('cancelDeleteRoom').click();
-      if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Cancel deleted conversation');
+      if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Cancel deleted conversation');
       document.getElementById('deleteRoom').click();
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('deleteRoomDialog').open);
@@ -314,13 +314,15 @@ async function openWindow() {
       document.getElementById('deleteRoom').click();
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('chatHero').hidden && !document.querySelector('#roomList button'));
-      document.querySelector('#agentList button').click();
-      await waitFor(() => document.getElementById('roomTitle').textContent === 'Manager');
+      document.getElementById('addRoom').click();
+      document.getElementById('newRoomName').value = 'Chat';
+      document.getElementById('roomForm').requestSubmit();
+      await waitFor(() => document.getElementById('roomTitle').textContent === 'Chat');
       if (document.querySelector('.compose-area').hidden) throw new Error('Cannot start chat after deleting all conversations');
     })()`);
     // Exercise actual room navigation and reload, rather than only checking storage contents.
     await window.webContents.executeJavaScript(`(async () => {
-      const response = await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Preset regression', participantIds: ['builder'] }) });
+      const response = await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Preset regression' }) });
       if (!response.ok) throw new Error('Could not create preset regression chat');
     })()`);
     await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.reload(); });
@@ -340,17 +342,17 @@ async function openWindow() {
         }
         if (document.getElementById('chatRuntime').value !== runtime || document.getElementById('modelPresetName').textContent !== preset || document.getElementById('chatEffort').value !== effort) throw new Error('Chat did not restore ' + runtime + ' / ' + preset);
       };
-      openRoom('Manager'); choosePreset(0);
+      openRoom('Chat'); choosePreset(0);
       const model = document.getElementById('chatModel').value;
       assertSelection('codex', 'Light', 'low');
       openRoom('Preset regression'); choosePreset(1);
       assertSelection('claude', 'Standard', 'medium');
-      openRoom('Manager'); assertSelection('codex', 'Light', 'low');
+      openRoom('Chat'); assertSelection('codex', 'Light', 'low');
       if (document.getElementById('chatModel').value !== model) throw new Error('Chat did not restore preset model');
       const picker = document.getElementById('chatRuntime');
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       openRoom('Preset regression'); assertSelection('claude', 'Standard', 'medium');
-      openRoom('Manager'); assertSelection('claude', 'Custom', '');
+      openRoom('Chat'); assertSelection('claude', 'Custom', '');
       choosePreset(0);
       return { model };
     } catch (error) { return { smokeError: error.stack }; } })()`);
@@ -363,7 +365,7 @@ async function openWindow() {
         await new Promise(resolve => setTimeout(resolve, 30));
       }
       // Reload intentionally opens a fresh draft; reopen the saved chat before checking its selections.
-      const savedRoom = [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Manager');
+      const savedRoom = [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Chat');
       if (!savedRoom) return { smokeError: 'Saved chat missing after reload' };
       savedRoom.click();
       return { runtime: document.getElementById('chatRuntime').value, preset: document.getElementById('modelPresetName').textContent, effort: document.getElementById('chatEffort').value, model: document.getElementById('chatModel').value };
@@ -383,7 +385,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.convoke.workspace');
-    const dataDir = smokeTest ? path.join(app.getPath('temp'), `teammates-smoke-${process.pid}`) : app.getPath('userData');
+    const dataDir = smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-${process.pid}`) : app.getPath('userData');
     await mkdir(dataDir, { recursive: true });
     const dataFile = path.join(dataDir, 'state.json');
     if (!smokeTest) {
@@ -391,6 +393,14 @@ if (!app.requestSingleInstanceLock()) {
       try {
         await copyFile(path.join(app.getAppPath(), '.local', 'state.json'), dataFile, constants.COPYFILE_EXCL);
       } catch (error) { if (!['ENOENT', 'EEXIST'].includes(error.code)) throw error; }
+    }
+    if (smokeTest) {
+      const fixture = new Store(dataFile);
+      fixture.data.conversations = [
+        { id: 'smoke-room', type: 'chat', title: 'Smoke room' },
+        { id: 'smoke-chat', type: 'chat', title: 'Chat' },
+      ];
+      fixture.save();
     }
     const accessToken = randomBytes(32).toString('hex');
     server = createApp({ env: { ...process.env, DATA_FILE: dataFile }, accessToken,

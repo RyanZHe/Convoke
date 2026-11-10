@@ -3,7 +3,7 @@ import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets
 
 const $ = id => document.getElementById(id);
 let state = null;
-let currentRoomId = localStorage.getItem('teammates-room') || 'product-room';
+let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
 let busy = false;
 let conversationMutation = false;
@@ -281,8 +281,6 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models-by-chat
 // Before models were per chat, one choice per agent applied everywhere. Chats with no choice of their own still start from it.
 let legacyChatModels = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) legacyChatModels = saved; } catch {}
-let askTeammateSelections = {};
-try { const saved = JSON.parse(localStorage.getItem('convoke-ask-teammates')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) askTeammateSelections = saved; } catch {}
 function saveChatRuntime(id) {
   const roomId = room()?.id; if (!roomId) return;
   chatRuntimeId = id;
@@ -306,15 +304,6 @@ function chatModel(id = resolvedRuntime()?.id, roomId = room()?.id) {
   const routed = roomId === room()?.id ? autoRoute() : null;
   const chosen = routed?.runtimeId === id ? routed.model : chatModelSelections[roomId]?.[id] ?? legacyChatModels[id];
   return typeof chosen === 'string' && validModelId(chosen) ? chosen : chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
-}
-function askTeammates() {
-  const selected = room();
-  return selected ? selected.participantIds.filter(id => teammate(id)?.enabled) : [];
-}
-function askTeammate() {
-  const ids = askTeammates();
-  const saved = askTeammateSelections[room()?.id];
-  return ids.includes(saved) ? saved : ids[0];
 }
 function modelPresets() { return resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies() }); }
 function positionModelPopover() {
@@ -396,15 +385,6 @@ window.addEventListener('resize', positionModelPopover);
 function renderSinglePicker() {
   const runtime = resolvedRuntime();
   const id = runtime?.id;
-  // Teammate: only meaningful in Ask, and only when there is more than one to choose from.
-  const teammates = askTeammates();
-  const teammateField = $('askTeammateField');
-  teammateField.hidden = currentMode !== 'ask' || teammates.length < 2;
-  const teammateSelect = $('askTeammate');
-  teammateSelect.replaceChildren();
-  for (const tid of teammates) { const option = child(teammateSelect, 'option', '', `${teammate(tid)?.icon || ''} ${teammate(tid)?.name || tid}`.trim()); option.value = tid; }
-  teammateSelect.value = askTeammate() || '';
-  teammateSelect.disabled = busy;
   // Model: catalog for the resolved agent, plus CLI default and a custom ID.
   const select = $('chatModel'); const custom = $('chatCustomModel');
   const model = chatModel(id);
@@ -481,11 +461,6 @@ $('chatCustomModel').addEventListener('change', () => {
   if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
   saveChatModel(value);
 });
-$('askTeammate').onchange = () => {
-  askTeammateSelections[room().id] = $('askTeammate').value;
-  localStorage.setItem('convoke-ask-teammates', JSON.stringify(askTeammateSelections));
-  renderInspector();
-};
 function compareAgentIds() {
   const saved = compareSelections[room().id] ?? room().compareSettings?.runtimeIds;
   return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : chatRuntimes.filter(r => r.enabled).map(r => r.id);
@@ -591,29 +566,25 @@ function renderCompareAgents() {
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
-function teammate(id) { return state?.teammates.find(t => t.id === id); }
 function createAvatar(id) {
-  const agent = teammate(id);
-  const node = elem('div', `agent-avatar avatar-${agent ? agent.id : id === 'you' ? 'you' : id === 'fusion' ? 'fusion' : /^(model|local):/.test(id) ? 'model' : 'system'}`);
-  node.textContent = agent?.icon || (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
+  const node = elem('div', `agent-avatar avatar-${id === 'you' ? 'you' : id === 'fusion' ? 'fusion' : /^(model|local):/.test(id) ? 'model' : 'system'}`);
+  node.textContent = (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
   return node;
 }
-// The default screen is an unsaved new chat with every enabled teammate. Sending its first message creates the conversation.
+// A new conversation is saved when its first message is sent.
 const DRAFT_ID = 'new';
 let draftProject = null;
 function draftRoom() {
-  const participantIds = state.teammates.filter(t => t.enabled).map(t => t.id);
-  return { id: DRAFT_ID, draft: true, type: participantIds.length === 1 ? 'direct' : 'group', title: 'New chat', participantIds, project: draftProject };
+  return { id: DRAFT_ID, draft: true, type: 'chat', title: 'New chat', project: draftProject };
 }
 function room() { return currentRoomId !== DRAFT_ID && state.conversations.find(c => c.id === currentRoomId) || draftRoom(); }
 // Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
 async function createFromDraft(body) {
   const draft = draftRoom();
-  if (!draft.participantIds.length) throw new Error('Enable a teammate in Settings to start a chat.');
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
-  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, participantIds: draft.participantIds }) });
-  for (const [selections, key] of [[chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search'], [askTeammateSelections, 'convoke-ask-teammates']]) {
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title }) });
+  for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
     localStorage.setItem(key, JSON.stringify(selections));
@@ -623,8 +594,7 @@ async function createFromDraft(body) {
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
   return created.id;
 }
-// Group chats only Discuss so every teammate weighs in; direct chats have one teammate, so Ask.
-function defaultMode(selected = room()) { return selected?.type === 'group' ? 'discuss' : 'ask'; }
+function defaultMode() { return 'ask'; }
 function setRoom(id) {
   if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: false, right: false };
@@ -647,22 +617,6 @@ function toast(text) {
 }
 function renderNavigation() {
   $('newChat').classList.toggle('active', room().draft && !['#settings', '#status'].includes(location.hash));
-  const agents = $('agentList'); agents.replaceChildren();
-  for (const a of state.teammates) {
-    if (!a.enabled) continue;
-    const button = elem('button', 'nav-item');
-    const direct = state.conversations.find(c => c.type === 'direct' && !c.archivedAt && c.participantIds[0] === a.id);
-    if (direct?.id === currentRoomId) button.classList.add('active');
-    button.append(createAvatar(a.id));
-    const metadata = child(button, 'div', 'item-meta');
-    child(metadata, 'span', 'item-name', a.name); child(metadata, 'span', 'item-sub', a.title);
-    button.onclick = async () => {
-      if (direct) return setRoom(direct.id);
-      try { const result = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title: a.name, participantIds: [a.id] }) }); setRoom(result.room.id); }
-      catch (error) { toast(error.message); }
-    };
-    agents.append(button);
-  }
   const rooms = $('roomList'); rooms.replaceChildren();
   for (const c of state.conversations.filter(c => !c.archivedAt)) {
     const button = elem('button', 'nav-item');
@@ -670,7 +624,7 @@ function renderNavigation() {
     child(button, 'div', 'nav-icon', c.type === 'group' ? '#' : '✦');
     const metadata = child(button, 'div', 'item-meta');
     child(metadata, 'span', 'item-name', c.title);
-    child(metadata, 'span', 'item-sub', `${c.participantIds.length} teammates`);
+    child(metadata, 'span', 'item-sub', 'Conversation');
     button.onclick = () => setRoom(c.id);
     rooms.append(button);
   }
@@ -685,15 +639,14 @@ function renderNavigation() {
   }
   const caps = $('connectionStatus'); caps.replaceChildren();
   child(caps, 'span', chatRuntimes.some(r => r.enabled) ? 'connected' : '', `Local agents ${chatRuntimes.filter(r => r.enabled).length} ●`);
-  child(caps, 'span', state.capabilities.paperclip ? 'connected' : '', `Paperclip ${state.capabilities.paperclip ? '●' : '○'}`);
 }
 function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
 // Project folder attached to a conversation: { path, access: 'read' | 'edit' }.
 const PROJECT_AGENTS = ['codex', 'claude'];
 const projectName = project => String(project?.path || '').split(/[\\/]/).filter(Boolean).at(-1) || String(project?.path || '');
 const accessLabel = project => project?.access === 'edit' ? 'Can edit' : 'Read-only';
-// Ask and Discuss run in the folder; Compare and Synthesize stay conversational.
-const projectApplies = () => Boolean(room()?.project) && ['ask', 'discuss'].includes(currentMode);
+// Ask runs in the folder; Compare and Synthesize stay conversational.
+const projectApplies = () => Boolean(room()?.project) && currentMode === 'ask';
 const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !PROJECT_AGENTS.includes(resolvedRuntime().id);
 const STEP_ICONS = { command: '❯', read: '◇', edit: '✎', search: '⌕', web: '◍', tool: '⚙' };
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
@@ -732,8 +685,7 @@ function typingCard(parent, agent, waiting = false) {
 // Headline above the centered composer in an empty conversation.
 function heroTitle(selected) {
   if (selected.draft) return 'What should we build in Convoke?';
-  if (selected.type === 'direct') return `What should we ask ${teammate(selected.participantIds[0])?.name || 'your teammate'}?`;
-  return `What should we discuss in ${selected.title}?`;
+  return `What should we work on in ${selected.title}?`;
 }
 // An empty conversation shows the hero: headline, then the composer centered in the panel.
 function renderHero(show) {
@@ -786,7 +738,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     wrap.append(createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
-    const name = teammate(msg.senderId)?.name || (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : 'System');
+    const name = (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : msg.runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId));
     child(heading, 'span', 'message-name', name);
     child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
@@ -822,27 +774,23 @@ function renderMessages({ preserveScroll = false } = {}) {
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
   const comparing = currentMode === 'compare';
-  for (const id of comparing ? compareAgentIds() : room().participantIds) {
-    const a = comparing ? chatRuntimes.find(r => r.id === id) : teammate(id);
-    if (!a) continue;
-    const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(comparing ? `local:${id}` : id));
-    const info = child(item, 'div'); child(info, 'span', 'name', comparing ? chatRuntimeNames[id] : a.name); child(info, 'span', 'role', comparing ? a.enabled ? (compareModel(id) ? modelName(id, compareModel(id)) : defaultModelLabel(id)) : 'Unavailable' : a.title);
+  const ids = comparing || currentMode === 'fusion' ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
+  for (const id of ids) {
+    const agent = chatRuntimes.find(r => r.id === id);
+    if (!agent) continue;
+    const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(`local:${id}`));
+    const info = child(item, 'div'); child(info, 'span', 'name', chatRuntimeNames[id]);
+    child(info, 'span', 'role', agent.enabled ? modelName(id, chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
   }
 }
 function renderModes() {
   const selected = room();
   $('roomTitle').textContent = selected.title;
-  $('roomSubtitle').textContent = selected.draft ? `Starts a conversation with ${selected.participantIds.length} teammate${selected.participantIds.length === 1 ? '' : 's'}` : selected.type === 'group' ? `${selected.participantIds.length} AI teammates · Group conversation` : `Direct conversation · ${teammate(selected.participantIds[0])?.title || 'Teammate'}`;
-  $('roomSymbol').textContent = selected.draft ? '✳' : selected.type === 'group' ? '#' : teammate(selected.participantIds[0])?.icon || '✦';
-  // Group chats only discuss; direct chats offer everything else. A room that changed under us (archive, delete) falls back.
-  const group = selected.type === 'group';
-  // The new-chat screen always discusses, so it shows no mode picker.
+  $('roomSubtitle').textContent = 'Local agent conversation';
+  $('roomSymbol').textContent = selected.draft ? '?' : '?';
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
-  $('modeSwitch').querySelectorAll('[data-mode]').forEach(b => { b.hidden = group !== (b.dataset.mode === 'discuss'); });
-  if (group) currentMode = 'discuss';
-  else if (currentMode === 'discuss') currentMode = 'ask';
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { discuss: 'Teammates reply in turn (@mention to narrow) · Selected local CLI', ask: 'One teammate · Selected local CLI',compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent', delegate: 'Create an assigned Paperclip task' };
+  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent' };
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   renderCompareAgents();
@@ -854,7 +802,7 @@ function renderProject() {
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
-  chip.title = project ? `${project.path}\nAsk and Discuss replies run in this folder. Click to change.` : 'Let Codex or Claude Code work inside a folder on this computer.';
+  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude Code work inside a folder on this computer.';
   chip.disabled = busy;
   const panel = $('projectPanel'); panel.replaceChildren();
   if (!project) {
@@ -925,7 +873,7 @@ function render() {
     $('roomSubtitle').textContent = 'Create a conversation or open an archived one';
     $('roomSymbol').textContent = '#'; $('messages').replaceChildren();
     const empty = child($('messages'), 'div', 'empty');
-    child(empty, 'p', '', 'Start a conversation with a teammate, use + to create a room, or restore a conversation from Archived.');
+    child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren(); return;
   }
   renderModes(); renderInspector(); renderMessages();
@@ -1017,20 +965,19 @@ $('composerForm').addEventListener('submit', async event => {
   const model = mode === 'compare' ? '' : chatModel();
   const effort = mode === 'compare' ? '' : chatEffort(resolvedRuntime()?.id);
   const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
-  const teammateId = mode === 'ask' ? askTeammate() : undefined;
   const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
   const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
   const compareEfforts = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
   if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}…` : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? `Teammates are discussing via ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…` : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
+  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
   $('draft').value = '';
   // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
   chatPollTimer = setInterval(refreshChatProgress, working ? 250 : 500);
   runAbort = new AbortController();
   let stopped = false;
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', signal: runAbort.signal, body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, teammateId, compareRuntimeIds, compareModels, compareEfforts }) }); }
+  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', signal: runAbort.signal, body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts }) }); }
   catch (error) { stopped = error.name === 'AbortError'; toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message); }
   finally {
     clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress();
@@ -1043,13 +990,6 @@ $('composerForm').addEventListener('submit', async event => {
 });
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
 $('addRoom').onclick = () => {
-  const options = $('roomParticipants'); options.replaceChildren();
-  for (const a of state.teammates) {
-    if (!a.enabled) continue;
-    const label = child(options, 'label');
-    const input = elem('input'); input.type = 'checkbox'; input.name = 'participant'; input.value = a.id; input.checked = true;
-    label.append(input); child(label, 'span', '', a.name);
-  }
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
 };
 $('newChat').onclick = () => { if (!busy) setRoom(DRAFT_ID); };
@@ -1057,9 +997,8 @@ $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').clos
 $('roomForm').addEventListener('submit', async event => {
   event.preventDefault();
   const title = $('newRoomName').value.trim();
-  const participantIds = [...document.querySelectorAll('#roomParticipants input:checked')].map(x => x.value);
   try {
-    const response = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, participantIds }) });
+    const response = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title }) });
     $('newRoomDialog').close(); setRoom(response.room.id);
   } catch (err) { toast(err.message); }
 });

@@ -5,7 +5,7 @@ import { PassThrough } from 'node:stream';
 import { normalizeCodexUsage, normalizeClaudeUsage, readCodexPlanUsage } from '../src/usage.js';
 import { parseAgentOutput } from '../src/local-agents.js';
 import { createApp } from '../src/server.js';
-import { seededData } from '../src/core.js';
+import { seededData } from './fixtures.js';
 
 const rateLimits = { primary: { usedPercent: 39, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: { usedPercent: 6, windowDurationMins: 10080, resetsAt: 1800100000 } };
 
@@ -89,7 +89,7 @@ test('plan usage API caches reads, supports refresh, retains stale reports, and 
     assert.equal((await send('/api/settings/layout', { leftCollapsed: true, rightCollapsed: true })).status, 200);
     assert.deepEqual((await get('/api/state')).uiSettings, { leftCollapsed: true, rightCollapsed: true });
     assert.equal((await send('/api/settings/layout', { leftCollapsed: 'yes', rightCollapsed: false })).status, 400);
-    assert.equal((await send('/api/conversations/manager-dm/messages', { body: 'Claude usage', mode: 'ask', runtimeId: 'claude' }, 'POST')).status, 200);
+    assert.equal((await send('/api/conversations/test-chat/messages', { body: 'Claude usage', mode: 'ask', runtimeId: 'claude' }, 'POST')).status, 200);
     const reported = (await get('/api/usage')).agents.find(agent => agent.runtimeId === 'claude');
     assert.equal(reported.windows[0].usedPercent, 50);
     assert.equal(store.data.planUsage.claude.status, 'reported');

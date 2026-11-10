@@ -2,12 +2,11 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, configuredAgents, updateAgentSettings, VALID_MODES, GROUP_MODES, newConversation, addMessage, discussionTargets } from './core.js';
+import { Store, VALID_MODES, newConversation, addMessage } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, WEB_SEARCH_RUNTIME_IDS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
-import { paperclipConfig, paperclipRequest, createPaperclipTask } from './paperclip.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
@@ -37,14 +36,12 @@ async function readBody(req) {
   try { return JSON.parse(raw || '{}'); } catch { throw new Error('Invalid JSON'); }
 }
 function responseState(store, env, { folderPicker = false } = {}) {
-  const pc = paperclipConfig(env);
   return {
-    teammates: configuredAgents(store.data),
     conversations: store.data.conversations,
     messages: store.data.messages,
     tasks: store.data.tasks,
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
-    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, folderPicker, paperclip: Boolean(pc.baseUrl && pc.token && pc.companyId), assignees: Object.fromEntries(Object.entries(pc.assignees).map(([id, value]) => [id, Boolean(value)])) },
+    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, folderPicker },
   };
 }
 function getRoom(store, roomId) {
@@ -57,22 +54,8 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   store.save();
   return message;
 }
-async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, runtimeId, model, effort, webSearch = false, teammateId, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, runLocalAgent, signal, turnId, operation }) {
+async function executeMode({ store, env, room, body, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, runLocalAgent, signal, turnId, operation }) {
   const roomId = room.id;
-  const agents = configuredAgents(store.data);
-  if (mode === 'delegate') {
-    const target = String(assignee || 'builder').toLowerCase();
-    if (!agents.find(a => a.id === target)?.enabled) throw new Error('Selected assignee is disabled');
-    if (!room.participantIds.includes(target)) throw new Error('Selected assignee is not a conversation participant');
-    const created = await createPaperclipTask({ config: paperclipConfig(env), conversation: room, title: body.trim().slice(0, 120), description: body, assignee: target, fetchImpl });
-    const issue = created.issue || created;
-    if (!issue.id) throw new Error('Paperclip did not return an issue ID');
-    const record = { id: issue.id, identifier: issue.identifier || issue.id, title: issue.title || body.slice(0, 120), status: issue.status || 'todo', assigneeId: target, conversationId: roomId, createdAt: new Date().toISOString() };
-    store.data.tasks.push(record);
-    store.save();
-    saveReply(store, roomId, 'system', `Created Paperclip task ${record.identifier} for ${target}. Status: ${record.status}. The task has been assigned, not necessarily executed.`, 'task', { issueId: record.id });
-    return;
-  }
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const pickedRuntime = mode === 'compare' ? null : selectChatRuntime(runtimes, runtimeId);
   // An explicit model from the composer overrides the runtime's saved default for this turn only.
@@ -145,32 +128,21 @@ async function executeMode({ store, env, room, body, mode, assignee, fetchImpl, 
     }
     return;
   }
-  const availableRoom = { ...room, participantIds: room.participantIds.filter(id => agents.find(a => a.id === id)?.enabled) };
-  const mentions = [...body.matchAll(/@([a-z][\w-]*)\b/gi)].map(m => m[1].toLowerCase());
-  if (mode === 'ask' && teammateId && !availableRoom.participantIds.includes(teammateId)) throw new Error('Selected teammate is not available in this conversation.');
-  if (agents.some(a => !a.enabled && room.participantIds.includes(a.id) && mentions.includes(a.id))) throw new Error('A mentioned teammate is disabled. Enable them in Settings to get a reply.');
-  if (!availableRoom.participantIds.length) throw new Error('No available teammates in this conversation. Enable a teammate in Settings.');
-  const targets = discussionTargets(availableRoom, body, mode, teammateId);
-  // With a project folder attached, Ask and Discuss turns run inside it instead of an empty temporary directory.
   let project = null;
   if (room.project) {
     if (!PROJECT_RUNTIME_IDS.includes(selectedRuntime.id)) throw new Error(`${selectedRuntime.name} cannot work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`);
     // The folder may have been moved or deleted since it was attached.
     try { project = validateProject(room.project); } catch (error) { throw new Error(`The project folder for this conversation is unavailable: ${error.message}`); }
   }
-  const errors = [];
-  for (const target of targets) {
-    const context = conversationContext(store.data, roomId, 16);
-    try {
-      const result = await run(selectedRuntime, project ? buildProjectMessages(target, context, agents, project) : buildAgentMessages(target, context, agents), project);
-      saveReply(store, roomId, target, result.content, 'message', { ...metadata(result), ...workRecord(project, result.activity) });
-    } catch (err) {
-      errors.push(err.message);
-      saveReply(store, roomId, target, `Could not respond: ${err.message}`, 'error', { runtimeId: selectedRuntime.id, runtimeName: selectedRuntime.name, ...workRecord(project, err.activity) });
-      if (signal.aborted) throw err;
-    }
+  const context = conversationContext(store.data, roomId, 16);
+  const senderId = `local:${selectedRuntime.id}`;
+  try {
+    const result = await run(selectedRuntime, project ? buildProjectMessages(context, project) : buildAgentMessages(context), project);
+    saveReply(store, roomId, senderId, result.content, 'message', { ...metadata(result), ...workRecord(project, result.activity) });
+  } catch (error) {
+    saveReply(store, roomId, senderId, `Could not respond: ${error.message}`, 'error', { runtimeId: selectedRuntime.id, runtimeName: selectedRuntime.name, ...workRecord(project, error.activity) });
+    throw error;
   }
-  if (errors.length) throw new Error(errors.join('; '));
 }
 export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
@@ -267,15 +239,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         return respond(res, 200, result);
       }
-      if (req.method === 'PUT' && pathname === '/api/settings/agents') {
-        const { agents } = await readBody(req);
-        updateAgentSettings(storage.data, agents);
-        storage.save();
-        return respond(res, 200, { state: publicState() });
-      }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title, participantIds } = await readBody(req);
-        const room = newConversation(storage.data, title, participantIds);
+        const { title } = await readBody(req);
+        const room = newConversation(storage.data, title);
         storage.save();
         return respond(res, 201, { room, state: publicState() });
       }
@@ -291,7 +257,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         } else {
           storage.data.conversations = storage.data.conversations.filter(c => c.id !== room.id);
           storage.data.messages = storage.data.messages.filter(m => m.conversationId !== room.id);
-          // Remove local links only; Paperclip owns the external tasks.
+          // Preserve historical task records outside the deleted conversation.
           storage.data.tasks = storage.data.tasks.filter(t => t.conversationId !== room.id);
         }
         storage.save();
@@ -324,15 +290,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       const match = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages$/);
       if (req.method === 'POST' && match) {
         const room = getRoom(storage, match[1]);
-        const { body, mode = room.type === 'group' ? 'discuss' : 'ask', assignee = 'builder', runtimeId = 'auto', model = '', effort = '', webSearch = false, teammateId, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = await readBody(req);
+        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = await readBody(req);
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
-        if (room.type === 'group' && !GROUP_MODES.has(mode)) throw new Error('Group conversations use Discuss. Open a direct conversation to Ask, Compare, or Synthesize.');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
         if (!validModelId(model)) throw new Error('Choose a valid model ID.');
         if (typeof webSearch !== 'boolean') throw new Error('Web search must be on or off.');
         if (typeof effort !== 'string' || (effort && !Object.values(EFFORT_LEVELS).some(levels => levels.includes(effort)))) throw new Error('Choose a supported thinking level.');
-        if (teammateId !== undefined && (typeof teammateId !== 'string' || !room.participantIds.includes(teammateId))) throw new Error('Selected teammate is not in this conversation.');
         if (mode === 'compare' && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error('Choose at least two different supported agents for Compare.');
         const compareModels = mode === 'compare' ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
         const compareEfforts = mode === 'compare' ? validateCompareEfforts(requestedEfforts, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
@@ -346,7 +310,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [] };
         operations.set(room.id, operation);
         try {
-          await executeMode({ store: storage, env, room, body, mode, assignee, fetchImpl, runtimeId, model: mode === 'compare' ? '' : model, effort: mode === 'compare' ? '' : effort, webSearch: mode !== 'delegate' && webSearch, teammateId: mode === 'ask' ? teammateId : undefined, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, runLocalAgent: runLocalAgentImpl || runner.run, signal: controller.signal, turnId: turn.id, operation });
+          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: mode === 'compare' ? '' : model, effort: mode === 'compare' ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, runLocalAgent: runLocalAgentImpl || runner.run, signal: controller.signal, turnId: turn.id, operation });
           operations.delete(room.id);
           return respond(res, 200, { state: publicState() });
         } catch (err) {
@@ -358,21 +322,6 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           operations.delete(room.id);
           res.removeListener('close', cancel);
         }
-      }
-      if (req.method === 'POST' && pathname === '/api/tasks/refresh') {
-        const config = paperclipConfig(env);
-        const refreshed = [];
-        for (const task of storage.data.tasks) {
-          try {
-            const result = await paperclipRequest(config, `/api/issues/${encodeURIComponent(task.id)}`, { fetchImpl });
-            const issue = result.issue || result;
-            task.status = issue.status || task.status;
-            task.title = issue.title || task.title;
-            refreshed.push(task.id);
-          } catch (err) { task.refreshError = err.message; }
-        }
-        storage.save();
-        return respond(res, 200, { refreshed, state: publicState() });
       }
       return respond(res, 404, { error: 'Not found' });
     } catch (err) {

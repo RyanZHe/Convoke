@@ -89,7 +89,7 @@ test('runtime API rescans, persists preferences after reload, and rejects missin
     runtimes[0].executablePath = path.join(dir, executableName('missing'));
     assert.equal((await put({ runtimes })).status, 400);
     assert.equal(store.data.runtimeSettings.codex.executablePath, '');
-    assert.equal(store.data.messages.length, 1);
+    assert.equal(store.data.messages.length, 0);
     const refreshed = await (await fetch(base + '/api/settings/runtimes')).json();
     assert.equal(refreshed.runtimes.find(r => r.id === 'codex').enabled, false);
     const blocked = await fetch(base + '/api/settings/runtimes', { method: 'PUT', headers: { Origin: 'http://other.example' }, body: JSON.stringify({ runtimes }) });
