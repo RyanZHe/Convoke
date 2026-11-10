@@ -184,3 +184,27 @@ summary.activity-row::after{content:'▸';color:#6f7b90;font-size:10px}details[o
 .activity-record>.activity-list,.activity-record>.activity-path,.activity-record>.activity-files,.activity-record>.activity-files-title{margin-left:12px;margin-right:12px}
 .activity-files-title{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:#7f8ca3;margin-bottom:6px}
 .activity-files{list-style:none;padding:0;margin-top:0;margin-bottom:12px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.7;color:#f0c98d;overflow-wrap:anywhere}
+/* Empty conversation: T3-style hero with the composer centered in the panel. */
+.chat-hero{text-align:center;margin:0 0 26px}.chat-hero[hidden]{display:none}
+.chat-hero h2{margin:0;font-size:30px;line-height:1.2;font-weight:620;letter-spacing:-.6px;color:#f3f5fa}
+.chat-hero p{margin:10px 0 0;font-size:13px;color:#8590a4}
+.hero-link{background:none;border:0;padding:0;color:#aeb7c8;font:inherit;text-decoration:underline;text-decoration-color:#4a5263;text-underline-offset:3px}
+.hero-link:hover{color:#fff;text-decoration-color:#9aa3b5}
+.chat-panel.is-empty .thread{display:none}
+.chat-panel.is-empty .compose-area{flex:1;display:flex;flex-direction:column;justify-content:center;padding-bottom:12vh;padding-inline:max(24px,calc((100% - 740px)/2))}
+.chat-panel.is-empty .composer{box-shadow:0 24px 60px #05070b80}
+@media (max-width:720px){.chat-hero h2{font-size:23px}.chat-panel.is-empty .compose-area{padding-bottom:4vh}}
+.new-chat{min-height:40px;margin:-28px 0 22px}
+.chat-panel.is-draft .composer-label,.chat-panel.is-draft .mode-switch{display:none}
+/* Model pill: one compact button in the composer that opens the agent, model, and thinking pickers. */
+.compose-actions{display:flex;align-items:center;gap:8px;margin-left:auto;min-width:0}
+.model-pill{display:inline-flex;align-items:center;gap:7px;min-width:0;max-width:340px;background:transparent;border:1px solid transparent;border-radius:9px;color:#d5dae6;font-size:12px;font-weight:600;padding:8px 10px}
+.model-pill:hover,.model-pill:focus-visible{background:#262d3a;border-color:#363f50;outline:none}
+.model-pill[hidden]{display:none}
+.model-pill #modelPillText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.model-pill-mark{color:#d9825b;font-size:14px}.model-pill-caret{color:#7f8ca3;font-size:10px}
+.model-pill.unavailable{color:#e0aaa5}
+.chat-runtime-picker:not(:popover-open){display:none}
+.chat-runtime-picker:popover-open{position:fixed;inset:auto;margin:0;width:min(460px,calc(100vw - 24px));flex-direction:column;align-items:stretch;gap:12px;padding:14px;background:#1b212b;border:1px solid #3a4252;border-radius:13px;box-shadow:0 24px 60px #05070bcc;color:#e7eaf1}
+.chat-runtime-picker:popover-open .picker-field{flex:none}
+.chat-runtime-picker:popover-open #chatRuntimeHint{padding-top:10px;border-top:1px solid #303849}

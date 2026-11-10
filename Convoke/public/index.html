@@ -12,6 +12,7 @@
   <div class="shell">
     <aside class="sidebar" id="sidebar">
       <div class="brand"><span class="brandmark">✳</span><span>Convoke</span></div>
+      <button id="newChat" type="button" class="nav-item new-chat"><span class="nav-icon">✎</span><span class="item-name">New chat</span></button>
       <div class="side-section-head"><span>TEAMMATES</span><span class="muted-dot">●</span></div>
       <div id="agentList" class="nav-list"></div>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation">＋</button></div>
@@ -54,6 +55,7 @@
       </header>
       <div class="thread" id="messages" aria-live="polite"></div>
       <div class="compose-area">
+        <div class="chat-hero" id="chatHero" hidden><h2 id="heroTitle"></h2><p id="heroSubtitle"></p></div>
         <div id="operationState" class="operation-state" hidden><span id="operationText"></span><button id="stopRun" type="button" class="stop-button">Stop</button></div>
         <div class="composer">
           <div class="compose-top"><span class="composer-label">Send with</span><div class="mode-switch" id="modeSwitch">
@@ -62,7 +64,7 @@
             <button class="mode" data-mode="compare" type="button">Compare</button>
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
           </div><button id="projectChip" class="project-chip" type="button" aria-haspopup="dialog">Add project folder</button><button id="webSearchToggle" class="web-toggle" type="button" aria-pressed="false"><span aria-hidden="true">🌐</span> Web search</button></div>
-          <div class="chat-runtime-picker" id="singleAgentPicker">
+          <div class="chat-runtime-picker" id="singleAgentPicker" popover="auto" aria-label="Agent, model, and thinking">
             <button id="modelSliderTrigger" class="model-slider-trigger" type="button" popovertarget="modelSliderPopover" aria-label="Choose model preset"><span class="model-slider-icon" aria-hidden="true">▦</span><span id="modelPresetLabel">Custom</span><span class="model-slider-chevron" aria-hidden="true">⌃</span></button>
             <div id="modelSliderPopover" class="model-slider-popover" popover="auto" aria-labelledby="modelSliderTitle">
               <div class="model-slider-heading"><h2 id="modelSliderTitle">Choose your model</h2><button type="button" class="icon-button" popovertarget="modelSliderPopover" popovertargetaction="hide" aria-label="Close model picker">×</button></div>
@@ -88,7 +90,7 @@
           <form id="composerForm">
             <label class="sr-only" for="draft">Your message</label>
             <textarea id="draft" rows="2" placeholder="Message your team… Use @Builder to mention an agent" maxlength="10000"></textarea>
-            <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask a teammate</span></div><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div>
+            <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask a teammate</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><span class="model-pill-mark" aria-hidden="true">✳</span><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
           </form>
         </div>
         <p class="footnote">Chat uses your selected local CLI and its provider account. Messages are sent only when you submit.</p>
