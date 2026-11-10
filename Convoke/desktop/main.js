@@ -83,7 +83,7 @@ async function openWindow() {
     }
     window.setSize(1440, 960);
     console.log('Markdown safety and chat scrolling checks passed at desktop and compact sizes');
-    const status = await window.webContents.executeJavaScript(`(async () => {
+    const status = await window.webContents.executeJavaScript(`(async () => { try {
       document.getElementById('openStatus').click();
       const deadline = Date.now() + 15000;
       while (!document.querySelector('#agentStatusCards .status-card') || document.getElementById('refreshAgentStatus').disabled) {
@@ -105,6 +105,24 @@ async function openWindow() {
       if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Direct conversation did not open');
       if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
       const picker = document.getElementById('chatRuntime');
+      document.getElementById('modelSliderTrigger').click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const presetPopover = document.getElementById('modelSliderPopover');
+      if (!presetPopover.matches(':popover-open')) throw new Error('Model slider did not open');
+      const slider = document.getElementById('modelPresetSlider');
+      slider.value = '2'; slider.dispatchEvent(new Event('input', { bubbles: true }));
+      if (document.getElementById('modelPresetLabel').textContent !== 'High' || document.getElementById('chatEffort').value !== 'high') throw new Error('Model preset did not apply');
+      const savedModels = JSON.parse(localStorage.getItem('convoke-chat-models-by-chat'));
+      const savedEfforts = JSON.parse(localStorage.getItem('convoke-chat-efforts'));
+      if (!Object.values(savedModels).some(models => Object.hasOwn(models, picker.value)) || !Object.values(savedEfforts).some(efforts => efforts[picker.value] === 'high')) throw new Error('Preset settings did not persist');
+      document.getElementById('modelCustomDetails').open = true;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const presetBounds = presetPopover.getBoundingClientRect();
+      if (presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Model picker outside viewport');
+      document.getElementById('chatEffort').value = '';
+      document.getElementById('chatEffort').dispatchEvent(new Event('change'));
+      if (document.getElementById('modelPresetLabel').textContent !== 'Custom') throw new Error('Manual settings did not update preset label');
+      presetPopover.hidePopover();
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       document.querySelector('[data-mode="ask"]').click();
       document.getElementById('draft').value = '@Builder Desktop smoke request';
@@ -186,7 +204,9 @@ async function openWindow() {
       document.querySelector('#settingsPage .settings-back').click();
       console.log('Comparison columns, partial results, named typing indicators, model labels, and model settings passed');
       return { names, summary: document.getElementById('agentStatusSummary').textContent };
+      } catch (error) { return { smokeError: error.stack }; }
     })()`);
+    if (status.smokeError) throw new Error(status.smokeError);
     console.log('Agent status check passed:', JSON.stringify(status));
     const comparisonWidths = [];
     for (const width of [1440, 1920, 1440]) {
@@ -249,6 +269,12 @@ async function openWindow() {
       const header = document.querySelector('#chatPage .chat-header').getBoundingClientRect();
       const composer = document.querySelector('.compose-area').getBoundingClientRect();
       if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));
+      document.querySelector('[data-mode="ask"]').click();
+      document.getElementById('modelSliderTrigger').click(); await frame();
+      const presetPopover = document.getElementById('modelSliderPopover');
+      const presetBounds = presetPopover.getBoundingClientRect();
+      if (!presetPopover.matches(':popover-open') || presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Compact model picker outside viewport');
+      presetPopover.hidePopover();
     })()`);
     await window.webContents.executeJavaScript(`(async () => {
       const waitFor = async (check) => {
@@ -282,6 +308,49 @@ async function openWindow() {
       await waitFor(() => document.getElementById('roomTitle').textContent === 'Manager');
       if (document.querySelector('.compose-area').hidden) throw new Error('Cannot start chat after deleting all conversations');
     })()`);
+    // Exercise actual room navigation and reload, rather than only checking storage contents.
+    await window.webContents.executeJavaScript(`(async () => {
+      const response = await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Preset regression', participantIds: ['builder'] }) });
+      if (!response.ok) throw new Error('Could not create preset regression chat');
+    })()`);
+    await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.reload(); });
+    const presetNavigation = await window.webContents.executeJavaScript(`(async () => { try {
+      const deadline = Date.now() + 8000;
+      while (!document.querySelector('#roomList button') || document.getElementById('chatModel').options.length < 3) {
+        if (Date.now() > deadline) throw new Error('Preset regression UI did not load');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      const openRoom = title => [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === title).click();
+      const choosePreset = index => document.querySelectorAll('#modelSliderStops button')[index].click();
+      const assertSelection = (runtime, preset, effort) => {
+        if (document.getElementById('chatRuntime').value !== runtime || document.getElementById('modelPresetLabel').textContent !== preset || document.getElementById('chatEffort').value !== effort) throw new Error('Chat did not restore ' + runtime + ' / ' + preset);
+      };
+      openRoom('Manager'); choosePreset(0);
+      const model = document.getElementById('chatModel').value;
+      assertSelection('codex', 'Light', 'low');
+      openRoom('Preset regression'); choosePreset(1);
+      assertSelection('claude', 'Standard', 'medium');
+      openRoom('Manager'); assertSelection('codex', 'Light', 'low');
+      if (document.getElementById('chatModel').value !== model) throw new Error('Chat did not restore preset model');
+      const picker = document.getElementById('chatRuntime');
+      picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
+      openRoom('Preset regression'); assertSelection('claude', 'Standard', 'medium');
+      openRoom('Manager'); assertSelection('claude', 'Custom', '');
+      choosePreset(0);
+      return { model };
+    } catch (error) { return { smokeError: error.stack }; } })()`);
+    if (presetNavigation.smokeError) throw new Error(presetNavigation.smokeError);
+    await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.reload(); });
+    const presetReload = await window.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 8000;
+      while (document.getElementById('chatModel').options.length < 3) {
+        if (Date.now() > deadline) return { smokeError: 'Preset reload UI did not load' };
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return { runtime: document.getElementById('chatRuntime').value, preset: document.getElementById('modelPresetLabel').textContent, effort: document.getElementById('chatEffort').value, model: document.getElementById('chatModel').value };
+    })()`);
+    if (presetReload.runtime !== 'codex' || presetReload.preset !== 'Light' || presetReload.effort !== 'low' || presetReload.model !== presetNavigation.model) throw new Error('Preset did not survive reload: ' + JSON.stringify(presetReload));
+    console.log('Per-chat preset and custom agent selection survived navigation and reload');
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
   }
