@@ -306,11 +306,11 @@ function askTeammate() {
 }
 function modelPresets() { return resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies() }); }
 function positionModelPopover() {
-  const popover = $('modelSliderPopover');
+  const popover = $('singleAgentPicker');
   if (!popover.matches(':popover-open')) return;
-  const trigger = $('modelSliderTrigger').getBoundingClientRect();
-  popover.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - popover.offsetWidth - 12))}px`;
-  popover.style.top = `${Math.max(12, trigger.top - popover.offsetHeight - 10)}px`;
+  const trigger = $('modelPill').getBoundingClientRect();
+  popover.style.left = `${Math.max(12, Math.min(trigger.right - popover.offsetWidth, innerWidth - popover.offsetWidth - 12))}px`;
+  popover.style.top = `${Math.max(12, Math.min(trigger.top - popover.offsetHeight - 10, innerHeight - popover.offsetHeight - 12))}px`;
 }
 function renderModelSlider() {
   const presets = modelPresets();
@@ -319,14 +319,19 @@ function renderModelSlider() {
   const preset = presets[selected];
   const label = preset?.label || 'Custom';
   const disabled = busy || !presets.some(Boolean);
-  $('modelSliderTrigger').disabled = busy;
-  $('modelPresetLabel').textContent = label;
   $('modelPresetName').textContent = label;
+  const companyIcons = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' };
+  for (const icon of [$('modelPillIcon'), $('modelPresetIcon')]) {
+    icon.hidden = !companyIcons[id];
+    icon.dataset.company = companyIcons[id] || '';
+    if (companyIcons[id]) icon.src = `/icons/${companyIcons[id]}.svg`;
+    else icon.removeAttribute('src');
+  }
   $('modelPresetSlider').disabled = disabled;
   $('modelPresetSlider').value = selected < 0 ? 1 : selected;
   $('modelPresetSlider').setAttribute('aria-valuetext', preset ? `${label}: ${chatRuntimeNames[id]}, ${preset.model ? modelName(id, preset.model) : defaultModelLabel(id)}` : 'Custom settings; choose a preset to apply it');
-  $('modelSliderPopover').dataset.custom = String(!preset);
-  $('modelSliderPopover').dataset.level = String(Math.max(0, selected));
+  $('singleAgentPicker').dataset.custom = String(!preset);
+  $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
   $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
   $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude Code in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
@@ -334,7 +339,7 @@ function renderModelSlider() {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
   });
-  if ((busy || currentMode === 'compare') && $('modelSliderPopover').matches(':popover-open')) $('modelSliderPopover').hidePopover();
+  if ((busy || currentMode === 'compare') && $('singleAgentPicker').matches(':popover-open')) $('singleAgentPicker').hidePopover();
   positionModelPopover();
 }
 function applyModelPreset(index) {
@@ -354,8 +359,8 @@ MODEL_PRESETS.forEach((preset, index) => {
   button.type = 'button'; button.onclick = () => applyModelPreset(index);
 });
 $('modelPresetSlider').addEventListener('input', event => applyModelPreset(Number(event.target.value)));
-$('modelPresetSlider').addEventListener('click', event => { if ($('modelSliderPopover').dataset.custom === 'true') applyModelPreset(Number(event.target.value)); });
-$('modelSliderPopover').addEventListener('toggle', positionModelPopover);
+$('modelPresetSlider').addEventListener('click', event => { if ($('singleAgentPicker').dataset.custom === 'true') applyModelPreset(Number(event.target.value)); });
+$('singleAgentPicker').addEventListener('toggle', positionModelPopover);
 $('modelCustomDetails').addEventListener('toggle', positionModelPopover);
 window.addEventListener('resize', positionModelPopover);
 function renderSinglePicker() {
@@ -419,14 +424,6 @@ function saveChatModel(model) {
   localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
   renderSinglePicker(); renderInspector();
 }
-// Opens the picker panel just above the pill, aligned to its right edge and kept on screen.
-$('singleAgentPicker').addEventListener('toggle', event => {
-  if (event.newState !== 'open') return;
-  const panel = $('singleAgentPicker'); const anchor = $('modelPill').getBoundingClientRect();
-  const width = Math.min(panel.offsetWidth, innerWidth - 24);
-  panel.style.left = `${Math.max(12, Math.min(anchor.right - width, innerWidth - width - 12))}px`;
-  panel.style.bottom = `${innerHeight - anchor.top + 8}px`;
-});
 $('chatModel').onchange = () => {
   const custom = $('chatCustomModel');
   const value = $('chatModel').value;

@@ -43,7 +43,12 @@ async function openWindow() {
       if (getComputedStyle(document.getElementById('modeSwitch')).display !== 'none') throw new Error('New-chat screen shows the mode picker');
       document.getElementById('modelPill').click();
       if (!document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Model pill did not open the pickers');
+      const slider = document.getElementById('modelPresetSlider');
+      if (!slider.getClientRects().length || slider.getBoundingClientRect().width <= 0) throw new Error('One click did not reveal the model slider');
       document.getElementById('singleAgentPicker').hidePopover();
+      document.getElementById('modelPill').click();
+      document.querySelector('[aria-label="Close model picker"]').click();
+      if (document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Close button did not dismiss model slider');
       // The checks below need an existing conversation with its thread and panels showing.
       document.querySelector('#roomList button').click();
       document.getElementById('chatPage').classList.remove('is-empty');
@@ -104,14 +109,19 @@ async function openWindow() {
       document.querySelector('#agentList button').click();
       if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Direct conversation did not open');
       if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
+      for (const company of ['openai', 'claude', 'cursor']) {
+        const image = new Image(); image.src = '/icons/' + company + '.svg';
+        await image.decode();
+        if (!image.naturalWidth) throw new Error('Company icon failed to load: ' + company);
+      }
       const picker = document.getElementById('chatRuntime');
-      document.getElementById('modelSliderTrigger').click();
+      document.getElementById('modelPill').click();
       await new Promise(resolve => requestAnimationFrame(resolve));
-      const presetPopover = document.getElementById('modelSliderPopover');
+      const presetPopover = document.getElementById('singleAgentPicker');
       if (!presetPopover.matches(':popover-open')) throw new Error('Model slider did not open');
       const slider = document.getElementById('modelPresetSlider');
       slider.value = '2'; slider.dispatchEvent(new Event('input', { bubbles: true }));
-      if (document.getElementById('modelPresetLabel').textContent !== 'High' || document.getElementById('chatEffort').value !== 'high') throw new Error('Model preset did not apply');
+      if (document.getElementById('modelPresetName').textContent !== 'High' || document.getElementById('chatEffort').value !== 'high') throw new Error('Model preset did not apply');
       const savedModels = JSON.parse(localStorage.getItem('convoke-chat-models-by-chat'));
       const savedEfforts = JSON.parse(localStorage.getItem('convoke-chat-efforts'));
       if (!Object.values(savedModels).some(models => Object.hasOwn(models, picker.value)) || !Object.values(savedEfforts).some(efforts => efforts[picker.value] === 'high')) throw new Error('Preset settings did not persist');
@@ -121,7 +131,7 @@ async function openWindow() {
       if (presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Model picker outside viewport');
       document.getElementById('chatEffort').value = '';
       document.getElementById('chatEffort').dispatchEvent(new Event('change'));
-      if (document.getElementById('modelPresetLabel').textContent !== 'Custom') throw new Error('Manual settings did not update preset label');
+      if (document.getElementById('modelPresetName').textContent !== 'Custom') throw new Error('Manual settings did not update preset label');
       presetPopover.hidePopover();
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       document.querySelector('[data-mode="ask"]').click();
@@ -270,8 +280,8 @@ async function openWindow() {
       const composer = document.querySelector('.compose-area').getBoundingClientRect();
       if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));
       document.querySelector('[data-mode="ask"]').click();
-      document.getElementById('modelSliderTrigger').click(); await frame();
-      const presetPopover = document.getElementById('modelSliderPopover');
+      document.getElementById('modelPill').click(); await frame();
+      const presetPopover = document.getElementById('singleAgentPicker');
       const presetBounds = presetPopover.getBoundingClientRect();
       if (!presetPopover.matches(':popover-open') || presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Compact model picker outside viewport');
       presetPopover.hidePopover();
@@ -323,7 +333,12 @@ async function openWindow() {
       const openRoom = title => [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === title).click();
       const choosePreset = index => document.querySelectorAll('#modelSliderStops button')[index].click();
       const assertSelection = (runtime, preset, effort) => {
-        if (document.getElementById('chatRuntime').value !== runtime || document.getElementById('modelPresetLabel').textContent !== preset || document.getElementById('chatEffort').value !== effort) throw new Error('Chat did not restore ' + runtime + ' / ' + preset);
+        const company = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' }[runtime];
+        for (const id of ['modelPillIcon', 'modelPresetIcon']) {
+          const icon = document.getElementById(id);
+          if (icon.hidden || icon.getAttribute('src') !== '/icons/' + company + '.svg') throw new Error('Wrong company icon for ' + runtime);
+        }
+        if (document.getElementById('chatRuntime').value !== runtime || document.getElementById('modelPresetName').textContent !== preset || document.getElementById('chatEffort').value !== effort) throw new Error('Chat did not restore ' + runtime + ' / ' + preset);
       };
       openRoom('Manager'); choosePreset(0);
       const model = document.getElementById('chatModel').value;
@@ -347,7 +362,11 @@ async function openWindow() {
         if (Date.now() > deadline) return { smokeError: 'Preset reload UI did not load' };
         await new Promise(resolve => setTimeout(resolve, 30));
       }
-      return { runtime: document.getElementById('chatRuntime').value, preset: document.getElementById('modelPresetLabel').textContent, effort: document.getElementById('chatEffort').value, model: document.getElementById('chatModel').value };
+      // Reload intentionally opens a fresh draft; reopen the saved chat before checking its selections.
+      const savedRoom = [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Manager');
+      if (!savedRoom) return { smokeError: 'Saved chat missing after reload' };
+      savedRoom.click();
+      return { runtime: document.getElementById('chatRuntime').value, preset: document.getElementById('modelPresetName').textContent, effort: document.getElementById('chatEffort').value, model: document.getElementById('chatModel').value };
     })()`);
     if (presetReload.runtime !== 'codex' || presetReload.preset !== 'Light' || presetReload.effort !== 'low' || presetReload.model !== presetNavigation.model) throw new Error('Preset did not survive reload: ' + JSON.stringify(presetReload));
     console.log('Per-chat preset and custom agent selection survived navigation and reload');
