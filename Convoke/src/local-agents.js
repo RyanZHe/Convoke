@@ -57,7 +57,7 @@ export function agentArguments(id, { webSearch = false, project = null, platform
   // --search is a top-level Codex flag, so it must come before `exec`. Web search needs no per-call approval.
   if (id === 'codex') return [...(webSearch ? ['--search'] : []), 'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-'];
   // Web search enables only Claude's two web tools; every other tool stays unavailable.
-  if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--tools', webSearch ? 'WebSearch,WebFetch' : '', ...(webSearch ? ['--allowedTools', 'WebSearch,WebFetch'] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
+  if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', webSearch ? 'WebSearch,WebFetch' : '', ...(webSearch ? ['--allowedTools', 'WebSearch,WebFetch'] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
   // The runner creates an empty per-request directory; trust applies to that cwd only.
   if (id === 'cursor-agent') return ['-p', '--mode', 'ask', '--output-format', 'stream-json', '--trust'];
   throw new Error('Unsupported local chat agent');
@@ -153,7 +153,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
       try {
         const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'convoke-chat-')));
         const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
-        const tracker = project ? createActivityTracker(runtime.id, { root: project.path }) : null;
+        const tracker = createActivityTracker(runtime.id, { root: project?.path });
         // The caller keeps this reference; the timeline grows in place as events arrive.
         if (tracker) onActivity?.(tracker.state);
         const deadline = project ? projectTimeoutMs : timeoutMs;
@@ -188,29 +188,32 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
             if (bytes > outputLimit) return tooMuch();
             stdout += line + '\n';
           };
+          const consume = line => {
+            let event = null;
+            try { event = JSON.parse(line); } catch {}
+            if (event && typeof event === 'object') {
+              const model = reportedModel([event]); if (model) onMetadata?.({ model });
+              if (runtime.id === 'claude' && event.type === 'rate_limit_event') onMetadata?.({ rateLimitEvent: event });
+              tracker.push(event);
+              if (project && !neededForResult(runtime.id, event)) return;
+            }
+            retain(line);
+          };
           child.stdout.on('data', chunk => {
             pendingLine += chunk;
             const lines = pendingLine.split(/\r?\n/); pendingLine = lines.pop();
             // A line that never ends is not buffered without bound. One project event (a file's contents) can be large.
             if (pendingLine.length > (project ? Math.max(outputLimit, 16 * 1024 * 1024) : outputLimit)) return tooMuch();
-            for (const line of lines) {
-              let event = null;
-              try { event = JSON.parse(line); } catch {}
-              if (event && typeof event === 'object') {
-                const model = reportedModel([event]); if (model) onMetadata?.({ model });
-                if (runtime.id === 'claude' && event.type === 'rate_limit_event') onMetadata?.({ rateLimitEvent: event });
-                tracker?.push(event);
-                if (tracker && !neededForResult(runtime.id, event)) continue;
-              }
-              retain(line);
-            }
+            for (const line of lines) consume(line);
           });
           child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
           child.on('error', error => { failure = new Error(`Could not start ${runtime.name}: ${error.message}`); });
           child.stdin.on('error', error => { if (error.code !== 'EPIPE') stop('Could not send the prompt to the local agent.'); });
           child.once('close', code => {
             clearTimeout(timeout); signal?.removeEventListener('abort', abort); active.delete(child);
-            if (pendingLine && !failure) { stdout += pendingLine; pendingLine = ''; }
+            if (pendingLine && !failure) {
+              consume(pendingLine); pendingLine = '';
+            }
             if (failure) return reject(failure);
             if (code !== 0) {
               let detail = stderr.slice(-700);

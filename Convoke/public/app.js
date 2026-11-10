@@ -684,11 +684,24 @@ const projectApplies = () => Boolean(room()?.project) && currentMode === 'ask';
 const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !PROJECT_AGENTS.includes(resolvedRuntime().id);
 const STEP_ICONS = { command: '❯', read: '◇', edit: '✎', search: '⌕', web: '◍', tool: '⚙' };
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+const thinkingTraceOpen = new Map();
+function thinkingTrace(parent, activity, key, { live = false } = {}) {
+  const entries = activity?.entries.filter(entry => entry.kind === 'thinking' && entry.text.trim()) || [];
+  if (!entries.length) return;
+  const trace = child(parent, 'details', 'thinking-trace');
+  trace.dataset.thinkingKey = key;
+  trace.open = thinkingTraceOpen.get(key) ?? live;
+  child(trace, 'summary', '', 'Thinking trace');
+  const content = child(trace, 'div', 'thinking-trace-content');
+  for (const entry of entries) child(content, 'div', 'bubble thinking-note').append(renderMarkdown(entry.text));
+  if (activity.truncated) child(content, 'p', 'thinking-trace-limit', 'Some earlier or longer activity was shortened.');
+}
 // The work an agent did in a project folder, in order: what it said and each tool call.
 function activityList(parent, entries, { live = false } = {}) {
   const list = child(parent, 'div', 'activity-list');
   const lastStep = entries.findLast(entry => entry.kind === 'step');
   for (const entry of entries) {
+    if (entry.kind === 'thinking') continue;
     if (entry.kind === 'text') { child(list, 'div', 'activity-note bubble').append(renderMarkdown(entry.text)); continue; }
     const hasOutput = Boolean(entry.output);
     const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
@@ -711,7 +724,8 @@ function typingCard(parent, agent, waiting = false) {
   const inner = child(card, 'div', 'message-body');
   child(inner, 'div', 'message-name', chatRuntimeNames[agent.runtimeId] || agent.runtimeName);
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
-  if (agent.activity?.entries.length) activityList(inner, agent.activity.entries, { live: true });
+  thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
+  if (agent.activity?.entries.some(entry => entry.kind !== 'thinking')) activityList(inner, agent.activity.entries, { live: true });
   const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : 'typing'}`);
   if (!waiting) child(status, 'span', 'typing-dots', '•••');
   return card;
@@ -737,6 +751,7 @@ function renderMessages({ preserveScroll = false } = {}) {
   const messages = $('messages');
   const previousTop = messages.scrollTop;
   const atBottom = messages.scrollHeight - messages.clientHeight - previousTop < 70;
+  for (const trace of messages.querySelectorAll('[data-thinking-key]')) thinkingTraceOpen.set(trace.dataset.thinkingKey, trace.open);
   messages.replaceChildren();
   if (!room()) return;
   const items = state.messages.filter(m => m.conversationId === room().id);
@@ -782,6 +797,7 @@ function renderMessages({ preserveScroll = false } = {}) {
       const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
     }
+    thinkingTrace(inner, msg.activity, `${msg.replyToId || msg.id}:${msg.runtimeId}:${msg.comparisonId || msg.kind === 'comparison' ? 'comparison' : 'answer'}`);
     if (msg.project) {
       const work = msg.activity || { entries: [], changedFiles: [], stepCount: 0 };
       const files = work.changedFiles.length;
