@@ -36,6 +36,18 @@ async function openWindow() {
         nodeAvailable: typeof process !== 'undefined' || typeof require !== 'undefined' };
     })()`);
     if (!result.title.includes('Convoke') || !result.rooms || result.nodeAvailable) throw new Error(`Desktop smoke test failed: ${JSON.stringify(result)}`);
+    await window.webContents.executeJavaScript(`(async () => {
+      const shell = document.querySelector('.shell');
+      if (document.getElementById('chatHero').hidden || !document.getElementById('heroTitle').textContent.includes('Convoke')) throw new Error('Launch did not open the new-chat screen');
+      if (!shell.classList.contains('left-collapsed') || !shell.classList.contains('right-collapsed')) throw new Error('New-chat screen shows side panels');
+      if (getComputedStyle(document.getElementById('modeSwitch')).display !== 'none') throw new Error('New-chat screen shows the mode picker');
+      document.getElementById('modelPill').click();
+      if (!document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Model pill did not open the pickers');
+      document.getElementById('singleAgentPicker').hidePopover();
+      // The checks below need an existing conversation with its thread and panels showing.
+      document.querySelector('#roomList button').click();
+      document.getElementById('chatPage').classList.remove('is-empty');
+    })()`);
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
       await window.webContents.executeJavaScript(`(async () => {
@@ -286,9 +298,12 @@ async function openWindow() {
       document.getElementById('deleteRoom').click();
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('deleteRoomDialog').open);
+      // Deleting a conversation returns to the new-chat screen.
+      await waitFor(() => !document.getElementById('chatHero').hidden);
+      document.querySelector('#roomList button').click();
       document.getElementById('deleteRoom').click();
       document.getElementById('deleteRoomForm').requestSubmit();
-      await waitFor(() => document.getElementById('roomTitle').textContent === 'No conversation selected');
+      await waitFor(() => !document.getElementById('chatHero').hidden && !document.querySelector('#roomList button'));
       document.querySelector('#agentList button').click();
       await waitFor(() => document.getElementById('roomTitle').textContent === 'Manager');
       if (document.querySelector('.compose-area').hidden) throw new Error('Cannot start chat after deleting all conversations');
