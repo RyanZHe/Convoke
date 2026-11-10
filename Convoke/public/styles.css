@@ -182,6 +182,12 @@ summary.activity-row::after{content:'▸';color:#6f7b90;font-size:10px}details[o
 .step-done .activity-icon{color:#72bda2}
 .activity-output{margin:0;padding:8px 10px;border-top:1px solid #2c3545;max-height:180px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.5;color:#aab6c9;white-space:pre-wrap;overflow-wrap:anywhere}
 .activity-note{font-size:12px;color:#aeb9cb;padding:2px 2px 2px 10px;border-left:2px solid #343d50}
+.thinking-trace{margin:0 0 12px;border:1px solid #343d50;border-radius:9px;background:#131922;min-width:0}
+.thinking-trace>summary{cursor:pointer;padding:9px 12px;font-size:12px;color:#b9aaf1}
+.thinking-trace>summary:focus-visible{outline:2px solid #b9aaf1;outline-offset:2px;border-radius:7px}
+.thinking-trace-content{padding:0 12px 10px;max-height:320px;overflow:auto;border-top:1px solid #2c3545}
+.thinking-note{font-size:12px;color:#aeb9cb;overflow-wrap:anywhere;margin-top:10px}
+.thinking-trace-limit{font-size:11px;color:#7f8ca3}
 .activity-record{margin:0 0 12px;border:1px solid #2c3545;border-radius:9px;background:#131922}
 .activity-record>summary{cursor:pointer;padding:8px 12px;font-size:11px;color:#aeb9cb}
 .activity-record[open]>summary{border-bottom:1px solid #2c3545;margin-bottom:10px}

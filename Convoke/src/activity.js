@@ -1,7 +1,8 @@
 import path from 'node:path';
 
-// Live work in a project folder is shown as one ordered timeline per agent:
+// Live activity is shown as one ordered timeline per agent:
 //   { kind: 'text', text }                                             what the agent said along the way
+//   { kind: 'thinking', text }                                         thinking exposed by the CLI
 //   { kind: 'step', action, label, detail, status, output?, exitCode? } one tool call
 // Codex and Claude report these very differently; this module is the only place that knows how.
 const MAX_ENTRIES = 300;
@@ -12,6 +13,7 @@ const MAX_CHANGED_FILES = 200;
 // A finished turn is stored with its message, so the saved copy is much smaller than the live one.
 const SAVED_ENTRIES = 60;
 const SAVED_TEXT = 500;
+const SAVED_THINKING = 10000;
 const SAVED_OUTPUT = 500;
 
 const clip = (value, max) => { const text = String(value ?? ''); return text.length > max ? text.slice(0, max - 1) + '…' : text; };
@@ -53,6 +55,8 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
   const state = { entries: [], changedFiles: [], truncated: false };
   // Tool results arrive later and refer back to the call by ID.
   const steps = new Map();
+  const thoughts = new Map();
+  const thinkingBlocks = new Map();
   const add = entry => {
     if (state.entries.length >= MAX_ENTRIES) { state.truncated = true; return null; }
     state.entries.push(entry);
@@ -62,12 +66,33 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     const shown = displayPath(file, root);
     if (shown && !state.changedFiles.includes(shown) && state.changedFiles.length < MAX_CHANGED_FILES) state.changedFiles.push(shown);
   };
+  const boundedText = text => {
+    if (text.length > MAX_TEXT) state.truncated = true;
+    return clip(text, MAX_TEXT);
+  };
 
   function claude(event) {
     // Events from a nested agent would interleave with the main timeline.
     if (event.parent_tool_use_id) return false;
     if (event.type === 'stream_event') {
+      const stream = event.event;
+      if (stream?.type === 'message_start') thinkingBlocks.clear();
+      if (stream?.type === 'content_block_start' && stream.content_block?.type === 'thinking') {
+        const entry = add({ kind: 'thinking', text: boundedText(stream.content_block.thinking || ''), streaming: true });
+        if (entry) thinkingBlocks.set(stream.index, entry);
+        return Boolean(entry);
+      }
       const delta = event.event?.delta;
+      if (stream?.type === 'content_block_delta' && delta?.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+        let entry = thinkingBlocks.get(stream.index);
+        if (!entry) {
+          entry = add({ kind: 'thinking', text: '', streaming: true });
+          if (entry) thinkingBlocks.set(stream.index, entry);
+        }
+        if (!entry) return false;
+        entry.text = boundedText(entry.text + delta.thinking);
+        return true;
+      }
       if (event.event?.type !== 'content_block_delta' || delta?.type !== 'text_delta' || !delta.text) return false;
       let last = state.entries.at(-1);
       if (!(last?.kind === 'text' && last.streaming)) last = add({ kind: 'text', text: '', streaming: true });
@@ -77,8 +102,13 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     }
     let updated = false;
     if (event.type === 'assistant') {
-      for (const block of event.message?.content || []) {
-        if (block.type === 'text' && block.text?.trim()) {
+      for (const [index, block] of (event.message?.content || []).entries()) {
+        if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
+          const streamed = thinkingBlocks.get(index);
+          if (streamed) { streamed.text = boundedText(block.thinking); delete streamed.streaming; }
+          else add({ kind: 'thinking', text: boundedText(block.thinking) });
+          updated = true;
+        } else if (block.type === 'text' && block.text?.trim()) {
           // The complete block repeats what was streamed as deltas, so it replaces that entry rather than adding one.
           const streamed = state.entries.findLast(entry => entry.kind === 'text' && entry.streaming);
           if (streamed) { streamed.text = clip(block.text, MAX_TEXT); delete streamed.streaming; }
@@ -91,6 +121,7 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
           updated = true;
         }
       }
+      thinkingBlocks.clear();
     } else if (event.type === 'user') {
       for (const block of Array.isArray(event.message?.content) ? event.message.content : []) {
         const known = block.type === 'tool_result' && steps.get(block.tool_use_id);
@@ -110,6 +141,17 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
   function codex(event) {
     const item = event.item;
     if (!item || !['item.started', 'item.updated', 'item.completed'].includes(event.type)) return false;
+    if (item.type === 'reasoning') {
+      if (typeof item.text !== 'string' || !item.text.trim()) return false;
+      let entry = item.id ? thoughts.get(item.id) : null;
+      if (!entry) {
+        entry = add({ kind: 'thinking', text: '' });
+        if (!entry) return false;
+        if (item.id) thoughts.set(item.id, entry);
+      }
+      entry.text = boundedText(item.text);
+      return true;
+    }
     if (item.type === 'agent_message') {
       if (event.type !== 'item.completed' || !item.text?.trim()) return false;
       return Boolean(add({ kind: 'text', text: clip(item.text.trim(), MAX_TEXT) }));
@@ -131,7 +173,7 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     } else if (item.type === 'error') {
       fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
       status = 'failed';
-    } else return false; // reasoning and plan items are not shown
+    } else return false; // plan items are not shown
     let step = steps.get(item.id)?.step;
     if (!step) {
       step = add({ kind: 'step' });
@@ -158,13 +200,13 @@ export function finalizeActivity(state) {
   if (!state) return null;
   const entries = state.entries.map(({ streaming, ...entry }) => entry);
   while (entries.at(-1)?.kind === 'text') entries.pop();
-  const kept = entries.slice(-SAVED_ENTRIES).map(entry => entry.kind === 'text'
-    ? { kind: 'text', text: clip(entry.text, SAVED_TEXT) }
+  const kept = entries.slice(-SAVED_ENTRIES).map(entry => ['text', 'thinking'].includes(entry.kind)
+    ? { kind: entry.kind, text: clip(entry.text, entry.kind === 'thinking' ? SAVED_THINKING : SAVED_TEXT) }
     : { ...entry, status: entry.status === 'running' ? 'stopped' : entry.status, ...(entry.output ? { output: tail(entry.output, SAVED_OUTPUT) } : {}) });
   return {
     entries: kept,
     changedFiles: [...state.changedFiles],
     stepCount: entries.filter(entry => entry.kind === 'step').length,
-    truncated: state.truncated || entries.length > kept.length,
+    truncated: state.truncated || entries.length > kept.length || entries.some(entry => entry.kind === 'thinking' && entry.text.length > SAVED_THINKING),
   };
 }

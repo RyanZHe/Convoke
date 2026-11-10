@@ -71,7 +71,7 @@ test('Codex items update in place and a cut-off step is recorded as stopped', ()
   const command = '"C:\\\\WINDOWS\\\\System32\\\\WindowsPowerShell\\\\v1.0\\\\powershell.exe" -Command \'npm test\'';
   assert.equal(tracker.push({ type: 'thread.started' }), false);
   tracker.push({ type: 'item.completed', item: { id: 'i0', type: 'agent_message', text: 'I will run the tests.\n' } });
-  assert.equal(tracker.push({ type: 'item.completed', item: { id: 'r', type: 'reasoning', text: 'hidden' } }), false);
+  assert.equal(tracker.push({ type: 'item.completed', item: { id: 'p', type: 'plan', text: 'plan' } }), false);
   tracker.push({ type: 'item.started', item: { id: 'i1', type: 'command_execution', command, aggregated_output: '', exit_code: null, status: 'in_progress' } });
   assert.deepEqual(tracker.state.entries.at(-1), { kind: 'step', action: 'command', label: 'Command', detail: 'npm test', status: 'running' });
   tracker.push({ type: 'item.completed', item: { id: 'i1', type: 'command_execution', command, aggregated_output: '1 failing\r\n', exit_code: 1, status: 'failed' } });

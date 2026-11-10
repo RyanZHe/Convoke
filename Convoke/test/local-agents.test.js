@@ -333,6 +333,35 @@ test('Compare exposes live agent activity and partial replies with stable turn I
   });
 });
 
+test('thinking is saved on regular, comparison, synthesis, and failed replies', async () => {
+  const thinking = { entries: [{ kind: 'thinking', text: 'Checking options.' }], changedFiles: [], truncated: false };
+  let fail = false;
+  let failingMode;
+  await withApi(async ({ send, store }) => {
+    for (const mode of ['ask', 'compare', 'fusion']) {
+      const start = store.data.messages.length;
+      assert.equal((await send({ body: 'Think it through', mode, runtimeId: 'codex' })).status, 200);
+      const replies = store.data.messages.slice(start).filter(m => m.senderId !== 'you');
+      assert.equal(replies.length, mode === 'ask' ? 1 : mode === 'compare' ? 2 : 3);
+      for (const reply of replies) assert.deepEqual(reply.activity.entries, thinking.entries);
+    }
+    fail = true;
+    for (const mode of ['ask', 'compare', 'fusion']) {
+      failingMode = mode;
+      const start = store.data.messages.length;
+      assert.equal((await send({ body: 'Think then fail', mode, runtimeId: 'codex' })).status, 424);
+      const failed = store.data.messages.slice(start).filter(m => m.kind === 'error' && m.senderId !== 'system');
+      assert.ok(failed.length);
+      for (const reply of failed) assert.deepEqual(reply.activity.entries, thinking.entries);
+    }
+  }, [runtime('codex'), runtime('claude')], async ({ runtime: agent, onActivity, messages }) => {
+    onActivity(structuredClone(thinking));
+    // For fusion, let the independent answers succeed and fail during synthesis.
+    if (fail && (failingMode !== 'fusion' || messages[0].content.startsWith('Synthesize'))) throw new Error('Interrupted');
+    return { content: 'Answer', runtimeId: agent.id, activity: { ...thinking, stepCount: 0 } };
+  });
+});
+
 test('failed comparison cards keep their turn association and clear typing activity', async () => {
   await withApi(async ({ send, base, store }) => {
     assert.equal((await send({ body: 'Compare failures', mode: 'compare' })).status, 424);
