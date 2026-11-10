@@ -7,12 +7,12 @@ import { createActivityTracker, finalizeActivity } from './activity.js';
 export const CHAT_RUNTIME_IDS = ['codex', 'claude', 'cursor-agent'];
 
 export function selectChatRuntime(runtimes, id = 'auto') {
-  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose Codex, Claude Code, or Cursor Agent CLI for chat. Desktop apps cannot answer through the CLI adapter.');
+  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose Codex, Claude, or Cursor CLI for chat. Desktop apps cannot answer through the CLI adapter.');
   const runtime = id === 'auto'
     ? CHAT_RUNTIME_IDS.map(key => runtimes.find(r => r.id === key)).find(r => r?.enabled)
     : runtimes.find(r => r.id === id);
   if (!runtime?.enabled || !runtime.executablePath) throw new Error(id === 'auto'
-    ? 'No enabled local chat agent found. Install and sign in to Codex, Claude Code, or Cursor Agent CLI, then enable it in Settings.'
+    ? 'No enabled local chat agent found. Install and sign in to Codex, Claude, or Cursor CLI, then enable it in Settings.'
     : `${runtime?.name || id} is missing or disabled. Check Agent status and Settings.`);
   return runtime;
 }
@@ -83,7 +83,7 @@ export function effortArguments(id, effort) {
   return id === 'codex' ? ['-c', `model_reasoning_effort=${effort}`] : ['--effort', effort];
 }
 
-// Chats run with --setting-sources '' (no user settings), so Claude Code would ignore the
+// Chats run with --setting-sources '' (no user settings), so Claude would ignore the
 // `model` in ~/.claude/settings.json. Resolve it here so Convoke can pass it explicitly.
 // ANTHROPIC_MODEL is inherited by the CLI and already outranks settings, so report it as-is.
 export async function readClaudeDefaultModel({ env = process.env, home = os.homedir(), readFileImpl = readFile } = {}) {

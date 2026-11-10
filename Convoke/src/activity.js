@@ -3,7 +3,7 @@ import path from 'node:path';
 // Live work in a project folder is shown as one ordered timeline per agent:
 //   { kind: 'text', text }                                             what the agent said along the way
 //   { kind: 'step', action, label, detail, status, output?, exitCode? } one tool call
-// Codex and Claude Code report these very differently; this module is the only place that knows how.
+// Codex and Claude report these very differently; this module is the only place that knows how.
 const MAX_ENTRIES = 300;
 const MAX_TEXT = 20000;
 const MAX_DETAIL = 400;
