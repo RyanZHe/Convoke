@@ -17,6 +17,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/purify.js', ['../node_modules/dompurify/dist/purify.es.mjs', 'text/javascript; charset=utf-8']);
 

@@ -71,7 +71,7 @@ async function openWindow() {
     }
     window.setSize(1440, 960);
     console.log('Markdown safety and chat scrolling checks passed at desktop and compact sizes');
-    const status = await window.webContents.executeJavaScript(`(async () => {
+    const status = await window.webContents.executeJavaScript(`(async () => { try {
       document.getElementById('openStatus').click();
       const deadline = Date.now() + 15000;
       while (!document.querySelector('#agentStatusCards .status-card') || document.getElementById('refreshAgentStatus').disabled) {
@@ -93,6 +93,24 @@ async function openWindow() {
       if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Direct conversation did not open');
       if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
       const picker = document.getElementById('chatRuntime');
+      document.getElementById('modelSliderTrigger').click();
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const presetPopover = document.getElementById('modelSliderPopover');
+      if (!presetPopover.matches(':popover-open')) throw new Error('Model slider did not open');
+      const slider = document.getElementById('modelPresetSlider');
+      slider.value = '2'; slider.dispatchEvent(new Event('input', { bubbles: true }));
+      if (document.getElementById('modelPresetLabel').textContent !== 'High' || document.getElementById('chatEffort').value !== 'high') throw new Error('Model preset did not apply');
+      const savedModels = JSON.parse(localStorage.getItem('convoke-chat-models-by-chat'));
+      const savedEfforts = JSON.parse(localStorage.getItem('convoke-chat-efforts'));
+      if (!Object.values(savedModels).some(models => Object.hasOwn(models, picker.value)) || !Object.values(savedEfforts).some(efforts => efforts[picker.value] === 'high')) throw new Error('Preset settings did not persist');
+      document.getElementById('modelCustomDetails').open = true;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const presetBounds = presetPopover.getBoundingClientRect();
+      if (presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Model picker outside viewport');
+      document.getElementById('chatEffort').value = '';
+      document.getElementById('chatEffort').dispatchEvent(new Event('change'));
+      if (document.getElementById('modelPresetLabel').textContent !== 'Custom') throw new Error('Manual settings did not update preset label');
+      presetPopover.hidePopover();
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       document.querySelector('[data-mode="ask"]').click();
       document.getElementById('draft').value = '@Builder Desktop smoke request';
@@ -174,7 +192,9 @@ async function openWindow() {
       document.querySelector('#settingsPage .settings-back').click();
       console.log('Comparison columns, partial results, named typing indicators, model labels, and model settings passed');
       return { names, summary: document.getElementById('agentStatusSummary').textContent };
+      } catch (error) { return { smokeError: error.stack }; }
     })()`);
+    if (status.smokeError) throw new Error(status.smokeError);
     console.log('Agent status check passed:', JSON.stringify(status));
     const comparisonWidths = [];
     for (const width of [1440, 1920, 1440]) {
@@ -237,6 +257,12 @@ async function openWindow() {
       const header = document.querySelector('#chatPage .chat-header').getBoundingClientRect();
       const composer = document.querySelector('.compose-area').getBoundingClientRect();
       if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));
+      document.querySelector('[data-mode="ask"]').click();
+      document.getElementById('modelSliderTrigger').click(); await frame();
+      const presetPopover = document.getElementById('modelSliderPopover');
+      const presetBounds = presetPopover.getBoundingClientRect();
+      if (!presetPopover.matches(':popover-open') || presetBounds.left < 0 || presetBounds.right > innerWidth || presetBounds.top < 0 || presetBounds.bottom > innerHeight) throw new Error('Compact model picker outside viewport');
+      presetPopover.hidePopover();
     })()`);
     await window.webContents.executeJavaScript(`(async () => {
       const waitFor = async (check) => {
