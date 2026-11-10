@@ -87,6 +87,11 @@ async function openWindow() {
       document.querySelector('.settings-back').click();
       await new Promise(resolve => setTimeout(resolve, 100));
       if (document.getElementById('chatPage').hidden) throw new Error('Return to chat failed');
+      const visibleModes = () => [...document.querySelectorAll('#modeSwitch [data-mode]')].filter(button => !button.hidden).map(button => button.dataset.mode);
+      if (JSON.stringify(visibleModes()) !== '["discuss"]') throw new Error('Group conversation must only offer Discuss');
+      document.querySelector('#agentList button').click();
+      if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Direct conversation did not open');
+      if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
       const picker = document.getElementById('chatRuntime');
       picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
       document.querySelector('[data-mode="ask"]').click();
@@ -137,7 +142,7 @@ async function openWindow() {
       document.querySelector('[data-mode="ask"]').click();
       if (document.getElementById('singleAgentPicker').hidden || !document.getElementById('compareAgentPicker').hidden) throw new Error('Ask lost single-agent picker');
       document.querySelector('[data-mode="compare"]').click();
-      const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['product-room'];
+      const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['manager-dm'];
       if (JSON.stringify(savedAgents) !== JSON.stringify(['codex', 'cursor-agent'])) throw new Error('Comparison selection not saved');
       const inspectorNames = [...document.querySelectorAll('#participants .name')].map(node => node.textContent);
       if (inspectorNames.includes('Claude Code') || !inspectorNames.includes('Cursor Agent')) throw new Error('Inspector participants do not match comparison');
@@ -159,7 +164,7 @@ async function openWindow() {
       const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent);
       if (!modelLabels.some(label => label === 'Model: test-codex-choice (selected)') || !modelLabels.some(label => label === 'Model: custom-cursor-model')) throw new Error('Selected and reported models not distinguished');
       const savedState = await fetch('/api/state').then(response => response.json());
-      const models = savedState.conversations.find(room => room.id === 'product-room').compareSettings.models;
+      const models = savedState.conversations.find(room => room.id === 'manager-dm').compareSettings.models;
       if (models.codex !== 'test-codex-choice' || models['cursor-agent'] !== 'custom-cursor-model') throw new Error('Comparison models not persisted with chat');
       addAgent('claude');
       if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Removed agent cannot be re-added');
@@ -251,7 +256,7 @@ async function openWindow() {
       document.getElementById('deleteRoom').click();
       if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
       document.getElementById('cancelDeleteRoom').click();
-      if (document.getElementById('roomTitle').textContent !== 'Product Lab') throw new Error('Cancel deleted conversation');
+      if (document.getElementById('roomTitle').textContent !== 'Manager') throw new Error('Cancel deleted conversation');
       document.getElementById('deleteRoom').click();
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('deleteRoomDialog').open);
