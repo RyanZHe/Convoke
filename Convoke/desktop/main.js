@@ -293,6 +293,49 @@ async function openWindow() {
       await waitFor(() => document.getElementById('roomTitle').textContent === 'Manager');
       if (document.querySelector('.compose-area').hidden) throw new Error('Cannot start chat after deleting all conversations');
     })()`);
+    // Exercise actual room navigation and reload, rather than only checking storage contents.
+    await window.webContents.executeJavaScript(`(async () => {
+      const response = await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Preset regression', participantIds: ['builder'] }) });
+      if (!response.ok) throw new Error('Could not create preset regression chat');
+    })()`);
+    await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.reload(); });
+    const presetNavigation = await window.webContents.executeJavaScript(`(async () => { try {
+      const deadline = Date.now() + 8000;
+      while (!document.querySelector('#roomList button') || document.getElementById('chatModel').options.length < 3) {
+        if (Date.now() > deadline) throw new Error('Preset regression UI did not load');
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      const openRoom = title => [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === title).click();
+      const choosePreset = index => document.querySelectorAll('#modelSliderStops button')[index].click();
+      const assertSelection = (runtime, preset, effort) => {
+        if (document.getElementById('chatRuntime').value !== runtime || document.getElementById('modelPresetLabel').textContent !== preset || document.getElementById('chatEffort').value !== effort) throw new Error('Chat did not restore ' + runtime + ' / ' + preset);
+      };
+      openRoom('Manager'); choosePreset(0);
+      const model = document.getElementById('chatModel').value;
+      assertSelection('codex', 'Light', 'low');
+      openRoom('Preset regression'); choosePreset(1);
+      assertSelection('claude', 'Standard', 'medium');
+      openRoom('Manager'); assertSelection('codex', 'Light', 'low');
+      if (document.getElementById('chatModel').value !== model) throw new Error('Chat did not restore preset model');
+      const picker = document.getElementById('chatRuntime');
+      picker.value = 'claude'; picker.dispatchEvent(new Event('change'));
+      openRoom('Preset regression'); assertSelection('claude', 'Standard', 'medium');
+      openRoom('Manager'); assertSelection('claude', 'Custom', '');
+      choosePreset(0);
+      return { model };
+    } catch (error) { return { smokeError: error.stack }; } })()`);
+    if (presetNavigation.smokeError) throw new Error(presetNavigation.smokeError);
+    await new Promise(resolve => { window.webContents.once('did-finish-load', resolve); window.reload(); });
+    const presetReload = await window.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 8000;
+      while (document.getElementById('chatModel').options.length < 3) {
+        if (Date.now() > deadline) return { smokeError: 'Preset reload UI did not load' };
+        await new Promise(resolve => setTimeout(resolve, 30));
+      }
+      return { runtime: document.getElementById('chatRuntime').value, preset: document.getElementById('modelPresetLabel').textContent, effort: document.getElementById('chatEffort').value, model: document.getElementById('chatModel').value };
+    })()`);
+    if (presetReload.runtime !== 'codex' || presetReload.preset !== 'Light' || presetReload.effort !== 'low' || presetReload.model !== presetNavigation.model) throw new Error('Preset did not survive reload: ' + JSON.stringify(presetReload));
+    console.log('Per-chat preset and custom agent selection survived navigation and reload');
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
   }

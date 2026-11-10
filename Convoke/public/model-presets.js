@@ -13,7 +13,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false } = {}
       if (!enabled.some(runtime => runtime.id === id)) continue;
       const candidates = (catalogs[id] || []).filter(model => pattern.test(model.label + ' ' + model.id));
       const choice = id === 'cursor-agent'
-        ? candidates.find(model => model.effort === preset.effort && !model.fast)
+        ? candidates.find(model => !model.fast && (model.effort === preset.effort || preset.label === 'Light' && model.effort === ''))
         : candidates[0];
       if (choice) return { ...preset, runtimeId: id, model: choice.id, effort: id === 'cursor-agent' ? '' : preset.effort };
     }

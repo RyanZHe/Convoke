@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveModelPresets } from '../public/model-presets.js';
+import { groupCursorModels } from '../src/models.js';
 
 test('presets use discovered model families and explicit thinking levels', () => {
   const runtimes = [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }];
@@ -24,4 +25,17 @@ test('Cursor uses real variants and is excluded for project work', () => {
   assert.equal(presets[2].effort, '');
   assert.equal(presets[3], null);
   assert.deepEqual(resolveModelPresets(runtimes, catalogs, { project: true }), [null, null, null, null]);
+});
+
+test('Light supports standard Composer with no encoded effort in a Cursor-only catalog', () => {
+  const runtimes = [{ id: 'cursor-agent', enabled: true }];
+  const catalogs = { 'cursor-agent': groupCursorModels([{ id: 'composer-2.5', label: 'Composer 2.5' }]) };
+  const [light, ...others] = resolveModelPresets(runtimes, catalogs);
+  assert.equal(light.runtimeId, 'cursor-agent');
+  assert.equal(light.model, 'composer-2.5');
+  assert.equal(light.effort, '');
+  assert.deepEqual(others, [null, null, null]);
+  assert.deepEqual(resolveModelPresets(runtimes, catalogs, { project: true }), [null, null, null, null]);
+  const fastOnly = { 'cursor-agent': groupCursorModels([{ id: 'composer-2.5-fast', label: 'Composer 2.5 Fast' }]) };
+  assert.equal(resolveModelPresets(runtimes, fastOnly)[0], null);
 });
