@@ -324,7 +324,9 @@ function renderSinglePicker() {
   $('chatFastField').hidden = !variant;
   renderSpeedTabs($('chatSpeedTabs'), variant, busy || !runtime?.enabled, saveChatModel);
   const effort = chatEffort(id);
-  $('chatRuntimeHint').textContent = runtime?.enabled
+  $('chatRuntimeHint').textContent = projectBlocked()
+    ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`
+    : runtime?.enabled
     ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
 }
@@ -463,7 +465,7 @@ function renderCompareAgents() {
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
   $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
   renderWebSearchToggle();
-  $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing);
+  $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing) || projectBlocked();
   renderPlanUsage();
 }
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
@@ -540,13 +542,44 @@ function renderNavigation() {
   child(caps, 'span', state.capabilities.paperclip ? 'connected' : '', `Paperclip ${state.capabilities.paperclip ? '●' : '○'}`);
 }
 function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
+// Project folder attached to a conversation: { path, access: 'read' | 'edit' }.
+const PROJECT_AGENTS = ['codex', 'claude'];
+const projectName = project => String(project?.path || '').split(/[\\/]/).filter(Boolean).at(-1) || String(project?.path || '');
+const accessLabel = project => project?.access === 'edit' ? 'Can edit' : 'Read-only';
+// Ask and Discuss run in the folder; Compare and Synthesize stay conversational.
+const projectApplies = () => Boolean(room()?.project) && ['ask', 'discuss'].includes(currentMode);
+const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !PROJECT_AGENTS.includes(resolvedRuntime().id);
+const STEP_ICONS = { command: '❯', read: '◇', edit: '✎', search: '⌕', web: '◍', tool: '⚙' };
+const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
+// The work an agent did in a project folder, in order: what it said and each tool call.
+function activityList(parent, entries, { live = false } = {}) {
+  const list = child(parent, 'div', 'activity-list');
+  const lastStep = entries.findLast(entry => entry.kind === 'step');
+  for (const entry of entries) {
+    if (entry.kind === 'text') { child(list, 'div', 'activity-note bubble').append(renderMarkdown(entry.text)); continue; }
+    const hasOutput = Boolean(entry.output);
+    const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
+    const row = child(step, hasOutput ? 'summary' : 'div', 'activity-row');
+    child(row, 'span', 'activity-icon', STEP_ICONS[entry.action] || STEP_ICONS.tool).setAttribute('aria-hidden', 'true');
+    child(row, 'span', 'activity-label', entry.label);
+    if (entry.detail) child(row, 'code', 'activity-detail', entry.detail).title = entry.detail;
+    child(row, 'span', 'activity-status', (STEP_STATUS[entry.status] || entry.status) + (entry.status === 'failed' && Number.isInteger(entry.exitCode) ? ` · exit ${entry.exitCode}` : ''));
+    if (hasOutput) {
+      child(step, 'pre', 'activity-output', entry.output);
+      // The thread re-renders while an agent works, so only the newest output is kept open.
+      step.open = live && entry === lastStep;
+    }
+  }
+  return list;
+}
 function typingCard(parent, agent, waiting = false) {
   const card = child(parent, 'article', 'message typing-message');
   card.append(createAvatar(`local:${agent.runtimeId}`));
   const inner = child(card, 'div', 'message-body');
   child(inner, 'div', 'message-name', chatRuntimeNames[agent.runtimeId] || agent.runtimeName);
-  child(inner, 'div', 'model-label', agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent');
-  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is typing`);
+  child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
+  if (agent.activity?.entries.length) activityList(inner, agent.activity.entries, { live: true });
+  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : 'typing'}`);
   if (!waiting) child(status, 'span', 'typing-dots', '•••');
   return card;
 }
@@ -603,6 +636,20 @@ function renderMessages({ preserveScroll = false } = {}) {
       const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
     }
+    if (msg.project) {
+      const work = msg.activity || { entries: [], changedFiles: [], stepCount: 0 };
+      const files = work.changedFiles.length;
+      const record = child(inner, 'details', 'activity-record');
+      child(record, 'summary', '', `Worked in ${projectName(msg.project)} · ${accessLabel(msg.project)} · ${work.stepCount} step${work.stepCount === 1 ? '' : 's'}${files ? ` · ${files} file${files === 1 ? '' : 's'} changed` : ''}`);
+      child(record, 'p', 'activity-path', msg.project.path);
+      if (work.truncated) child(record, 'p', 'activity-path', 'Only the most recent steps were kept.');
+      if (work.entries.length) activityList(record, work.entries);
+      if (files) {
+        child(record, 'div', 'activity-files-title', 'Files changed');
+        const list = child(record, 'ul', 'activity-files');
+        for (const file of work.changedFiles) child(list, 'li', '', file);
+      }
+    }
     const bubble = child(inner, 'div', 'bubble');
     bubble.append(renderMarkdown(msg.body));
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
@@ -635,9 +682,67 @@ function renderModes() {
   else if (currentMode === 'discuss') currentMode = 'ask';
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   const hints = { discuss: 'Teammates reply in turn (@mention to narrow) · Selected local CLI', ask: 'One teammate · Selected local CLI',compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent', delegate: 'Create an assigned Paperclip task' };
-  $('modeHint').textContent = hints[currentMode];
+  const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
+  $('modeHint').textContent = hints[currentMode] + folder;
   renderCompareAgents();
+  renderProject();
 }
+function renderProject() {
+  const selected = room(); if (!selected) return;
+  const project = selected.project;
+  const chip = $('projectChip');
+  chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
+  chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
+  chip.title = project ? `${project.path}\nAsk and Discuss replies run in this folder. Click to change.` : 'Let Codex or Claude Code work inside a folder on this computer.';
+  chip.disabled = busy;
+  const panel = $('projectPanel'); panel.replaceChildren();
+  if (!project) {
+    child(panel, 'p', 'project-empty', 'No folder attached. Replies are conversation only.');
+    const attach = child(panel, 'button', 'secondary-button', 'Attach a folder…'); attach.type = 'button'; attach.disabled = busy; attach.onclick = openProjectDialog;
+    return;
+  }
+  child(panel, 'p', 'project-path', project.path).title = project.path;
+  const access = child(panel, 'div', 'speed-tabs project-access'); access.setAttribute('role', 'group'); access.setAttribute('aria-label', 'Project access');
+  for (const [value, label, title] of [['read', 'Read-only', 'Agents read and search files. They change nothing.'], ['edit', 'Can edit', 'Agents change files and run commands in this folder without asking each time.']]) {
+    const tab = child(access, 'button', 'speed-tab', label); tab.type = 'button'; tab.title = title; tab.disabled = busy;
+    tab.setAttribute('aria-pressed', String(project.access === value));
+    tab.onclick = () => { if (project.access !== value) saveProject({ path: project.path, access: value }); };
+  }
+  child(panel, 'p', 'project-empty', project.access === 'edit' ? 'Agents can change files and run commands here.' : 'Agents can read this folder but not change it.');
+  const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = busy; change.onclick = openProjectDialog;
+}
+async function saveProject(project) {
+  const selected = room(); if (!selected || busy) return false;
+  try {
+    await request(`/api/conversations/${selected.id}/project`, { method: 'PUT', body: JSON.stringify({ project }) });
+    render();
+    return true;
+  } catch (error) { toast(error.message); return false; }
+}
+function openProjectDialog() {
+  const project = room()?.project; if (busy || !room()) return;
+  $('projectPath').value = project?.path || '';
+  for (const input of document.querySelectorAll('[name="projectAccess"]')) input.checked = input.value === (project?.access || 'read');
+  $('browseProject').hidden = !state.capabilities.folderPicker;
+  $('detachProject').hidden = !project;
+  $('saveProject').textContent = project ? 'Save' : 'Use folder';
+  $('projectDialog').showModal();
+  $('projectPath').focus();
+}
+$('projectChip').onclick = openProjectDialog;
+$('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog').close();
+$('browseProject').onclick = async () => {
+  $('browseProject').disabled = true;
+  try { const picked = await request('/api/project/pick', { method: 'POST', body: '{}' }); if (picked.path) $('projectPath').value = picked.path; }
+  catch (error) { toast(error.message); }
+  finally { $('browseProject').disabled = false; }
+};
+$('detachProject').onclick = async () => { if (await saveProject(null)) $('projectDialog').close(); };
+$('projectForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const access = document.querySelector('[name="projectAccess"]:checked')?.value || 'read';
+  if (await saveProject({ path: $('projectPath').value.trim(), access })) $('projectDialog').close();
+});
 function render() {
   if (!state) return;
   const selected = room();
@@ -695,8 +800,10 @@ function setBusy(value, message = '') {
   busy = value; $('sendButton').disabled = value; $('addRoom').disabled = value;
   $('chatRuntime').disabled = value;
   $('operationState').hidden = !value;
-  $('operationState').textContent = message;
+  $('operationText').textContent = message;
+  $('stopRun').disabled = false;
   renderCompareAgents();
+  if (state && room()) renderProject();
 }
 $('modeSwitch').addEventListener('click', event => {
   const button = event.target.closest('[data-mode]'); if (!button) return;
@@ -712,9 +819,12 @@ async function pollChatProgress() {
     state = await request('/api/state');
     renderMessages({ preserveScroll: true });
     const operation = state.operations?.find(item => item.conversationId === room().id);
-    $('operationState').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is typing`).join(' · ') : 'Preparing response…';
+    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : 'typing'}`).join(' · ') : 'Preparing response…';
   } catch { /* The submit request reports connection errors. */ }
 }
+// Stopping closes the request; the server ends the agent process when its client disconnects.
+let runAbort;
+$('stopRun').onclick = () => { $('stopRun').disabled = true; $('operationText').textContent = 'Stopping…'; runAbort?.abort(); };
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
   const body = $('draft').value.trim(); if (!body || busy || !room() || room().archivedAt) return;
@@ -739,12 +849,24 @@ $('composerForm').addEventListener('submit', async event => {
   const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
   const compareEfforts = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
   if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
+  const working = projectApplies();
+  if (projectBlocked()) { renderCompareAgents(); return; }
   $('draft').value = '';
-  setBusy(true, mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? `Teammates are discussing via ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…` : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
-  chatPollTimer = setInterval(refreshChatProgress, 500);
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, teammateId, compareRuntimeIds, compareModels, compareEfforts }) }); }
-  catch (error) { toast(error.message); }
-  finally { clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress(); setBusy(false); render(); loadPlanUsage(true); }
+  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}…` : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? `Teammates are discussing via ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…` : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
+  // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
+  chatPollTimer = setInterval(refreshChatProgress, working ? 250 : 500);
+  runAbort = new AbortController();
+  let stopped = false;
+  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', signal: runAbort.signal, body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, teammateId, compareRuntimeIds, compareModels, compareEfforts }) }); }
+  catch (error) { stopped = error.name === 'AbortError'; toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message); }
+  finally {
+    clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress();
+    // After a stop, the server needs a moment to end the agent process and record the outcome.
+    for (let attempt = 0; stopped && attempt < 40 && state.operations?.some(operation => operation.conversationId === conversationId); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 150)); await refreshChatProgress();
+    }
+    setBusy(false); render(); loadPlanUsage(true);
+  }
 });
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
 $('addRoom').onclick = () => {

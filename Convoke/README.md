@@ -18,7 +18,11 @@ A chat-first proof of concept for a general-purpose AI team workspace **intended
 - The server API still supports Paperclip delegation (`mode: "delegate"`), but the composer no longer offers it.
 - Open **Settings** to discover locally installed agent runtimes: Codex, Claude Code, Gemini CLI, Cursor Agent, and OpenCode. Cursor and Antigravity desktop installations are listed separately. Discovery scans PATH and common installation locations, including Windows npm shims and desktop-managed Codex binaries. Rescan after installing a runtime or provide an absolute executable path for a custom location. Enable/disable preferences and path overrides persist locally.
 - Runtime discovery only inspects file metadata; it never launches agents or reads their credentials. Submitting a chat launches the selected CLI; the CLI handles its own credentials. Sign in in a terminal before chatting (`codex login`, `claude` then `/login`, or `agent login`). Cursor's desktop app alone is not its Agent CLI. Gemini, OpenCode, and Antigravity remain discovery-only. WSL installations are not scanned. Restart the server if its inherited PATH changes.
-- Chat runs from an isolated temporary directory with bounded output, a three-minute timeout per reply, cancellation on disconnect/exit, and at most three concurrent CLI processes. Codex uses a read-only sandbox and ignores user configuration; Claude has built-in tools, MCP configuration, and skills disabled; Cursor uses Ask mode. These are conversational adapters, not a repository editing workflow. Recent attributed messages are supplied for context on each turn; chats don't resume unrelated CLI sessions. CLI model defaults apply. The CLI may still contact its hosted provider; this is not offline model inference.
+- **Project folder.** Attach a folder to a conversation from the chip beside Web search or the right panel (the desktop app offers a folder dialog; in a browser, type the path). **Ask** and **Discuss** replies then run inside that folder with Codex or Claude Code, and the thread shows the work as it happens: what the agent says, each file it reads or edits, each command and its output. The finished reply keeps a collapsed record of those steps and the files changed. **Stop** ends a running reply; changes already made stay in the folder.
+  - Access is per conversation and starts as **Read-only**: Codex runs in its `read-only` sandbox, and Claude Code gets only Read, Glob, and Grep. **Can edit** lets the agent change files and run commands without asking each time: Codex runs in its `workspace-write` sandbox, and Claude Code adds Edit, Write, and Bash with file edits auto-accepted. Claude Code's file tools are confined to the folder (`--restricted`), but **commands it runs through Bash are not sandboxed** and can reach anything your account can. Use Can edit only on folders and requests you trust; file contents and web pages can carry instructions aimed at the agent.
+  - Cursor Agent cannot work in a project folder, because its only way to write files (`--force`) also lifts every limit on commands. Compare and Synthesize stay conversational and do not use the folder. User and project settings files and MCP servers are not loaded. On Windows, Convoke passes Codex `windows.sandbox=unelevated`, since ignoring user configuration would otherwise leave it with no sandbox and every command refused.
+  - Each reply starts a new agent session with the recent conversation as context; the agent does not remember files it read in an earlier turn. Project replies may run for 20 minutes. There is no diff view, undo, or per-action approval yet: review changes with your own tools, and prefer a git repository with a clean working tree.
+- Without a project folder, chat runs from an isolated temporary directory with bounded output, a three-minute timeout per reply, cancellation on disconnect/exit, and at most three concurrent CLI processes. Codex uses a read-only sandbox and ignores user configuration; Claude has built-in tools, MCP configuration, and skills disabled; Cursor uses Ask mode. These are conversational adapters, not a repository editing workflow. Recent attributed messages are supplied for context on each turn; chats don't resume unrelated CLI sessions. CLI model defaults apply. The CLI may still contact its hosted provider; this is not offline model inference.
 
 ## Run
 
@@ -58,9 +62,48 @@ In a group conversation, send a message and every teammate replies in turn, or t
 
 CLI adapter references: [Codex non-interactive mode](https://learn.chatgpt.com/docs/non-interactive-mode), [Claude Code CLI](https://code.claude.com/docs/en/cli-reference), and [Cursor CLI parameters](https://cursor.com/docs/cli/reference/parameters).
 
+## CI/CD
+
+The [GitHub Actions workflow](../.github/workflows/ci.yml) runs on branch pushes,
+pull requests, and manual dispatches. It installs from the lockfile and runs
+`npm test` on Windows, macOS, and Linux with Node 24, plus Linux with Node 22.
+After tests pass, Windows and macOS runners execute `npm run test:desktop` and
+build Windows x64 NSIS and macOS arm64/x64 DMG/ZIP installers. Download these
+from the workflow run's artifacts (retained for 14 days). Desktop smoke tests
+run on the runner's native architecture; the macOS x64 package also needs a
+manual check on Intel hardware before distribution.
+
+To publish a release, first commit the desired app changes and workflow, then
+update the version and lockfile together from `Convoke/`:
+
+```bash
+npm version 0.1.1 --no-git-tag-version
+git add package.json package-lock.json
+git commit -m "Release 0.1.1"
+git tag v0.1.1
+git push origin HEAD
+git push origin v0.1.1
+```
+
+Use the actual release version in place of `0.1.1`. The tag must match both
+package files. A tag push repeats all checks and builds, then publishes a GitHub
+Release with installers, generated release notes, and `SHA256SUMS`. Tags such as
+`v0.2.0-beta.1` create prereleases. Branch pushes, PRs, and manual runs upload
+artifacts without publishing a release. If a release already exists, publication
+fails rather than replacing its assets; use a new version for changed binaries.
+
+Enable GitHub Actions in the repository and allow the official `actions/*`
+actions. Publishing uses the built-in `GITHUB_TOKEN` with `contents: write` only
+in the release job; no personal token, provider login, or deployment secret is
+needed. Builds are unsigned and macOS builds are not notarized; configure signing
+and notarization before distributing trusted production installers. This pipeline
+distributes the local desktop app through GitHub Releases. The web development
+server remains local. Actions are pinned to commit SHAs, with weekly Dependabot
+updates. Repository branch protection can require the test and desktop checks.
+
 ## Constraints
 
-- Local single-user development prototype only. No auth, access-control lists, live event streaming, or production database. Bind only to loopback; do not expose it publicly.
+- Local single-user development prototype only. No auth, access-control lists, or production database. Live progress is polled from the local server several times a second rather than pushed. Bind only to loopback; do not expose it publicly.
 - No automatic scheduling/execution of created Paperclip issues is claimed. Paperclip owns execution and its credentials/permissions.
 - Paperclip live workflows require real credentials and a running Paperclip instance.
 - For production, move `Conversation`, `Participant`, `Message`, `DiscussionRun`, `ModelRun` and `WorkLink` into the fork's Postgres/Drizzle schema; reuse its auth middleware and server utilities.
