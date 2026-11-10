@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createActivityTracker, finalizeActivity } from './activity.js';
 
 export const CHAT_RUNTIME_IDS = ['codex', 'claude', 'cursor-agent'];
 
@@ -20,8 +21,39 @@ export function selectChatRuntime(runtimes, id = 'auto') {
 // interactive approval, and its only override (--force) would also allow shell commands.
 export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(['codex', 'claude']);
 
-export function agentArguments(id, { webSearch = false } = {}) {
+// Agents that can work inside a project folder. Cursor's only way to write files (--force) also
+// removes every limit on the commands it runs, so it stays conversational.
+export const PROJECT_RUNTIME_IDS = Object.freeze(['codex', 'claude']);
+
+// Arguments for a turn that runs inside a project folder (the process cwd).
+function projectArguments(id, { webSearch, access, platform }) {
+  const edit = access === 'edit';
+  if (id === 'codex') {
+    // The sandbox confines writes to the folder; read-only also blocks commands that change anything.
+    // --ignore-user-config also discards [windows] sandbox, and without a Windows sandbox Codex rejects every command.
+    return [...(webSearch ? ['--search'] : []), 'exec', '--json', '--sandbox', edit ? 'workspace-write' : 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', ...(platform === 'win32' ? ['-c', 'windows.sandbox=unelevated'] : []), '-'];
+  }
+  if (id === 'claude') {
+    const web = webSearch ? ['WebSearch', 'WebFetch'] : [];
+    const tools = ['Read', 'Glob', 'Grep', ...(edit ? ['Edit', 'Write', 'Bash'] : []), ...web];
+    // Reading inside the folder needs no approval. Commands and web tools would prompt, and nobody can answer a prompt here.
+    const preapproved = [...(edit ? ['Bash'] : []), ...web];
+    // --restricted confines the file tools to the folder and ignores settings files.
+    return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--restricted', '--tools', tools.join(','), ...(edit ? ['--permission-mode', 'acceptEdits'] : []), ...(preapproved.length ? ['--allowedTools', preapproved.join(',')] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
+  }
+  throw new Error('This agent cannot work in a project folder from Convoke.');
+}
+
+// Events the final answer is parsed from. Everything else in a project turn (streamed text, tool
+// calls, file contents) is shown live and then dropped, so a long session stays small in memory.
+function neededForResult(id, event) {
+  if (id === 'codex') return !(String(event.type).startsWith('item.') && event.item?.type !== 'agent_message');
+  return !['stream_event', 'assistant', 'user'].includes(event.type);
+}
+
+export function agentArguments(id, { webSearch = false, project = null, platform = process.platform } = {}) {
   if (webSearch && !WEB_SEARCH_RUNTIME_IDS.includes(id)) throw new Error('This agent cannot search the web from Convoke.');
+  if (project) return projectArguments(id, { webSearch, access: project.access, platform });
   // --search is a top-level Codex flag, so it must come before `exec`. Web search needs no per-call approval.
   if (id === 'codex') return [...(webSearch ? ['--search'] : []), 'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-'];
   // Web search enables only Claude's two web tools; every other tool stays unavailable.
@@ -99,7 +131,8 @@ export function agentCommand(executablePath, args, platform = process.platform) 
   return { file: executablePath, args, windowsVerbatimArguments: false };
 }
 
-export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOutputBytes = 2 * 1024 * 1024 } = {}) {
+// Work in a project folder takes longer and produces more output than a conversational reply.
+export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOutputBytes = 2 * 1024 * 1024, projectTimeoutMs = 20 * 60000, projectOutputBytes = 32 * 1024 * 1024 } = {}) {
   const active = new Set();
   let reservations = 0;
   function terminate(child) {
@@ -112,13 +145,19 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
   }
   return {
     cancelAll() { for (const child of active) terminate(child); },
-    async run({ runtime, messages, env = process.env, signal, onMetadata }) {
+    async run({ runtime, messages, env = process.env, signal, onMetadata, project = null, onActivity }) {
       if (reservations >= 3) throw new Error('Local agents are busy. Wait for a running chat to finish.');
       reservations++;
-      let cwd;
+      // Only a directory created here is removed afterwards. A project folder is never cleaned up.
+      let isolatedDir;
       try {
-        cwd = await mkdtemp(path.join(os.tmpdir(), 'teammates-chat-'));
-        const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch) });
+        const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'teammates-chat-')));
+        const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
+        const tracker = project ? createActivityTracker(runtime.id, { root: project.path }) : null;
+        // The caller keeps this reference; the timeline grows in place as events arrive.
+        if (tracker) onActivity?.(tracker.state);
+        const deadline = project ? projectTimeoutMs : timeoutMs;
+        const outputLimit = project ? projectOutputBytes : maxOutputBytes;
         const model = runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
         if (model) args.push('--model', model);
         args.push(...effortArguments(runtime.id, runtime.effort));
@@ -138,22 +177,32 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
           let stdout = '', stderr = '', bytes = 0, failure, pendingLine = '';
           const stop = message => { if (!failure) { failure = new Error(message); terminate(child); } };
           const abort = () => stop('Local chat cancelled');
-          const timeout = setTimeout(() => stop('Local agent timed out after 3 minutes. Check its sign-in and try again.'), timeoutMs);
+          const minutes = Math.max(1, Math.round(deadline / 60000));
+          const timeout = setTimeout(() => stop(`Local agent timed out after ${minutes} minute${minutes === 1 ? '' : 's'}. ${project ? 'Check the folder for partial changes, then try a smaller request.' : 'Check its sign-in and try again.'}`), deadline);
           signal?.addEventListener('abort', abort, { once: true });
           if (signal?.aborted) abort();
           child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+          const tooMuch = () => stop('Local agent output exceeded the limit. Try a shorter request.');
+          const retain = line => {
+            bytes += Buffer.byteLength(line) + 1;
+            if (bytes > outputLimit) return tooMuch();
+            stdout += line + '\n';
+          };
           child.stdout.on('data', chunk => {
-            bytes += Buffer.byteLength(chunk);
-            if (bytes > maxOutputBytes) return stop('Local agent output exceeded the limit. Try a shorter request.');
-            stdout += chunk;
             pendingLine += chunk;
             const lines = pendingLine.split(/\r?\n/); pendingLine = lines.pop();
+            // A line that never ends is not buffered without bound. One project event (a file's contents) can be large.
+            if (pendingLine.length > (project ? Math.max(outputLimit, 16 * 1024 * 1024) : outputLimit)) return tooMuch();
             for (const line of lines) {
-              try {
-                const event = JSON.parse(line);
+              let event = null;
+              try { event = JSON.parse(line); } catch {}
+              if (event && typeof event === 'object') {
                 const model = reportedModel([event]); if (model) onMetadata?.({ model });
                 if (runtime.id === 'claude' && event.type === 'rate_limit_event') onMetadata?.({ rateLimitEvent: event });
-              } catch {}
+                tracker?.push(event);
+                if (tracker && !neededForResult(runtime.id, event)) continue;
+              }
+              retain(line);
             }
           });
           child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-4000); });
@@ -161,6 +210,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
           child.stdin.on('error', error => { if (error.code !== 'EPIPE') stop('Could not send the prompt to the local agent.'); });
           child.once('close', code => {
             clearTimeout(timeout); signal?.removeEventListener('abort', abort); active.delete(child);
+            if (pendingLine && !failure) { stdout += pendingLine; pendingLine = ''; }
             if (failure) return reject(failure);
             if (code !== 0) {
               let detail = stderr.slice(-700);
@@ -181,10 +231,10 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         result.model ||= output.stderr.match(/^model:\s*(\S[^\r\n]*)/mi)?.[1]?.trim() || null;
         // Store messages have a 10,000 character bound; avoid losing a successful turn.
         const content = result.content.length > 10000 ? result.content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : result.content;
-        return { ...result, content, requestedModel: runtime.model || null, runtimeId: runtime.id, runtimeName: runtime.name };
+        return { ...result, content, requestedModel: runtime.model || null, runtimeId: runtime.id, runtimeName: runtime.name, ...(tracker ? { activity: finalizeActivity(tracker.state) } : {}) };
       } finally {
         reservations--;
-        if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {});
+        if (isolatedDir) await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
       }
     },
   };
