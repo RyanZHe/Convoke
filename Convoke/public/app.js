@@ -1,5 +1,5 @@
 import { renderMarkdown } from './markdown.js';
-import { MODEL_PRESETS, resolveModelPresets } from './model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
 
 const $ = id => document.getElementById(id);
 let state = null;
@@ -105,9 +105,18 @@ const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 
 // Thinking level chosen in a chat, per agent: { [conversationId]: { [runtimeId]: level } }. Blank uses the Settings default.
 let chatEffortSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-efforts')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatEffortSelections = saved; } catch {}
+// Auto per chat: { [conversationId]: true }. Each message is sent with the preset its text is routed to.
+let autoRouteSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoRouteSelections = saved; } catch {}
+// The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
+function autoRoute() {
+  if (!state || currentMode === 'compare' || autoRouteSelections[room()?.id] !== true) return null;
+  return routePreset(modelPresets(), $('draft').value);
+}
 function chatEffort(id, roomId = room()?.id) {
   if (!id || !THINKING_LEVELS[id]) return '';
-  const chosen = chatEffortSelections[roomId]?.[id];
+  const routed = roomId === room()?.id ? autoRoute() : null;
+  const chosen = routed?.runtimeId === id ? routed.effort : chatEffortSelections[roomId]?.[id];
   if (chosen && THINKING_LEVELS[id].includes(chosen)) return chosen;
   return chatRuntimes.find(runtime => runtime.id === id)?.effort || '';
 }
@@ -286,13 +295,16 @@ function restoreChatRuntime(roomId) {
   $('chatRuntime').value = chatRuntimeId;
 }
 function resolvedRuntime() {
+  const routed = autoRoute();
+  if (routed) return chatRuntimes.find(r => r.id === routed.runtimeId);
   if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
   return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
 }
 // Model chosen in this chat's composer for a runtime; falls back to the earlier app-wide choice, then the Settings default.
 function chatModel(id = resolvedRuntime()?.id, roomId = room()?.id) {
   if (!id) return '';
-  const chosen = chatModelSelections[roomId]?.[id] ?? legacyChatModels[id];
+  const routed = roomId === room()?.id ? autoRoute() : null;
+  const chosen = routed?.runtimeId === id ? routed.model : chatModelSelections[roomId]?.[id] ?? legacyChatModels[id];
   return typeof chosen === 'string' && validModelId(chosen) ? chosen : chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
 }
 function askTeammates() {
@@ -317,8 +329,13 @@ function renderModelSlider() {
   const id = resolvedRuntime()?.id;
   const selected = presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
   const preset = presets[selected];
-  const label = preset?.label || 'Custom';
+  const auto = Boolean(autoRoute());
+  const label = auto ? ['Auto', preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
   const disabled = busy || !presets.some(Boolean);
+  $('autoRouteToggle').disabled = disabled;
+  $('autoRouteToggle').setAttribute('aria-pressed', String(auto));
+  // Auto owns the agent, model, and thinking level, so the manual fields are put away.
+  $('modelCustomDetails').hidden = auto;
   $('modelPresetName').textContent = label;
   const companyIcons = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' };
   for (const icon of [$('modelPillIcon'), $('modelPresetIcon')]) {
@@ -333,7 +350,7 @@ function renderModelSlider() {
   $('singleAgentPicker').dataset.custom = String(!preset);
   $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
-  $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
+  $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
   $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude Code in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
@@ -346,6 +363,7 @@ function applyModelPreset(index) {
   const preset = modelPresets()[index];
   const roomId = room()?.id;
   if (busy || !preset || !roomId) { renderModelSlider(); return; }
+  setAutoRoute(false);
   saveChatRuntime(preset.runtimeId);
   chatModelSelections[roomId] = { ...chatModelSelections[roomId], [chatRuntimeId]: preset.model };
   chatEffortSelections[roomId] = { ...chatEffortSelections[roomId], [chatRuntimeId]: preset.effort };
@@ -354,6 +372,18 @@ function applyModelPreset(index) {
   updateChatRuntimes({ runtimes: chatRuntimes });
   renderInspector(); renderPlanUsage();
 }
+function setAutoRoute(on) {
+  const roomId = room()?.id; if (!roomId) return;
+  if (on) autoRouteSelections[roomId] = true; else delete autoRouteSelections[roomId];
+  localStorage.setItem('convoke-auto-route', JSON.stringify(autoRouteSelections));
+}
+$('autoRouteToggle').onclick = () => {
+  if (busy) return;
+  setAutoRoute(!autoRouteSelections[room()?.id]);
+  renderCompareAgents(); renderInspector(); renderPlanUsage();
+};
+// Auto follows the draft, so the pill and picker show where the message will go as it is written.
+$('draft').addEventListener('input', () => { if (autoRoute()) renderCompareAgents(); });
 MODEL_PRESETS.forEach((preset, index) => {
   const button = child($('modelSliderStops'), 'button', 'model-slider-stop', preset.label);
   button.type = 'button'; button.onclick = () => applyModelPreset(index);
@@ -407,14 +437,14 @@ function renderSinglePicker() {
   const effort = chatEffort(id);
   // The composer shows one pill summarizing the choices; clicking it opens the pickers.
   const pill = $('modelPill');
-  $('modelPillText').textContent = runtime?.enabled ? [chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
+  $('modelPillText').textContent = runtime?.enabled ? [autoRoute() ? 'Auto' : '', chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
   pill.title = 'Change agent, model, and thinking level for this chat';
   pill.disabled = busy;
   pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
   $('chatRuntimeHint').textContent = projectBlocked()
     ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`
     : runtime?.enabled
-    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
+    ? `${autoRoute() || chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
   renderModelSlider();
 }
@@ -583,7 +613,7 @@ async function createFromDraft(body) {
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
   const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, participantIds: draft.participantIds }) });
-  for (const [selections, key] of [[chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [webSearchSelections, 'convoke-web-search'], [askTeammateSelections, 'convoke-ask-teammates']]) {
+  for (const [selections, key] of [[chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search'], [askTeammateSelections, 'convoke-ask-teammates']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
     localStorage.setItem(key, JSON.stringify(selections));
@@ -976,8 +1006,10 @@ $('composerForm').addEventListener('submit', async event => {
   }
   const conversationId = room().id;
   const mode = currentMode;
-  const runtimeId = chatRuntimeId;
-  if (mode !== 'compare' && !$('chatCustomModel').hidden) {
+  // The draft is cleared below, so Auto's choice for this message is read here.
+  const routed = autoRoute();
+  const runtimeId = routed?.runtimeId ?? chatRuntimeId;
+  if (mode !== 'compare' && !routed && !$('chatCustomModel').hidden) {
     const value = $('chatCustomModel').value.trim();
     if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
     saveChatModel(value);
@@ -992,8 +1024,8 @@ $('composerForm').addEventListener('submit', async event => {
   if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  $('draft').value = '';
   setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}…` : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? `Teammates are discussing via ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…` : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
+  $('draft').value = '';
   // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
   chatPollTimer = setInterval(refreshChatProgress, working ? 250 : 500);
   runAbort = new AbortController();

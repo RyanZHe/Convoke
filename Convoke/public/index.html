@@ -68,6 +68,7 @@
               <div class="model-slider-heading"><h2 id="modelSliderTitle">Choose your model</h2><button type="button" class="icon-button" popovertarget="singleAgentPicker" popovertargetaction="hide" aria-label="Close model picker">×</button></div>
               <div class="model-preset-name"><img id="modelPresetIcon" class="company-icon" alt="" hidden /><span id="modelPresetName">Custom</span></div>
               <p id="modelPresetDescription" class="model-preset-description" aria-live="polite"></p>
+              <button id="autoRouteToggle" class="auto-route-toggle" type="button" aria-pressed="false" title="Convoke reads each message and sends it with the preset that fits it."><span aria-hidden="true">✦</span> Auto <small>Pick the best model for each message</small></button>
               <div class="model-range-wrap"><input id="modelPresetSlider" class="model-preset-slider" type="range" min="0" max="3" step="1" value="1" aria-label="Model preset" aria-describedby="modelPresetDescription"><div class="model-slider-stops" id="modelSliderStops" role="group" aria-label="Model presets"></div></div>
               <p id="modelPresetUsage" class="model-preset-usage">Uses your agent subscription</p>
               <details class="model-custom" id="modelCustomDetails"><summary>Custom <span aria-hidden="true">⌄</span></summary><div class="model-custom-fields">
