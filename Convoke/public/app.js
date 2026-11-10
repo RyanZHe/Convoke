@@ -12,18 +12,22 @@ let chatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
 let chatRuntimes = [];
 let layoutPrefs = { leftCollapsed: false, rightCollapsed: false };
 let rightOverlayOpen = false;
+// The new-chat screen starts with both side panels hidden. Toggling them there is temporary and leaves the saved layout alone.
+let draftPanels = { left: false, right: false };
+const inDraftView = () => Boolean(state) && !['#settings', '#status'].includes(location.hash) && room().draft;
+const leftCollapsed = () => inDraftView() ? !draftPanels.left : layoutPrefs.leftCollapsed;
 const wideLayout = matchMedia('(min-width:1151px)');
 let layoutSave = Promise.resolve();
 function renderPanels() {
   const auxiliary = ['#settings', '#status'].includes(location.hash);
-  const rightVisible = !auxiliary && !layoutPrefs.rightCollapsed && (wideLayout.matches || rightOverlayOpen);
+  const rightVisible = !auxiliary && (inDraftView() ? draftPanels.right : !layoutPrefs.rightCollapsed && (wideLayout.matches || rightOverlayOpen));
   const shell = document.querySelector('.shell');
-  shell.classList.toggle('left-collapsed', layoutPrefs.leftCollapsed);
+  shell.classList.toggle('left-collapsed', leftCollapsed());
   shell.classList.toggle('right-collapsed', !rightVisible);
   $('inspector').classList.toggle('visible', rightVisible && !wideLayout.matches);
   for (const button of document.querySelectorAll('[data-toggle-sidebar]')) {
-    button.setAttribute('aria-expanded', String(!layoutPrefs.leftCollapsed));
-    button.setAttribute('aria-label', layoutPrefs.leftCollapsed ? 'Show left panel' : 'Hide left panel');
+    button.setAttribute('aria-expanded', String(!leftCollapsed()));
+    button.setAttribute('aria-label', leftCollapsed() ? 'Show left panel' : 'Hide left panel');
     button.title = button.getAttribute('aria-label');
   }
   $('toggleInfo').setAttribute('aria-expanded', String(rightVisible));
@@ -35,7 +39,10 @@ function saveLayout() {
   layoutSave = layoutSave.then(() => request('/api/settings/layout', { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save panel layout: ' + error.message));
   renderPanels();
 }
-for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.onclick = () => { layoutPrefs.leftCollapsed = !layoutPrefs.leftCollapsed; saveLayout(); };
+for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.onclick = () => {
+  if (inDraftView()) { draftPanels.left = !draftPanels.left; return renderPanels(); }
+  layoutPrefs.leftCollapsed = !layoutPrefs.leftCollapsed; saveLayout();
+};
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 let planUsage = [];
 let usageTask;
@@ -128,7 +135,7 @@ function compareModel(id) {
 }
 let compareSettingsSave = Promise.resolve();
 function persistCompareSettings() {
-  const conversation = room();
+  const conversation = room(); if (conversation.draft) return;
   const runtimeIds = compareAgentIds();
   const settings = { runtimeIds, models: Object.fromEntries(runtimeIds.map(id => [id, compareModel(id)])) };
   conversation.compareSettings = settings;
@@ -324,6 +331,12 @@ function renderSinglePicker() {
   $('chatFastField').hidden = !variant;
   renderSpeedTabs($('chatSpeedTabs'), variant, busy || !runtime?.enabled, saveChatModel);
   const effort = chatEffort(id);
+  // The composer shows one pill summarizing the choices; clicking it opens the pickers.
+  const pill = $('modelPill');
+  $('modelPillText').textContent = runtime?.enabled ? [chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
+  pill.title = 'Change agent, model, and thinking level for this chat';
+  pill.disabled = busy;
+  pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
   $('chatRuntimeHint').textContent = projectBlocked()
     ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`
     : runtime?.enabled
@@ -336,6 +349,14 @@ function saveChatModel(model) {
   localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
   renderSinglePicker(); renderInspector();
 }
+// Opens the picker panel just above the pill, aligned to its right edge and kept on screen.
+$('singleAgentPicker').addEventListener('toggle', event => {
+  if (event.newState !== 'open') return;
+  const panel = $('singleAgentPicker'); const anchor = $('modelPill').getBoundingClientRect();
+  const width = Math.min(panel.offsetWidth, innerWidth - 24);
+  panel.style.left = `${Math.max(12, Math.min(anchor.right - width, innerWidth - width - 12))}px`;
+  panel.style.bottom = `${innerHeight - anchor.top + 8}px`;
+});
 $('chatModel').onchange = () => {
   const custom = $('chatCustomModel');
   const value = $('chatModel').value;
@@ -382,6 +403,8 @@ function renderCompareAgents() {
   if (!room()) return;
   const comparing = currentMode === 'compare';
   $('singleAgentPicker').hidden = comparing;
+  $('modelPill').hidden = comparing;
+  if (comparing || busy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
   renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
@@ -478,11 +501,36 @@ function createAvatar(id) {
   node.textContent = agent?.icon || (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
   return node;
 }
-function room() { return state.conversations.find(c => c.id === currentRoomId) || state.conversations.find(c => !c.archivedAt); }
+// The default screen is an unsaved new chat with every enabled teammate. Sending its first message creates the conversation.
+const DRAFT_ID = 'new';
+let draftProject = null;
+function draftRoom() {
+  const participantIds = state.teammates.filter(t => t.enabled).map(t => t.id);
+  return { id: DRAFT_ID, draft: true, type: participantIds.length === 1 ? 'direct' : 'group', title: 'New chat', participantIds, project: draftProject };
+}
+function room() { return currentRoomId !== DRAFT_ID && state.conversations.find(c => c.id === currentRoomId) || draftRoom(); }
+// Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
+async function createFromDraft(body) {
+  const draft = draftRoom();
+  if (!draft.participantIds.length) throw new Error('Enable a teammate in Settings to start a chat.');
+  const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
+  const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, participantIds: draft.participantIds }) });
+  for (const [selections, key] of [[chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [webSearchSelections, 'convoke-web-search'], [askTeammateSelections, 'convoke-ask-teammates']]) {
+    if (!Object.hasOwn(selections, DRAFT_ID)) continue;
+    selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
+    localStorage.setItem(key, JSON.stringify(selections));
+  }
+  if (draftProject) await request(`/api/conversations/${created.id}/project`, { method: 'PUT', body: JSON.stringify({ project: draftProject }) });
+  draftProject = null;
+  currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
+  return created.id;
+}
 // Group chats only Discuss so every teammate weighs in; direct chats have one teammate, so Ask.
 function defaultMode(selected = room()) { return selected?.type === 'group' ? 'discuss' : 'ask'; }
 function setRoom(id) {
   if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
+  if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: false, right: false };
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
@@ -501,6 +549,7 @@ function toast(text) {
   timer = setTimeout(() => { node.hidden = true; }, 5500);
 }
 function renderNavigation() {
+  $('newChat').classList.toggle('active', room().draft && !['#settings', '#status'].includes(location.hash));
   const agents = $('agentList'); agents.replaceChildren();
   for (const a of state.teammates) {
     if (!a.enabled) continue;
@@ -583,6 +632,24 @@ function typingCard(parent, agent, waiting = false) {
   if (!waiting) child(status, 'span', 'typing-dots', '•••');
   return card;
 }
+// Headline above the centered composer in an empty conversation.
+function heroTitle(selected) {
+  if (selected.draft) return 'What should we build in Convoke?';
+  if (selected.type === 'direct') return `What should we ask ${teammate(selected.participantIds[0])?.name || 'your teammate'}?`;
+  return `What should we discuss in ${selected.title}?`;
+}
+// An empty conversation shows the hero: headline, then the composer centered in the panel.
+function renderHero(show) {
+  const selected = room();
+  $('chatPage').classList.toggle('is-empty', show);
+  $('chatHero').hidden = !show;
+  if (!show || !selected) return;
+  $('heroTitle').textContent = heroTitle(selected);
+  const subtitle = $('heroSubtitle'); subtitle.replaceChildren();
+  if (selected.project) { subtitle.textContent = `Working in ${projectName(selected.project)} · ${accessLabel(selected.project)}`; return; }
+  subtitle.append('or ');
+  const attach = child(subtitle, 'button', 'hero-link', 'attach a project folder'); attach.type = 'button'; attach.onclick = openProjectDialog;
+}
 function renderMessages({ preserveScroll = false } = {}) {
   const messages = $('messages');
   const previousTop = messages.scrollTop;
@@ -607,12 +674,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     }
     return comparisonGroups.get(id);
   }
-  if (!items.length) {
-    const empty = child(messages, 'div', 'empty'); const content = child(empty, 'div', 'empty-inner');
-    child(content, 'span', 'empty-glyph', '✧');
-    child(content, 'strong', `Start a conversation in ${room().title}`);
-    child(content, 'p', 'Ask a question, invite multiple teammates, or explore several AI perspectives. Use @Builder or @Researcher for a focused response.');
-  }
+  renderHero(!items.length && !active.length && !busy);
   for (const msg of items) {
     let parent = messages;
     if (msg.senderId === 'you') legacyGroup = null;
@@ -673,10 +735,12 @@ function renderInspector() {
 function renderModes() {
   const selected = room();
   $('roomTitle').textContent = selected.title;
-  $('roomSubtitle').textContent = selected.type === 'group' ? `${selected.participantIds.length} AI teammates · Group conversation` : `Direct conversation · ${teammate(selected.participantIds[0])?.title || 'Teammate'}`;
-  $('roomSymbol').textContent = selected.type === 'group' ? '#' : teammate(selected.participantIds[0])?.icon || '✦';
+  $('roomSubtitle').textContent = selected.draft ? `Starts a conversation with ${selected.participantIds.length} teammate${selected.participantIds.length === 1 ? '' : 's'}` : selected.type === 'group' ? `${selected.participantIds.length} AI teammates · Group conversation` : `Direct conversation · ${teammate(selected.participantIds[0])?.title || 'Teammate'}`;
+  $('roomSymbol').textContent = selected.draft ? '✳' : selected.type === 'group' ? '#' : teammate(selected.participantIds[0])?.icon || '✦';
   // Group chats only discuss; direct chats offer everything else. A room that changed under us (archive, delete) falls back.
   const group = selected.type === 'group';
+  // The new-chat screen always discusses, so it shows no mode picker.
+  $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   $('modeSwitch').querySelectorAll('[data-mode]').forEach(b => { b.hidden = group !== (b.dataset.mode === 'discuss'); });
   if (group) currentMode = 'discuss';
   else if (currentMode === 'discuss') currentMode = 'ask';
@@ -713,6 +777,8 @@ function renderProject() {
 }
 async function saveProject(project) {
   const selected = room(); if (!selected || busy) return false;
+  // The draft has no server record yet; its folder is attached when the chat is created.
+  if (selected.draft) { draftProject = project; render(); return true; }
   try {
     await request(`/api/conversations/${selected.id}/project`, { method: 'PUT', body: JSON.stringify({ project }) });
     render();
@@ -750,12 +816,13 @@ function render() {
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage();
-  $('archiveRoom').hidden = $('deleteRoom').hidden = !selected;
+  $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = state.operations?.some(operation => operation.conversationId === selected?.id);
   $('archiveRoom').disabled = $('deleteRoom').disabled = busy || conversationMutation || running;
   if (!selected) {
+    renderHero(false);
     $('roomTitle').textContent = 'No conversation selected';
     $('roomSubtitle').textContent = 'Create a conversation or open an archived one';
     $('roomSymbol').textContent = '#'; $('messages').replaceChildren();
@@ -767,7 +834,7 @@ function render() {
   if (selected.archivedAt) $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
 }
 $('archiveRoom').onclick = async () => {
-  const selected = room(); if (!selected || busy || conversationMutation) return;
+  const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
   const archived = !selected.archivedAt;
   conversationMutation = true; render();
   try {
@@ -778,7 +845,7 @@ $('archiveRoom').onclick = async () => {
   finally { conversationMutation = false; render(); }
 };
 $('deleteRoom').onclick = () => {
-  const selected = room(); if (!selected || busy || conversationMutation) return;
+  const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
   pendingDeleteId = selected.id;
   $('deleteRoomDescription').textContent = 'Delete “' + selected.title + '”? This cannot be undone.';
   $('deleteRoomDialog').showModal(); $('cancelDeleteRoom').focus();
@@ -802,6 +869,8 @@ function setBusy(value, message = '') {
   $('operationState').hidden = !value;
   $('operationText').textContent = message;
   $('stopRun').disabled = false;
+  // Leave the hero as soon as a message is sent, so the reply appears in the thread.
+  if (value) renderHero(false);
   renderCompareAgents();
   if (state && room()) renderProject();
 }
@@ -832,6 +901,10 @@ $('composerForm').addEventListener('submit', async event => {
     for (const input of document.querySelectorAll('.compare-custom-model:not([hidden])')) {
       if (!validModelId(input.value.trim())) { input.setCustomValidity('Enter a valid model ID.'); input.reportValidity(); return; }
     }
+  }
+  if (room().draft) {
+    try { await createFromDraft(body); render(); }
+    catch (error) { toast(error.message); return; }
   }
   const conversationId = room().id;
   const mode = currentMode;
@@ -879,6 +952,7 @@ $('addRoom').onclick = () => {
   }
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
 };
+$('newChat').onclick = () => { if (!busy) setRoom(DRAFT_ID); };
 $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').close();
 $('roomForm').addEventListener('submit', async event => {
   event.preventDefault();
@@ -891,9 +965,11 @@ $('roomForm').addEventListener('submit', async event => {
 });
 $('toggleInfo').onclick = () => {
   const visible = $('toggleInfo').getAttribute('aria-expanded') === 'true';
+  if (inDraftView()) { draftPanels.right = !visible; return renderPanels(); }
   layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
 };
-$('closeInfo').onclick = () => { layoutPrefs.rightCollapsed = true; rightOverlayOpen = false; saveLayout(); };
+$('closeInfo').onclick = () => {
+  if (inDraftView()) { draftPanels.right = false; return renderPanels(); } layoutPrefs.rightCollapsed = true; rightOverlayOpen = false; saveLayout(); };
 function renderPage() {
   const settings = location.hash === '#settings';
   const status = location.hash === '#status';
@@ -1056,7 +1132,7 @@ window.addEventListener('hashchange', () => { render(); if (location.hash === '#
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
-  if (!state.conversations.some(c => c.id === currentRoomId)) currentRoomId = state.conversations.find(c => !c.archivedAt)?.id;
+  currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   render();
   loadChatRuntimes();
