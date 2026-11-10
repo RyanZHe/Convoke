@@ -9,7 +9,10 @@ let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
 let timer;
-let chatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+const legacyChatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+let chatRuntimeId = legacyChatRuntimeId;
+let chatRuntimeSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-runtimes-by-chat')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatRuntimeSelections = saved; } catch {}
 let chatRuntimes = [];
 let layoutPrefs = { leftCollapsed: false, rightCollapsed: false };
 let rightOverlayOpen = false;
@@ -264,6 +267,17 @@ let legacyChatModels = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) legacyChatModels = saved; } catch {}
 let askTeammateSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-ask-teammates')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) askTeammateSelections = saved; } catch {}
+function saveChatRuntime(id) {
+  const roomId = room()?.id; if (!roomId) return;
+  chatRuntimeId = id;
+  chatRuntimeSelections[roomId] = id;
+  localStorage.setItem('convoke-chat-runtimes-by-chat', JSON.stringify(chatRuntimeSelections));
+}
+function restoreChatRuntime(roomId) {
+  const id = chatRuntimeSelections[roomId] ?? legacyChatRuntimeId;
+  chatRuntimeId = id === 'auto' || Object.hasOwn(chatRuntimeNames, id) ? id : 'auto';
+  $('chatRuntime').value = chatRuntimeId;
+}
 function resolvedRuntime() {
   if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
   return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
@@ -320,10 +334,9 @@ function applyModelPreset(index) {
   const preset = modelPresets()[index];
   const roomId = room()?.id;
   if (busy || !preset || !roomId) { renderModelSlider(); return; }
-  chatRuntimeId = preset.runtimeId;
+  saveChatRuntime(preset.runtimeId);
   chatModelSelections[roomId] = { ...chatModelSelections[roomId], [chatRuntimeId]: preset.model };
   chatEffortSelections[roomId] = { ...chatEffortSelections[roomId], [chatRuntimeId]: preset.effort };
-  localStorage.setItem('teammates-chat-runtime', chatRuntimeId);
   localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
   localStorage.setItem('convoke-chat-efforts', JSON.stringify(chatEffortSelections));
   updateChatRuntimes({ runtimes: chatRuntimes });
@@ -804,6 +817,7 @@ function render() {
   if (!state) return;
   const selected = room();
   currentRoomId = selected?.id || null;
+  restoreChatRuntime(currentRoomId);
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage();
@@ -986,8 +1000,7 @@ function updateChatRuntimes(result) {
   if (state) { renderNavigation(); renderCompareAgents(); renderInspector(); }
 }
 $('chatRuntime').onchange = () => {
-  chatRuntimeId = $('chatRuntime').value;
-  localStorage.setItem('teammates-chat-runtime', chatRuntimeId);
+  saveChatRuntime($('chatRuntime').value);
   updateChatRuntimes({ runtimes: chatRuntimes });
 };
 async function loadChatRuntimes() {
