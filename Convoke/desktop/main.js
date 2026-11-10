@@ -97,7 +97,7 @@ async function openWindow() {
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       const names = [...document.querySelectorAll('#agentStatusCards h3')].map(n => n.textContent);
-      if (!['Codex', 'Claude Code', 'Cursor'].every(name => names.includes(name))) throw new Error('Missing agent status cards');
+      if (!['Codex', 'Claude', 'Cursor'].every(name => names.includes(name))) throw new Error('Missing agent status cards');
       if (document.getElementById('statusPage').hidden || !document.getElementById('chatPage').hidden) throw new Error('Status routing failed');
       document.querySelector('.status-configure').click();
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -142,11 +142,20 @@ async function openWindow() {
         if (Date.now() > replyDeadline) throw new Error('Local chat UI did not render the selected agent reply');
         await new Promise(resolve => setTimeout(resolve, 50));
       }
-      if (!document.getElementById('messages').textContent.includes('Claude Code')) throw new Error('Missing runtime attribution');
+      if (!document.getElementById('messages').textContent.includes('Claude')) throw new Error('Missing runtime attribution');
       while (document.getElementById('sendButton').disabled) await new Promise(resolve => setTimeout(resolve, 50));
       document.querySelector('[data-mode="compare"]').click();
       if (!document.getElementById('singleAgentPicker').hidden || document.getElementById('compareAgentPicker').hidden) throw new Error('Compare still shows single-agent picker');
       if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Comparison participants missing');
+      const comparisonTab = id => document.querySelector('.compare-agent-chip:has([data-agent="' + id + '"]) .compare-agent-tab');
+      if (document.querySelector('.compare-agent-options:popover-open')) throw new Error('Comparison settings should start closed');
+      if ([...document.querySelectorAll('.compare-agent-chip')].some(chip => chip.getBoundingClientRect().height > 42)) throw new Error('Comparison tabs are not compact');
+      comparisonTab('codex').click();
+      if (!document.getElementById('compare-options-codex').matches(':popover-open')) throw new Error('Tab did not open settings');
+      comparisonTab('claude').click();
+      if (document.getElementById('compare-options-codex').matches(':popover-open') || !document.getElementById('compare-options-claude').matches(':popover-open')) throw new Error('Comparison settings did not switch tabs');
+      document.querySelector('[aria-label="Close Claude settings"]').click();
+      if (document.querySelector('.compare-agent-options:popover-open')) throw new Error('Comparison settings did not close');
       document.getElementById('draft').value = 'Compare desktop smoke request';
       document.getElementById('composerForm').requestSubmit();
       const waitFor = async (check, description) => {
@@ -158,7 +167,7 @@ async function openWindow() {
       };
       await waitFor(() => document.querySelectorAll('.comparison-grid .typing-status').length === 3, 'Missing per-agent typing columns');
       const statuses = [...document.querySelectorAll('.comparison-grid .typing-status')].map(n => n.textContent);
-      for (const name of ['Codex', 'Claude Code', 'Cursor Agent']) {
+      for (const name of ['Codex', 'Claude', 'Cursor']) {
         if (!statuses.some(text => text.includes(name + ' is typing'))) throw new Error('Missing named typing indicator: ' + name);
       }
       await waitFor(() => document.querySelector('.comparison-grid .comparison') && document.querySelector('.comparison-grid .typing-status'), 'Partial comparison not displayed');
@@ -171,8 +180,8 @@ async function openWindow() {
       for (const column of columns) {
         if (!column.querySelector('.model-label').textContent.includes('test-model-')) throw new Error('Response model missing');
       }
-      document.querySelector('[aria-label="Remove Claude Code from comparison"]').click();
-      document.querySelector('[aria-label="Remove Cursor Agent from comparison"]').click();
+      document.querySelector('[aria-label="Remove Claude from comparison"]').click();
+      document.querySelector('[aria-label="Remove Cursor from comparison"]').click();
       if (!document.getElementById('sendButton').disabled) throw new Error('Compare allows fewer than two agents');
       const addAgent = id => {
         const picker = document.getElementById('compareAddAgent'); picker.value = id; picker.dispatchEvent(new Event('change'));
@@ -185,13 +194,16 @@ async function openWindow() {
       const savedAgents = JSON.parse(localStorage.getItem('teammates-compare-agents'))['smoke-chat'];
       if (JSON.stringify(savedAgents) !== JSON.stringify(['codex', 'cursor-agent'])) throw new Error('Comparison selection not saved');
       const inspectorNames = [...document.querySelectorAll('#participants .name')].map(node => node.textContent);
-      if (inspectorNames.includes('Claude Code') || !inspectorNames.includes('Cursor Agent')) throw new Error('Inspector participants do not match comparison');
+      if (inspectorNames.includes('Claude') || !inspectorNames.includes('Cursor')) throw new Error('Inspector participants do not match comparison');
       const codexModel = document.querySelector('.compare-model-select[data-agent="codex"]');
+      comparisonTab('codex').click();
       if (![...codexModel.options].some(option => option.value === 'test-codex-choice')) throw new Error('Discovered model choices missing');
       codexModel.value = 'test-codex-choice'; codexModel.dispatchEvent(new Event('change'));
+      if (!document.getElementById('compare-options-codex').matches(':popover-open') || !comparisonTab('codex').textContent.includes('Test Codex model')) throw new Error('Model change lost the open settings or tab label');
+      comparisonTab('cursor-agent').click();
       const cursorModel = document.querySelector('.compare-model-select[data-agent="cursor-agent"]');
       cursorModel.value = '__custom__'; cursorModel.dispatchEvent(new Event('change'));
-      const customModel = document.querySelector('[aria-label="Custom model for Cursor Agent"]');
+      const customModel = document.querySelector('[aria-label="Custom model for Cursor"]');
       if (customModel.hidden) throw new Error('Custom model entry missing');
       customModel.value = 'custom-cursor-model'; customModel.dispatchEvent(new Event('change'));
       document.getElementById('draft').value = 'Compare selected agents only';
@@ -200,7 +212,7 @@ async function openWindow() {
       await waitFor(() => !document.getElementById('sendButton').disabled, 'Selected comparison did not finish');
       const groups = document.querySelectorAll('.comparison-grid');
       const selectedColumns = groups[groups.length - 1].querySelectorAll('.comparison-column');
-      if (selectedColumns.length !== 2 || groups[groups.length - 1].textContent.includes('Claude Code')) throw new Error('Removed agent still answered');
+      if (selectedColumns.length !== 2 || groups[groups.length - 1].textContent.includes('Claude')) throw new Error('Removed agent still answered');
       const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent);
       if (!modelLabels.some(label => label === 'Model: test-codex-choice (selected)') || !modelLabels.some(label => label === 'Model: custom-cursor-model')) throw new Error('Selected and reported models not distinguished');
       const savedState = await fetch('/api/state').then(response => response.json());

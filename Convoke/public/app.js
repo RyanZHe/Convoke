@@ -98,7 +98,7 @@ function loadPlanUsage(refresh = false) {
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
-const chatRuntimeNames = { codex: 'Codex', claude: 'Claude Code', 'cursor-agent': 'Cursor Agent' };
+const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor' };
 // Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
 const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
@@ -180,8 +180,8 @@ function defaultModelTitle(id) {
     if (!configured) return 'No model found in your Cursor CLI config; Cursor picks one, and billing varies.';
     return `From your Cursor CLI config, ~/.cursor/cli-config.json (${configured.id}). ${configured.premium ? 'Covered by the Premium quota.' : 'Not in the Premium list, so billing varies.'}`;
   }
-  if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude Code picks one for your plan.' : '';
-  return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude Code settings.json (${configured.id}).`;
+  if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude picks one for your plan.' : '';
+  return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude settings.json (${configured.id}).`;
 }
 // Adds model options, nesting choices that name a group (e.g. Cursor's Grok 4.7 variants) under an optgroup.
 function appendModelChoices(select, choices) {
@@ -266,7 +266,7 @@ function renderWebSearchToggle() {
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
   const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
   toggle.title = !supported.length
-    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex or Claude Code to use web search.`
+    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex or Claude to use web search.`
     : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
 }
 $('webSearchToggle').onclick = () => {
@@ -340,7 +340,7 @@ function renderModelSlider() {
   $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
   $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
-  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude Code in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
+  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
@@ -422,7 +422,7 @@ function renderSinglePicker() {
   pill.disabled = busy;
   pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
   $('chatRuntimeHint').textContent = projectBlocked()
-    ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`
+    ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude, or detach the folder.`
     : runtime?.enabled
     ? `${autoRoute() || chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
@@ -471,6 +471,14 @@ function changeCompareAgents(ids) {
   persistCompareSettings();
   renderModes(); renderInspector();
 }
+function positionComparePopover(panel) {
+  const trigger = panel.parentElement.querySelector('.compare-agent-tab').getBoundingClientRect();
+  panel.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - panel.offsetWidth - 12))}px`;
+  panel.style.top = `${Math.max(12, Math.min(trigger.top - panel.offsetHeight - 8, innerHeight - panel.offsetHeight - 12))}px`;
+}
+window.addEventListener('resize', () => {
+  document.querySelectorAll('.compare-agent-options:popover-open').forEach(positionComparePopover);
+});
 function renderCompareAgents() {
   if (!room()) return;
   const comparing = currentMode === 'compare';
@@ -480,13 +488,36 @@ function renderCompareAgents() {
   renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
-  const list = $('compareAgentList'); list.replaceChildren();
+  const list = $('compareAgentList');
+  const openPanel = list.querySelector(':popover-open');
+  const reopen = comparing && !busy && openPanel?.dataset.room === room().id ? openPanel.dataset.agent : null;
+  list.replaceChildren();
   for (const id of ids) {
     const runtime = chatRuntimes.find(r => r.id === id);
     const chip = child(list, 'div', `compare-agent-chip${runtime?.enabled ? '' : ' unavailable'}`);
-    const identity = child(chip, 'div');
-    child(identity, 'strong', '', chatRuntimeNames[id]);
     const model = compareModel(id);
+    const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = busy;
+    const icon = child(tab, 'img', 'company-icon'); icon.alt = '';
+    icon.dataset.company = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' }[id];
+    icon.src = `/icons/${icon.dataset.company}.svg`;
+    child(tab, 'span', '', `${chatRuntimeNames[id]} · ${model ? modelName(id, model) : 'Default'}`);
+    tab.title = `Configure ${chatRuntimeNames[id]}: ${model ? modelName(id, model) : defaultModelLabel(id)}`;
+    tab.setAttribute('aria-haspopup', 'dialog'); tab.setAttribute('aria-expanded', 'false');
+    const identity = child(chip, 'div', 'compare-agent-options');
+    identity.id = `compare-options-${id}`; identity.popover = 'auto';
+    identity.dataset.agent = id; identity.dataset.room = room().id;
+    identity.setAttribute('role', 'dialog'); identity.setAttribute('aria-label', `${chatRuntimeNames[id]} settings`);
+    tab.setAttribute('aria-controls', identity.id);
+    tab.popoverTargetElement = identity;
+    identity.addEventListener('beforetoggle', event => {
+      tab.setAttribute('aria-expanded', String(event.newState === 'open'));
+    });
+    identity.addEventListener('toggle', event => { if (event.newState === 'open') positionComparePopover(identity); });
+    const heading = child(identity, 'div', 'compare-options-heading');
+    child(heading, 'strong', '', `${chatRuntimeNames[id]} settings`);
+    const close = child(heading, 'button', 'icon-button', '×'); close.type = 'button';
+    close.setAttribute('aria-label', `Close ${chatRuntimeNames[id]} settings`);
+    close.onclick = () => { identity.hidePopover(); tab.focus(); };
     const modelLabel = child(identity, 'label', 'compare-model-field');
     child(modelLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} model`);
     const modelSelect = child(modelLabel, 'select', 'compare-model-select');
@@ -516,15 +547,15 @@ function renderCompareAgents() {
     const variant = cursorSplit ? cursorVariant(model) : undefined;
     if (variant && cursorEfforts(variant.base).length > 1) {
       const effortLabel = child(identity, 'label', 'compare-model-field');
-      child(effortLabel, 'span', 'sr-only', 'Cursor Agent thinking level');
+      child(effortLabel, 'span', 'sr-only', 'Cursor thinking level');
       const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
-      effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', 'Cursor Agent thinking level');
+      effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', 'Cursor thinking level');
       fillCursorEffortSelect(effortSelect, variant, 'Thinking: ');
       effortSelect.disabled = busy || !runtime?.enabled;
       effortSelect.onchange = () => saveCompareModel(id, composeCursorModel(variant.base, effortSelect.value, variant.fast));
     }
     if (variant) {
-      const speed = child(identity, 'div', 'speed-tabs compare-speed-tabs'); speed.setAttribute('role', 'group'); speed.setAttribute('aria-label', 'Cursor Agent speed');
+      const speed = child(identity, 'div', 'speed-tabs compare-speed-tabs'); speed.setAttribute('role', 'group'); speed.setAttribute('aria-label', 'Cursor speed');
       renderSpeedTabs(speed, variant, busy || !runtime?.enabled, choice => saveCompareModel(id, choice));
     }
     const applyCustom = () => {
@@ -550,15 +581,18 @@ function renderCompareAgents() {
     const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
+    if (reopen === id) { identity.showPopover(); positionComparePopover(identity); }
   }
   const available = chatRuntimes.filter(r => r.enabled && !ids.includes(r.id));
   const picker = $('compareAddAgent'); picker.replaceChildren();
   const placeholder = child(picker, 'option', '', available.length ? '+ Add agent…' : 'All available agents added'); placeholder.value = '';
   for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
   picker.disabled = busy || !available.length;
+  picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
   $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
   $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing) || projectBlocked();
   renderPlanUsage();
@@ -738,11 +772,12 @@ function renderMessages({ preserveScroll = false } = {}) {
     wrap.append(createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
-    const name = (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : msg.runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId));
+    const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
+    const name = (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId));
     child(heading, 'span', 'message-name', name);
     child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
-    if (msg.runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', msg.runtimeName);
+    if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
       const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
@@ -802,7 +837,7 @@ function renderProject() {
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
-  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude Code work inside a folder on this computer.';
+  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude work inside a folder on this computer.';
   chip.disabled = busy;
   const panel = $('projectPanel'); panel.replaceChildren();
   if (!project) {
@@ -1131,14 +1166,14 @@ function renderRuntimeSettings() {
         ? 'Cursor sets thinking level through the model ID (for example, a -high or -xhigh variant). Pick one in the model list.'
         : runtime.id === 'codex'
           ? 'How long Codex reasons before answering. Not every model supports every level. Your config.toml setting is not used.'
-          : 'How much Claude Code thinks before answering. Higher levels are slower and use more of your plan. Your settings.json level is not used.');
+          : 'How much Claude thinks before answering. Higher levels are slower and use more of your plan. Your settings.json level is not used.');
     }
     const details = child(card, 'details', 'runtime-details'); child(details, 'summary', '', 'Custom executable path');
     const label = child(details, 'label', 'settings-field'); child(label, 'span', '', runtime.name + ' executable path');
     const input = child(label, 'input'); input.name = 'executablePath'; input.value = runtime.configuredPath; input.maxLength = 2048;
     input.placeholder = runtime.executablePath || (runtimeState.platform === 'win32' ? 'C:\\path\\to\\agent.exe' : '/absolute/path/to/agent');
     child(label, 'small', '', 'Optional. Leave blank for automatic discovery. Enter a file path, without command arguments.');
-    if (runtime.kind === 'desktop') child(card, 'p', 'runtime-caption', 'Desktop installation detected separately from an agent CLI. For Cursor chat, install Cursor Agent CLI.');
+    if (runtime.kind === 'desktop') child(card, 'p', 'runtime-caption', 'Desktop installation detected separately from an agent CLI. For Cursor chat, install Cursor CLI.');
     else if (!Object.hasOwn(chatRuntimeNames, runtime.id)) child(card, 'p', 'runtime-caption', 'Installation discovery only. A chat adapter is not connected for this CLI.');
   }
   $('runtimeCount').textContent = runtimeState.runtimes.filter(r => r.installed).length + ' detected';

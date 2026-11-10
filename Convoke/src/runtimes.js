@@ -6,9 +6,9 @@ import { EFFORT_LEVELS } from './local-agents.js';
 
 export const RUNTIMES = Object.freeze([
   { id: 'codex', name: 'Codex', vendor: 'OpenAI', commands: ['codex'], kind: 'cli', icon: '⌘' },
-  { id: 'claude', name: 'Claude Code', vendor: 'Anthropic', commands: ['claude'], kind: 'cli', icon: '✳' },
+  { id: 'claude', name: 'Claude', vendor: 'Anthropic', commands: ['claude'], kind: 'cli', icon: '✳' },
   { id: 'gemini', name: 'Gemini CLI', vendor: 'Google', commands: ['gemini'], kind: 'cli', icon: '✦' },
-  { id: 'cursor-agent', name: 'Cursor Agent', vendor: 'Cursor', commands: ['agent', 'cursor-agent'], kind: 'cli', icon: '↗' },
+  { id: 'cursor-agent', name: 'Cursor', vendor: 'Cursor', commands: ['agent', 'cursor-agent'], kind: 'cli', icon: '↗' },
   { id: 'opencode', name: 'OpenCode', vendor: 'OpenCode', commands: ['opencode'], kind: 'cli', icon: '◈' },
   { id: 'cursor', name: 'Cursor', vendor: 'Cursor', commands: ['cursor'], kind: 'desktop', icon: '↗' },
   { id: 'antigravity', name: 'Antigravity', vendor: 'Google', commands: ['antigravity'], kind: 'desktop', icon: '△' },

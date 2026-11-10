@@ -61,7 +61,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
   // An explicit model from the composer overrides the runtime's saved default for this turn only.
   // The same applies to a thinking level chosen for this chat.
   if (pickedRuntime && effort && !EFFORT_LEVELS[pickedRuntime.id]?.includes(effort)) throw new Error(`${pickedRuntime.name} does not support the ${effort} thinking level.`);
-  if (pickedRuntime && webSearch && mode !== 'fusion' && !WEB_SEARCH_RUNTIME_IDS.includes(pickedRuntime.id)) throw new Error(`${pickedRuntime.name} cannot search the web from Convoke. Turn off Web search or choose Codex or Claude Code.`);
+  if (pickedRuntime && webSearch && mode !== 'fusion' && !WEB_SEARCH_RUNTIME_IDS.includes(pickedRuntime.id)) throw new Error(`${pickedRuntime.name} cannot search the web from Convoke. Turn off Web search or choose Codex or Claude.`);
   const selectedRuntime = pickedRuntime && (model || effort || webSearch) ? { ...pickedRuntime, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(webSearch && mode !== 'fusion' ? { webSearch: true } : {}) } : pickedRuntime;
   // In Compare and Synthesize, web search applies to each agent that supports it; the others answer without it.
   const withWebSearch = runtime => webSearch && WEB_SEARCH_RUNTIME_IDS.includes(runtime.id) ? { ...runtime, webSearch: true } : runtime;
@@ -130,7 +130,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
   }
   let project = null;
   if (room.project) {
-    if (!PROJECT_RUNTIME_IDS.includes(selectedRuntime.id)) throw new Error(`${selectedRuntime.name} cannot work in a project folder from Convoke. Choose Codex or Claude Code, or detach the folder.`);
+    if (!PROJECT_RUNTIME_IDS.includes(selectedRuntime.id)) throw new Error(`${selectedRuntime.name} cannot work in a project folder from Convoke. Choose Codex or Claude, or detach the folder.`);
     // The folder may have been moved or deleted since it was attached.
     try { project = validateProject(room.project); } catch (error) { throw new Error(`The project folder for this conversation is unavailable: ${error.message}`); }
   }
@@ -155,7 +155,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   let codexUsage, codexUsageTask, codexUsageCheckedAt = 0;
   const subscriptionUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
-    if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${id === 'claude' ? 'Claude Code' : 'Cursor Agent'} in Settings to check its plan.`); }
+    if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${id === 'claude' ? 'Claude' : 'Cursor'} in Settings to check its plan.`); }
     const cached = subscriptionUsage.get(id) || { checkedAt: 0 };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (refresh || Date.now() - cached.checkedAt > 60000)) {

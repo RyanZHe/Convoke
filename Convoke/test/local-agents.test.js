@@ -8,7 +8,7 @@ import { agentArguments, agentCommand, effortArguments, parseAgentOutput, select
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
-const runtime = id => ({ id, name: id === 'claude' ? 'Claude Code' : 'Codex', enabled: true, installed: true, executablePath: process.execPath });
+const runtime = id => ({ id, name: id === 'claude' ? 'Claude' : 'Codex', enabled: true, installed: true, executablePath: process.execPath });
 
 test('selection prefers enabled CLIs and never falls back from an explicitly selected missing agent', () => {
   assert.equal(selectChatRuntime([runtime('claude'), runtime('codex')]).id, 'codex');
@@ -322,7 +322,7 @@ test('Compare exposes live agent activity and partial replies with stable turn I
       assert.deepEqual(snapshot.operations[0].agents.map(a => a.runtimeId), ['claude']);
       assert.equal(snapshot.messages.at(-1).comparisonId, turnId);
       assert.equal(snapshot.messages.at(-1).model, 'codex-test-model');
-      finish.get('claude')({ content: 'Claude answer', runtimeId: 'claude', runtimeName: 'Claude Code', model: 'claude-test-model' });
+      finish.get('claude')({ content: 'Claude answer', runtimeId: 'claude', runtimeName: 'Claude', model: 'claude-test-model' });
       assert.equal((await pending).status, 200);
       assert.equal((await (await fetch(base + '/api/state')).json()).operations.length, 0);
       assert.equal(store.data.messages.at(-1).comparisonId, turnId);

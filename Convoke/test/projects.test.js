@@ -13,7 +13,7 @@ import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
 const ROOT = 'C:\\work\\app';
-const runtime = id => ({ id, name: { claude: 'Claude Code', codex: 'Codex', 'cursor-agent': 'Cursor Agent' }[id], enabled: true, installed: true, executablePath: process.execPath });
+const runtime = id => ({ id, name: { claude: 'Claude', codex: 'Codex', 'cursor-agent': 'Cursor' }[id], enabled: true, installed: true, executablePath: process.execPath });
 
 test('paths inside the project are shown relative to it and shell wrappers are removed', () => {
   assert.equal(displayPath('C:\\work\\app\\src\\a.js', ROOT), 'src/a.js');
@@ -27,7 +27,7 @@ test('paths inside the project are shown relative to it and shell wrappers are r
   assert.equal(unwrapShell('ssh -c aes256 host'), 'ssh -c aes256 host', 'only a shell program is unwrapped');
 });
 
-test('Claude Code events become one ordered timeline without repeating streamed text', () => {
+test('Claude events become one ordered timeline without repeating streamed text', () => {
   const tracker = createActivityTracker('claude', { root: ROOT });
   const delta = text => ({ type: 'stream_event', parent_tool_use_id: null, event: { type: 'content_block_delta', delta: { type: 'text_delta', text } } });
   assert.equal(tracker.push({ type: 'system', subtype: 'init' }), false);
@@ -162,7 +162,7 @@ test('runner works in the project folder, reports activity live, and never delet
   const fixtures = await mkdtemp(path.join(os.tmpdir(), 'convoke-project-cli-'));
   const fixture = path.join(fixtures, 'cli.cjs');
   await writeFile(path.join(project, 'keep.txt'), 'keep');
-  // Speaks Claude Code's stream format: streamed text, one tool call with a large result, then the answer.
+  // Speaks Claude's stream format: streamed text, one tool call with a large result, then the answer.
   await writeFile(fixture, `let input=''; process.stdin.setEncoding('utf8'); process.stdin.on('data', s => input += s); process.stdin.on('end', () => {
     const out = event => console.log(JSON.stringify(event));
     require('fs').writeFileSync('made.txt', 'made in ' + process.cwd());

@@ -85,7 +85,7 @@ const claudeRenewals = new Map();
 async function renewClaudeCredentials(file, credentials, { readFileImpl, writeCredentialsImpl, fetchImpl, signal }) {
   if (claudeRenewals.has(file)) return claudeRenewals.get(file);
   const task = (async () => {
-    // Claude Code may have already refreshed since our initial read.
+    // Claude may have already refreshed since our initial read.
     const current = await jsonFile(file, readFileImpl);
     const oauth = current?.claudeAiOauth;
     if (!oauth || oauth.accessToken !== credentials?.claudeAiOauth?.accessToken) return current;
@@ -94,7 +94,7 @@ async function renewClaudeCredentials(file, credentials, { readFileImpl, writeCr
       fetchImpl, signal, method: 'POST', body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: oauth.refreshToken, client_id: '9d1c250a-e61b-44d9-88ed-5944d1962f5e' }).toString(),
     });
     if (typeof renewed?.access_token !== 'string' || !renewed.access_token || /[\r\n]/.test(renewed.access_token) || typeof renewed.expires_in !== 'number' || !Number.isFinite(renewed.expires_in) || renewed.expires_in <= 0 || renewed.expires_in > 31536000 || (renewed.refresh_token !== undefined && (typeof renewed.refresh_token !== 'string' || !renewed.refresh_token))) throw error('response', 'Claude returned an unreadable session renewal. Try Refresh later.');
-    // Preserve unrelated fields and a newer login written by Claude Code during the network call.
+    // Preserve unrelated fields and a newer login written by Claude during the network call.
     const latest = await jsonFile(file, readFileImpl);
     if (latest?.claudeAiOauth?.accessToken !== oauth.accessToken || latest?.claudeAiOauth?.refreshToken !== oauth.refreshToken) return latest;
     const updated = { ...latest, claudeAiOauth: { ...latest.claudeAiOauth, accessToken: renewed.access_token, refreshToken: renewed.refresh_token || oauth.refreshToken, expiresAt: Date.now() + renewed.expires_in * 1000 } };

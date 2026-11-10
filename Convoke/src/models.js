@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentCommand, CHAT_RUNTIME_IDS } from './local-agents.js';
 
-// Claude Code aliases always resolve to the latest model in each family; availability depends on the plan.
+// Claude aliases always resolve to the latest model in each family; availability depends on the plan.
 export const CLAUDE_MODELS = [
   { id: 'fable', label: 'Fable', description: 'Most capable' },
   { id: 'opus', label: 'Opus', description: 'Strong all-round' },
