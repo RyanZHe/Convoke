@@ -1,4 +1,5 @@
 import { renderMarkdown } from './markdown.js';
+import { MODEL_PRESETS, resolveModelPresets } from './model-presets.js';
 
 const $ = id => document.getElementById(id);
 let state = null;
@@ -8,7 +9,10 @@ let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
 let timer;
-let chatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+const legacyChatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+let chatRuntimeId = legacyChatRuntimeId;
+let chatRuntimeSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-runtimes-by-chat')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatRuntimeSelections = saved; } catch {}
 let chatRuntimes = [];
 let layoutPrefs = { leftCollapsed: false, rightCollapsed: false };
 let rightOverlayOpen = false;
@@ -270,6 +274,17 @@ let legacyChatModels = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) legacyChatModels = saved; } catch {}
 let askTeammateSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-ask-teammates')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) askTeammateSelections = saved; } catch {}
+function saveChatRuntime(id) {
+  const roomId = room()?.id; if (!roomId) return;
+  chatRuntimeId = id;
+  chatRuntimeSelections[roomId] = id;
+  localStorage.setItem('convoke-chat-runtimes-by-chat', JSON.stringify(chatRuntimeSelections));
+}
+function restoreChatRuntime(roomId) {
+  const id = chatRuntimeSelections[roomId] ?? legacyChatRuntimeId;
+  chatRuntimeId = id === 'auto' || Object.hasOwn(chatRuntimeNames, id) ? id : 'auto';
+  $('chatRuntime').value = chatRuntimeId;
+}
 function resolvedRuntime() {
   if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
   return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
@@ -289,6 +304,60 @@ function askTeammate() {
   const saved = askTeammateSelections[room()?.id];
   return ids.includes(saved) ? saved : ids[0];
 }
+function modelPresets() { return resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies() }); }
+function positionModelPopover() {
+  const popover = $('modelSliderPopover');
+  if (!popover.matches(':popover-open')) return;
+  const trigger = $('modelSliderTrigger').getBoundingClientRect();
+  popover.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - popover.offsetWidth - 12))}px`;
+  popover.style.top = `${Math.max(12, trigger.top - popover.offsetHeight - 10)}px`;
+}
+function renderModelSlider() {
+  const presets = modelPresets();
+  const id = resolvedRuntime()?.id;
+  const selected = presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
+  const preset = presets[selected];
+  const label = preset?.label || 'Custom';
+  const disabled = busy || !presets.some(Boolean);
+  $('modelSliderTrigger').disabled = busy;
+  $('modelPresetLabel').textContent = label;
+  $('modelPresetName').textContent = label;
+  $('modelPresetSlider').disabled = disabled;
+  $('modelPresetSlider').value = selected < 0 ? 1 : selected;
+  $('modelPresetSlider').setAttribute('aria-valuetext', preset ? `${label}: ${chatRuntimeNames[id]}, ${preset.model ? modelName(id, preset.model) : defaultModelLabel(id)}` : 'Custom settings; choose a preset to apply it');
+  $('modelSliderPopover').dataset.custom = String(!preset);
+  $('modelSliderPopover').dataset.level = String(Math.max(0, selected));
+  const model = chatModel(id);
+  $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
+  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude Code in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
+  [...$('modelSliderStops').children].forEach((button, index) => {
+    button.disabled = disabled || !presets[index];
+    button.setAttribute('aria-pressed', String(index === selected));
+  });
+  if ((busy || currentMode === 'compare') && $('modelSliderPopover').matches(':popover-open')) $('modelSliderPopover').hidePopover();
+  positionModelPopover();
+}
+function applyModelPreset(index) {
+  const preset = modelPresets()[index];
+  const roomId = room()?.id;
+  if (busy || !preset || !roomId) { renderModelSlider(); return; }
+  saveChatRuntime(preset.runtimeId);
+  chatModelSelections[roomId] = { ...chatModelSelections[roomId], [chatRuntimeId]: preset.model };
+  chatEffortSelections[roomId] = { ...chatEffortSelections[roomId], [chatRuntimeId]: preset.effort };
+  localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
+  localStorage.setItem('convoke-chat-efforts', JSON.stringify(chatEffortSelections));
+  updateChatRuntimes({ runtimes: chatRuntimes });
+  renderInspector(); renderPlanUsage();
+}
+MODEL_PRESETS.forEach((preset, index) => {
+  const button = child($('modelSliderStops'), 'button', 'model-slider-stop', preset.label);
+  button.type = 'button'; button.onclick = () => applyModelPreset(index);
+});
+$('modelPresetSlider').addEventListener('input', event => applyModelPreset(Number(event.target.value)));
+$('modelPresetSlider').addEventListener('click', event => { if ($('modelSliderPopover').dataset.custom === 'true') applyModelPreset(Number(event.target.value)); });
+$('modelSliderPopover').addEventListener('toggle', positionModelPopover);
+$('modelCustomDetails').addEventListener('toggle', positionModelPopover);
+window.addEventListener('resize', positionModelPopover);
 function renderSinglePicker() {
   const runtime = resolvedRuntime();
   const id = runtime?.id;
@@ -342,6 +411,7 @@ function renderSinglePicker() {
     : runtime?.enabled
     ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
+  renderModelSlider();
 }
 function saveChatModel(model) {
   const id = resolvedRuntime()?.id; const roomId = room()?.id; if (!id || !roomId) return;
@@ -813,6 +883,7 @@ function render() {
   if (!state) return;
   const selected = room();
   currentRoomId = selected?.id || null;
+  restoreChatRuntime(currentRoomId);
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage();
@@ -1005,8 +1076,7 @@ function updateChatRuntimes(result) {
   if (state) { renderNavigation(); renderCompareAgents(); renderInspector(); }
 }
 $('chatRuntime').onchange = () => {
-  chatRuntimeId = $('chatRuntime').value;
-  localStorage.setItem('teammates-chat-runtime', chatRuntimeId);
+  saveChatRuntime($('chatRuntime').value);
   updateChatRuntimes({ runtimes: chatRuntimes });
 };
 async function loadChatRuntimes() {

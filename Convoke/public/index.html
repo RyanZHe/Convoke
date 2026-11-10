@@ -65,11 +65,21 @@
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
           </div><button id="projectChip" class="project-chip" type="button" aria-haspopup="dialog">Add project folder</button><button id="webSearchToggle" class="web-toggle" type="button" aria-pressed="false"><span aria-hidden="true">🌐</span> Web search</button></div>
           <div class="chat-runtime-picker" id="singleAgentPicker" popover="auto" aria-label="Agent, model, and thinking">
+            <button id="modelSliderTrigger" class="model-slider-trigger" type="button" popovertarget="modelSliderPopover" aria-label="Choose model preset"><span class="model-slider-icon" aria-hidden="true">▦</span><span id="modelPresetLabel">Custom</span><span class="model-slider-chevron" aria-hidden="true">⌃</span></button>
+            <div id="modelSliderPopover" class="model-slider-popover" popover="auto" aria-labelledby="modelSliderTitle">
+              <div class="model-slider-heading"><h2 id="modelSliderTitle">Choose your model</h2><button type="button" class="icon-button" popovertarget="modelSliderPopover" popovertargetaction="hide" aria-label="Close model picker">×</button></div>
+              <div id="modelPresetName" class="model-preset-name">Custom</div>
+              <p id="modelPresetDescription" class="model-preset-description" aria-live="polite"></p>
+              <div class="model-range-wrap"><input id="modelPresetSlider" class="model-preset-slider" type="range" min="0" max="3" step="1" value="1" aria-label="Model preset" aria-describedby="modelPresetDescription"><div class="model-slider-stops" id="modelSliderStops" role="group" aria-label="Model presets"></div></div>
+              <p id="modelPresetUsage" class="model-preset-usage">Uses your agent subscription</p>
+              <details class="model-custom" id="modelCustomDetails"><summary>Custom <span aria-hidden="true">⌄</span></summary><div class="model-custom-fields">
             <label class="picker-field" id="askTeammateField" hidden><span>Teammate</span><select id="askTeammate"></select></label>
             <label class="picker-field"><span>Agent</span><select id="chatRuntime"><option value="auto">Auto · checking agents…</option></select></label>
             <label class="picker-field picker-model"><span>Model</span><select id="chatModel"><option value="">CLI default model</option></select><input id="chatCustomModel" class="picker-custom-model" placeholder="Enter model ID" maxlength="150" aria-label="Custom model ID" hidden></label>
             <label class="picker-field picker-effort" id="chatEffortField" hidden title="How much the agent thinks before answering, in this chat. Higher levels are slower and use more of your plan."><span>Thinking</span><select id="chatEffort"><option value="">CLI default</option></select></label>
             <div class="picker-field picker-fast" id="chatFastField" hidden><span>Speed</span><div id="chatSpeedTabs" class="speed-tabs" role="group" aria-label="Speed"></div></div>
+              </div></details>
+            </div>
             <span id="chatRuntimeHint" role="status">Uses your CLI sign-in</span>
           </div>
           <div class="compare-agent-picker" id="compareAgentPicker" hidden>
