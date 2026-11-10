@@ -30,7 +30,7 @@ test('agent settings persist and control replies without losing history', async 
     assert.match(calls[0].messages[0].content, /Always explain implementation tradeoffs/);
     assert.match(calls[0].messages[0].content, /Ada/);
     assert.equal((await send('/api/conversations', 'POST', { title: 'Disabled', participantIds: ['manager'] })).status, 400);
-    assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: '@Manager review', mode: 'ask' })).status, 424);
+    assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: '@Manager review', mode: 'discuss' })).status, 424);
     assert.equal((await send('/api/conversations/product-room/messages', 'POST', { body: 'Build it', mode: 'delegate', assignee: 'manager' })).status, 424);
     assert.equal(calls.length, 1);
     assert.equal((await send('/api/settings/agents', 'PUT', { agents: agents.map(a => ({ ...a, enabled: false })) })).status, 400);

@@ -2,12 +2,21 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+const WELCOME_MESSAGE = 'Product Lab is ready. Choose a local agent below and try Discuss, Ask, Compare, or Synthesize. Sign in through the agent’s own CLI. No OpenRouter key is needed.';
+const OLD_WELCOME_MESSAGES = [
+  'Product Lab is ready. Choose a local agent below and try Ask, Compare, or Synthesize. Sign in through the agent’s own CLI. No OpenRouter key is needed.',
+  'Product Lab is ready. Try @Builder, Discuss, Compare, Fusion or Delegate. Live model execution requires an OpenRouter API key.',
+  'Product Lab is ready. Choose a local agent below and try Ask or Discuss. Sign in through the agent’s own CLI. No OpenRouter key is needed.',
+];
+
 export const TEAMMATES = Object.freeze([
   { id: 'manager', name: 'Manager', title: 'Coordinator', icon: '✦', modelRole: 'You are a pragmatic project manager. Clarify scope, identify decisions, and make concrete action plans. Never claim work was executed unless a real task record proves it.' },
   { id: 'builder', name: 'Builder', title: 'Engineer', icon: '⌘', modelRole: 'You are an experienced software engineer. Focus on implementation details, technical tradeoffs, tests, and interfaces. Do not claim to have run code or edited a repository unless you actually did.' },
   { id: 'researcher', name: 'Researcher', title: 'Analyst', icon: '◎', modelRole: 'You are a careful research analyst. Distinguish evidence from inference; identify verification gaps. Never invent citations or pretend to have performed live web research.' },
 ]);
 export const VALID_MODES = new Set(['ask', 'discuss', 'compare', 'fusion', 'delegate']);
+// Group rooms only discuss (plus API-only Paperclip delegation); Ask, Compare and Synthesize belong to direct chats.
+export const GROUP_MODES = new Set(['discuss', 'delegate']);
 export function configuredAgents(data) {
   return TEAMMATES.map(agent => ({ ...agent, enabled: true, model: '', ...data.agentSettings?.[agent.id] }));
 }
@@ -40,7 +49,7 @@ export function seededData() {
       { id: 'manager-dm', type: 'direct', title: 'Manager', participantIds: ['manager'], createdAt: now },
     ],
     messages: [
-      { id: randomUUID(), conversationId: 'product-room', senderId: 'system', kind: 'info', body: 'Product Lab is ready. Choose a local agent below and try Ask or Discuss. Sign in through the agent’s own CLI. No OpenRouter key is needed.', createdAt: now },
+      { id: randomUUID(), conversationId: 'product-room', senderId: 'system', kind: 'info', body: WELCOME_MESSAGE, createdAt: now },
     ],
     tasks: [],
   };
@@ -81,9 +90,8 @@ export class Store {
     if (fs.existsSync(filename)) {
       this.data = JSON.parse(fs.readFileSync(filename, 'utf8'));
       for (const message of this.data.messages) {
-        if (message.senderId === 'system' && message.kind === 'info' && message.body === 'Product Lab is ready. Try @Builder, Discuss, Compare, Fusion or Delegate. Live model execution requires an OpenRouter API key.') {
-          message.body = 'Product Lab is ready. Choose a local agent below and try Ask or Discuss. Sign in through the agent’s own CLI. No OpenRouter key is needed.';
-        }
+        // Earlier welcome texts named modes that no longer exist.
+        if (message.senderId === 'system' && message.kind === 'info' && OLD_WELCOME_MESSAGES.includes(message.body)) message.body = WELCOME_MESSAGE;
       }
     } else {
       this.data = seededData();
