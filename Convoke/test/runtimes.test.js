@@ -58,6 +58,10 @@ test('validates runtime IDs, booleans, absolute executable paths, and permits al
   assert.equal(Object.keys(validateRuntimeSettings(settings)).length, RUNTIMES.length);
   assert.equal(validateRuntimeSettings(settings.map(r => ({ ...r, model: 'test-model-v1' }))).codex.model, 'test-model-v1');
   assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, model: '--model evil & command' }))), /Model must/);
+  const withEffort = validateRuntimeSettings(settings.map(r => ({ ...r, effort: { codex: 'minimal', claude: 'max' }[r.id] || '' })));
+  assert.equal(withEffort.codex.effort, 'minimal'); assert.equal(withEffort.claude.effort, 'max'); assert.equal(withEffort.gemini.effort, undefined);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, effort: r.id === 'claude' ? 'minimal' : '' }))), /thinking level/);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, effort: r.id === 'cursor-agent' ? 'high' : '' }))), /thinking level/);
   assert.throws(() => validateRuntimeSettings(settings.slice(1)));
   assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, id: 'unknown' }))));
   assert.throws(() => validateRuntimeSettings(settings.map(r => ({ ...r, executablePath: 'relative-path' }))));

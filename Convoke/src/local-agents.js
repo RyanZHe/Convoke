@@ -16,12 +16,39 @@ export function selectChatRuntime(runtimes, id = 'auto') {
   return runtime;
 }
 
-export function agentArguments(id) {
-  if (id === 'codex') return ['exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-'];
-  if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
+// Agents that can search the web from Convoke. Cursor's Ask mode rejects its web tools without an
+// interactive approval, and its only override (--force) would also allow shell commands.
+export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(['codex', 'claude']);
+
+export function agentArguments(id, { webSearch = false } = {}) {
+  if (webSearch && !WEB_SEARCH_RUNTIME_IDS.includes(id)) throw new Error('This agent cannot search the web from Convoke.');
+  // --search is a top-level Codex flag, so it must come before `exec`. Web search needs no per-call approval.
+  if (id === 'codex') return [...(webSearch ? ['--search'] : []), 'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-'];
+  // Web search enables only Claude's two web tools; every other tool stays unavailable.
+  if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--tools', webSearch ? 'WebSearch,WebFetch' : '', ...(webSearch ? ['--allowedTools', 'WebSearch,WebFetch'] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
   // The runner creates an empty per-request directory; trust applies to that cwd only.
   if (id === 'cursor-agent') return ['-p', '--mode', 'ask', '--output-format', 'stream-json', '--trust'];
   throw new Error('Unsupported local chat agent');
+}
+
+// Reasoning effort accepted by each CLI. Cursor encodes effort in its model IDs instead.
+export const EFFORT_LEVELS = Object.freeze({
+  codex: Object.freeze(['minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+  claude: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
+});
+
+// Per-agent thinking levels for a Compare turn: { runtimeId: level }, blank meaning the saved default.
+export function validateCompareEfforts(efforts, runtimeIds) {
+  if (efforts === undefined) return {};
+  if (!efforts || typeof efforts !== 'object' || Array.isArray(efforts) || Object.entries(efforts).some(([id, effort]) => !runtimeIds.includes(id) || typeof effort !== 'string' || (effort && !EFFORT_LEVELS[id]?.includes(effort)))) throw new Error('Choose a supported thinking level for each comparison agent.');
+  return efforts;
+}
+
+export function effortArguments(id, effort) {
+  if (!effort) return [];
+  if (!EFFORT_LEVELS[id]?.includes(effort)) throw new Error('Unsupported thinking level for this agent');
+  // Codex runs with --ignore-user-config, so config.toml's model_reasoning_effort never applies.
+  return id === 'codex' ? ['-c', `model_reasoning_effort=${effort}`] : ['--effort', effort];
 }
 
 // Chats run with --setting-sources '' (no user settings), so Claude Code would ignore the
@@ -91,9 +118,10 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
       let cwd;
       try {
         cwd = await mkdtemp(path.join(os.tmpdir(), 'teammates-chat-'));
-        const args = agentArguments(runtime.id);
+        const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch) });
         const model = runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
         if (model) args.push('--model', model);
+        args.push(...effortArguments(runtime.id, runtime.effort));
         const command = agentCommand(runtime.executablePath, args);
         const childEnv = { ...env, NO_COLOR: '1' };
         // Do not inherit Electron's Node mode or a parent CLI's nested-session marker.

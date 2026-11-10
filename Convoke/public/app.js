@@ -3,7 +3,7 @@ import { renderMarkdown } from './markdown.js';
 const $ = id => document.getElementById(id);
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'product-room';
-let currentMode = 'discuss';
+let currentMode = 'ask';
 let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
@@ -88,6 +88,35 @@ $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
 const chatRuntimeNames = { codex: 'Codex', claude: 'Claude Code', 'cursor-agent': 'Cursor Agent' };
+// Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
+const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
+const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+// Thinking level chosen in a chat, per agent: { [conversationId]: { [runtimeId]: level } }. Blank uses the Settings default.
+let chatEffortSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-efforts')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatEffortSelections = saved; } catch {}
+function chatEffort(id, roomId = room()?.id) {
+  if (!id || !THINKING_LEVELS[id]) return '';
+  const chosen = chatEffortSelections[roomId]?.[id];
+  if (chosen && THINKING_LEVELS[id].includes(chosen)) return chosen;
+  return chatRuntimes.find(runtime => runtime.id === id)?.effort || '';
+}
+function saveChatEffort(id, effort) {
+  const roomId = room()?.id; if (!roomId || !id) return;
+  chatEffortSelections[roomId] = { ...chatEffortSelections[roomId], [id]: effort };
+  localStorage.setItem('convoke-chat-efforts', JSON.stringify(chatEffortSelections));
+  renderCompareAgents(); renderInspector();
+}
+// Fills a thinking-level select; the blank option names the Settings default it falls back to.
+function fillEffortSelect(select, id, prefix = '') {
+  select.replaceChildren();
+  const saved = chatRuntimes.find(runtime => runtime.id === id)?.effort;
+  const fallback = child(select, 'option', '', prefix + (saved ? `Default (${THINKING_LABELS[saved]})` : 'CLI default')); fallback.value = '';
+  fallback.title = saved ? 'Thinking level saved for this agent in Settings.' : 'No level set in Settings, so the CLI picks one.';
+  for (const level of THINKING_LEVELS[id] || []) { const option = child(select, 'option', '', prefix + THINKING_LABELS[level]); option.value = level; }
+  // Keep "Default" selected rather than its resolved level, so later Settings changes still apply to this chat.
+  const chosen = chatEffortSelections[room()?.id]?.[id];
+  select.value = chosen && (THINKING_LEVELS[id] || []).includes(chosen) ? chosen : '';
+}
 let compareSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('teammates-compare-agents')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareSelections = saved; } catch {}
 let compareModelSelections = {};
@@ -121,27 +150,128 @@ function modelName(id, model) { return (chatModels[id] || []).find(choice => cho
 function choiceLabel(choice) { return choice.description ? `${choice.label} — ${choice.description}` : choice.label; }
 // Text for the "no explicit model" option, naming the model it resolves to when known.
 function defaultModelLabel(id) {
-  if (id === 'cursor-agent') return 'CLI default (billing varies)';
   const configured = chatModelDefaults[id];
+  if (id === 'cursor-agent') return configured ? `Default (${configured.label || modelName(id, configured.id)})${configured.premium ? '' : ' · billing varies'}` : 'CLI default (billing varies)';
   return configured ? `Default (${modelName(id, configured.id)})` : 'CLI default model';
 }
 function defaultModelTitle(id) {
   const configured = chatModelDefaults[id];
+  if (id === 'cursor-agent') {
+    if (!configured) return 'No model found in your Cursor CLI config; Cursor picks one, and billing varies.';
+    return `From your Cursor CLI config, ~/.cursor/cli-config.json (${configured.id}). ${configured.premium ? 'Covered by the Premium quota.' : 'Not in the Premium list, so billing varies.'}`;
+  }
   if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude Code picks one for your plan.' : '';
   return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude Code settings.json (${configured.id}).`;
 }
+// Adds model options, nesting choices that name a group (e.g. Cursor's Grok 4.7 variants) under an optgroup.
+function appendModelChoices(select, choices) {
+  const groups = new Map();
+  for (const choice of choices) {
+    let parent = select;
+    if (choice.group) {
+      if (!groups.has(choice.group)) { const optgroup = child(select, 'optgroup'); optgroup.label = choice.group; groups.set(choice.group, optgroup); }
+      parent = groups.get(choice.group);
+    }
+    const option = child(parent, 'option', '', choiceLabel(choice)); option.value = choice.id;
+  }
+}
+// Cursor: model, thinking level, and speed are a single catalog ID (grok-4.7-xhigh-fast). The server
+// splits each ID into { base, effort, fast }; these helpers recombine them by finding a real catalog ID.
+const CURSOR_EFFORT_ORDER = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+const cursorEffortLabel = effort => effort ? THINKING_LABELS[effort] || effort : 'Default';
+const cursorVariants = () => (chatModels['cursor-agent'] || []).filter(choice => typeof choice.base === 'string');
+const cursorVariant = model => model ? cursorVariants().find(choice => choice.id === model) : undefined;
+function cursorBases() {
+  const bases = new Map();
+  for (const variant of cursorVariants()) if (!bases.has(variant.base)) bases.set(variant.base, { id: variant.base, label: variant.group || variant.base });
+  return [...bases.values()];
+}
+function cursorEfforts(base) {
+  const levels = new Set(cursorVariants().filter(variant => variant.base === base).map(variant => variant.effort));
+  return CURSOR_EFFORT_ORDER.filter(level => levels.has(level));
+}
+const cursorHasSpeed = (base, effort, fast) => cursorVariants().some(variant => variant.base === base && variant.effort === effort && variant.fast === fast);
+// Keeps the requested level and speed when that variant exists; otherwise the nearest sensible one.
+function composeCursorModel(base, effort, fast) {
+  const efforts = cursorEfforts(base);
+  if (!efforts.length) return '';
+  const level = efforts.includes(effort) ? effort : ['', 'high', 'medium'].find(candidate => efforts.includes(candidate)) ?? efforts[0];
+  const matches = cursorVariants().filter(variant => variant.base === base && variant.effort === level);
+  return (matches.find(variant => variant.fast === fast) || matches[0]).id;
+}
+// Fills a model select with Cursor base models; returns false when the catalog has no variants to split.
+function fillCursorModelSelect(select, model, customLabel) {
+  const bases = cursorBases();
+  if (!bases.length) return false;
+  select.replaceChildren();
+  const defaults = child(select, 'option', '', defaultModelLabel('cursor-agent')); defaults.value = ''; defaults.title = defaultModelTitle('cursor-agent');
+  for (const base of bases) { const option = child(select, 'option', '', base.label); option.value = base.id; }
+  const variant = cursorVariant(model);
+  if (model && !variant) { const option = child(select, 'option', '', `${model} (outside Premium list; billing varies)`); option.value = model; select.prepend(option); select.prepend(defaults); }
+  const other = child(select, 'option', '', customLabel); other.value = '__custom__';
+  select.value = variant ? variant.base : model;
+  return true;
+}
+function fillCursorEffortSelect(select, variant, prefix = '') {
+  select.replaceChildren();
+  for (const level of variant ? cursorEfforts(variant.base) : []) { const option = child(select, 'option', '', prefix + cursorEffortLabel(level)); option.value = level; }
+  select.value = variant?.effort ?? '';
+}
+// Standard / Fast tabs. Each tab is disabled when Cursor has no such variant at the chosen level.
+function renderSpeedTabs(container, variant, disabled, onPick) {
+  container.replaceChildren();
+  for (const [fast, label] of [[false, 'Standard'], [true, 'Fast']]) {
+    const tab = child(container, 'button', 'speed-tab', label); tab.type = 'button';
+    tab.setAttribute('aria-pressed', String(Boolean(variant) && variant.fast === fast));
+    const available = Boolean(variant) && cursorHasSpeed(variant.base, variant.effort, fast);
+    tab.disabled = disabled || !available;
+    tab.title = available ? (fast ? 'Faster responses; may use more of your plan.' : 'Standard speed.') : `No ${label.toLowerCase()} variant at this thinking level.`;
+    tab.onclick = () => { if (variant.fast !== fast) onPick(composeCursorModel(variant.base, variant.effort, fast)); };
+  }
+}
+// Web search per chat: { [conversationId]: true }. Mirrors WEB_SEARCH_RUNTIME_IDS in src/local-agents.js.
+const WEB_SEARCH_AGENTS = ['codex', 'claude'];
+let webSearchSelections = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) webSearchSelections = saved; } catch {}
+const webSearchOn = () => webSearchSelections[room()?.id] === true;
+// Which agents in the current mode would search: the resolved agent, or every supporting agent in a comparison.
+function webSearchTargets() {
+  const ids = currentMode === 'compare' ? compareAgentIds() : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
+  return { supported: ids.filter(id => WEB_SEARCH_AGENTS.includes(id)), unsupported: ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)) };
+}
+function renderWebSearchToggle() {
+  const toggle = $('webSearchToggle');
+  const { supported, unsupported } = webSearchTargets();
+  toggle.disabled = busy || !supported.length;
+  toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
+  const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
+  toggle.title = !supported.length
+    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex or Claude Code to use web search.`
+    : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
+}
+$('webSearchToggle').onclick = () => {
+  const roomId = room()?.id; if (!roomId) return;
+  if (webSearchOn()) delete webSearchSelections[roomId]; else webSearchSelections[roomId] = true;
+  localStorage.setItem('convoke-web-search', JSON.stringify(webSearchSelections));
+  renderCompareAgents(); renderInspector();
+};
+// Composer model per chat and agent: { [conversationId]: { [runtimeId]: model } }.
 let chatModelSelections = {};
-try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatModelSelections = saved; } catch {}
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models-by-chat')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatModelSelections = saved; } catch {}
+// Before models were per chat, one choice per agent applied everywhere. Chats with no choice of their own still start from it.
+let legacyChatModels = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-chat-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) legacyChatModels = saved; } catch {}
 let askTeammateSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-ask-teammates')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) askTeammateSelections = saved; } catch {}
 function resolvedRuntime() {
   if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
   return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
 }
-// Model chosen in the composer for a runtime; falls back to that runtime's saved default.
-function chatModel(id = resolvedRuntime()?.id) {
+// Model chosen in this chat's composer for a runtime; falls back to the earlier app-wide choice, then the Settings default.
+function chatModel(id = resolvedRuntime()?.id, roomId = room()?.id) {
   if (!id) return '';
-  return chatModelSelections[id] ?? chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
+  const chosen = chatModelSelections[roomId]?.[id] ?? legacyChatModels[id];
+  return typeof chosen === 'string' && validModelId(chosen) ? chosen : chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
 }
 function askTeammates() {
   const selected = room();
@@ -171,26 +301,55 @@ function renderSinglePicker() {
   const defaults = child(select, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
   const choices = [...(id ? chatModels[id] || [] : [])];
   if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-  for (const choice of choices) { const option = child(select, 'option', '', choiceLabel(choice)); option.value = choice.id; }
+  appendModelChoices(select, choices);
   if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
   select.value = model;
   select.disabled = busy || !runtime?.enabled;
   if (select.value !== '__custom__') custom.hidden = true;
   custom.disabled = busy;
+  // Thinking: per chat and per agent. Cursor encodes it, and speed, in the model ID instead.
+  const effortSelect = $('chatEffort');
+  const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(select, model, 'Custom model…');
+  const variant = cursorSplit ? cursorVariant(model) : undefined;
+  if (cursorSplit) {
+    // Hide Thinking when the model has no levels to choose from (e.g. Composer 2.5).
+    $('chatEffortField').hidden = !variant || cursorEfforts(variant.base).length < 2;
+    fillCursorEffortSelect(effortSelect, variant);
+    effortSelect.disabled = busy || !runtime?.enabled || cursorEfforts(variant?.base).length < 2;
+  } else {
+    $('chatEffortField').hidden = !THINKING_LEVELS[id];
+    fillEffortSelect(effortSelect, id);
+    effortSelect.disabled = busy || !runtime?.enabled;
+  }
+  $('chatFastField').hidden = !variant;
+  renderSpeedTabs($('chatSpeedTabs'), variant, busy || !runtime?.enabled, saveChatModel);
+  const effort = chatEffort(id);
   $('chatRuntimeHint').textContent = runtime?.enabled
-    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}`
+    ? `${chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
 }
 function saveChatModel(model) {
-  const id = resolvedRuntime()?.id; if (!id) return;
-  chatModelSelections[id] = model;
-  localStorage.setItem('convoke-chat-models', JSON.stringify(chatModelSelections));
+  const id = resolvedRuntime()?.id; const roomId = room()?.id; if (!id || !roomId) return;
+  chatModelSelections[roomId] = { ...chatModelSelections[roomId], [id]: model };
+  localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
   renderSinglePicker(); renderInspector();
 }
 $('chatModel').onchange = () => {
   const custom = $('chatCustomModel');
-  if ($('chatModel').value === '__custom__') { custom.hidden = false; custom.value = chatModel(); custom.focus(); return; }
-  saveChatModel($('chatModel').value);
+  const value = $('chatModel').value;
+  if (value === '__custom__') { custom.hidden = false; custom.value = chatModel(); custom.focus(); return; }
+  // A Cursor base model keeps the current thinking level and speed where that variant exists.
+  if (resolvedRuntime()?.id === 'cursor-agent' && cursorBases().some(base => base.id === value)) {
+    const current = cursorVariant(chatModel());
+    return saveChatModel(composeCursorModel(value, current?.effort ?? '', current?.fast ?? false));
+  }
+  saveChatModel(value);
+};
+$('chatEffort').onchange = () => {
+  const id = resolvedRuntime()?.id;
+  const variant = id === 'cursor-agent' ? cursorVariant(chatModel(id)) : undefined;
+  if (variant) return saveChatModel(composeCursorModel(variant.base, $('chatEffort').value, variant.fast));
+  saveChatEffort(id, $('chatEffort').value);
 };
 $('chatCustomModel').addEventListener('input', () => $('chatCustomModel').setCustomValidity(''));
 $('chatCustomModel').addEventListener('keydown', event => {
@@ -220,7 +379,7 @@ function changeCompareAgents(ids) {
 function renderCompareAgents() {
   if (!room()) return;
   const comparing = currentMode === 'compare';
-  $('singleAgentPicker').hidden = comparing || currentMode === 'delegate';
+  $('singleAgentPicker').hidden = comparing;
   renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
@@ -237,19 +396,40 @@ function renderCompareAgents() {
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
     modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
     modelSelect.disabled = busy || !runtime?.enabled;
-    const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
-    const choices = [...(chatModels[id] || [])];
-    if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
-    for (const choice of choices) { const option = child(modelSelect, 'option', '', choiceLabel(choice)); option.value = choice.id; }
-    const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
-    modelSelect.value = model;
+    const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(modelSelect, model, 'Custom model (billing varies)…');
+    if (!cursorSplit) {
+      const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
+      const choices = [...(chatModels[id] || [])];
+      if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
+      appendModelChoices(modelSelect, choices);
+      const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
+      modelSelect.value = model;
+    }
     const customInput = child(modelLabel, 'input', 'compare-custom-model');
     customInput.hidden = true; customInput.value = model; customInput.placeholder = 'Enter model ID'; customInput.maxLength = 150;
     customInput.setAttribute('aria-label', `Custom model for ${chatRuntimeNames[id]}`);
     modelSelect.onchange = () => {
-      if (modelSelect.value === '__custom__') { customInput.hidden = false; customInput.focus(); }
-      else saveCompareModel(id, modelSelect.value);
+      if (modelSelect.value === '__custom__') { customInput.hidden = false; customInput.focus(); return; }
+      if (cursorSplit && cursorBases().some(base => base.id === modelSelect.value)) {
+        const current = cursorVariant(model);
+        return saveCompareModel(id, composeCursorModel(modelSelect.value, current?.effort ?? '', current?.fast ?? false));
+      }
+      saveCompareModel(id, modelSelect.value);
     };
+    const variant = cursorSplit ? cursorVariant(model) : undefined;
+    if (variant && cursorEfforts(variant.base).length > 1) {
+      const effortLabel = child(identity, 'label', 'compare-model-field');
+      child(effortLabel, 'span', 'sr-only', 'Cursor Agent thinking level');
+      const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
+      effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', 'Cursor Agent thinking level');
+      fillCursorEffortSelect(effortSelect, variant, 'Thinking: ');
+      effortSelect.disabled = busy || !runtime?.enabled;
+      effortSelect.onchange = () => saveCompareModel(id, composeCursorModel(variant.base, effortSelect.value, variant.fast));
+    }
+    if (variant) {
+      const speed = child(identity, 'div', 'speed-tabs compare-speed-tabs'); speed.setAttribute('role', 'group'); speed.setAttribute('aria-label', 'Cursor Agent speed');
+      renderSpeedTabs(speed, variant, busy || !runtime?.enabled, choice => saveCompareModel(id, choice));
+    }
     const applyCustom = () => {
       const value = customInput.value.trim();
       if (!validModelId(value)) { customInput.setCustomValidity('Enter a valid model ID.'); customInput.reportValidity(); return; }
@@ -258,6 +438,16 @@ function renderCompareAgents() {
     customInput.oninput = () => customInput.setCustomValidity('');
     customInput.onchange = applyCustom;
     customInput.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); applyCustom(); } };
+    if (THINKING_LEVELS[id]) {
+      const effortLabel = child(identity, 'label', 'compare-model-field');
+      child(effortLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} thinking level`);
+      const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
+      effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} thinking level`);
+      effortSelect.title = 'Thinking level for this agent in this chat.';
+      fillEffortSelect(effortSelect, id, 'Thinking: ');
+      effortSelect.disabled = busy || !runtime?.enabled;
+      effortSelect.onchange = () => saveChatEffort(id, effortSelect.value);
+    }
     if (id === 'cursor-agent') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
     const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
@@ -270,7 +460,9 @@ function renderCompareAgents() {
   for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
   picker.disabled = busy || !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
-  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.`;
+  const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
+  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  renderWebSearchToggle();
   $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing);
   renderPlanUsage();
 }
@@ -285,11 +477,13 @@ function createAvatar(id) {
   return node;
 }
 function room() { return state.conversations.find(c => c.id === currentRoomId) || state.conversations.find(c => !c.archivedAt); }
+// Group chats only Discuss so every teammate weighs in; direct chats have one teammate, so Ask.
+function defaultMode(selected = room()) { return selected?.type === 'group' ? 'discuss' : 'ask'; }
 function setRoom(id) {
   if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
-  currentMode = room()?.type === 'group' ? 'discuss' : 'ask';
+  currentMode = defaultMode();
   render();
 }
 async function request(url, opts = {}) {
@@ -406,7 +600,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
     if (msg.runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', msg.runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
-      const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel));
+      const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
     }
     const bubble = child(inner, 'div', 'bubble');
@@ -428,31 +622,20 @@ function renderInspector() {
     const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(comparing ? `local:${id}` : id));
     const info = child(item, 'div'); child(info, 'span', 'name', comparing ? chatRuntimeNames[id] : a.name); child(info, 'span', 'role', comparing ? a.enabled ? (compareModel(id) ? modelName(id, compareModel(id)) : defaultModelLabel(id)) : 'Unavailable' : a.title);
   }
-  const tasks = $('taskList'); tasks.replaceChildren();
-  const linked = state.tasks.filter(t => t.conversationId === room().id);
-  if (!linked.length) child(tasks, 'div', 'work-empty', 'No delegated work yet. Use the Delegate mode to create a Paperclip task.');
-  for (const t of linked) {
-    const box = child(tasks, 'div', 'task-card');
-    child(box, 'div', 'task-id', t.identifier);
-    child(box, 'div', 'task-title', t.title);
-    child(box, 'div', 'task-status', `${t.status} · ${teammate(t.assigneeId)?.name || t.assigneeId}`);
-    if (t.refreshError) child(box, 'div', 'task-status', `Refresh error: ${t.refreshError}`);
-  }
 }
 function renderModes() {
   const selected = room();
   $('roomTitle').textContent = selected.title;
   $('roomSubtitle').textContent = selected.type === 'group' ? `${selected.participantIds.length} AI teammates · Group conversation` : `Direct conversation · ${teammate(selected.participantIds[0])?.title || 'Teammate'}`;
   $('roomSymbol').textContent = selected.type === 'group' ? '#' : teammate(selected.participantIds[0])?.icon || '✦';
+  // Group chats only discuss; direct chats offer everything else. A room that changed under us (archive, delete) falls back.
+  const group = selected.type === 'group';
+  $('modeSwitch').querySelectorAll('[data-mode]').forEach(b => { b.hidden = group !== (b.dataset.mode === 'discuss'); });
+  if (group) currentMode = 'discuss';
+  else if (currentMode === 'discuss') currentMode = 'ask';
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  $('delegateTarget').hidden = currentMode !== 'delegate';
-  const hints = { ask: 'One teammate · Selected local CLI', discuss: 'Up to 3 teammate replies · Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent', delegate: 'Create an assigned Paperclip task' };
+  const hints = { discuss: 'Teammates reply in turn (@mention to narrow) · Selected local CLI', ask: 'One teammate · Selected local CLI',compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent', delegate: 'Create an assigned Paperclip task' };
   $('modeHint').textContent = hints[currentMode];
-  const assignee = $('assignee'); assignee.replaceChildren();
-  for (const id of selected.participantIds.filter(id => teammate(id)?.enabled)) {
-    const option = elem('option', '', teammate(id)?.name || id); option.value = id; assignee.append(option);
-  }
-  if (selected.participantIds.includes('builder') && teammate('builder')?.enabled) assignee.value = 'builder';
   renderCompareAgents();
 }
 function render() {
@@ -473,7 +656,7 @@ function render() {
     $('roomSymbol').textContent = '#'; $('messages').replaceChildren();
     const empty = child($('messages'), 'div', 'empty');
     child(empty, 'p', '', 'Start a conversation with a teammate, use + to create a room, or restore a conversation from Archived.');
-    $('participants').replaceChildren(); $('taskList').replaceChildren(); return;
+    $('participants').replaceChildren(); return;
   }
   renderModes(); renderInspector(); renderMessages();
   if (selected.archivedAt) $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
@@ -542,22 +725,24 @@ $('composerForm').addEventListener('submit', async event => {
   }
   const conversationId = room().id;
   const mode = currentMode;
-  const assignee = $('assignee').value;
   const runtimeId = chatRuntimeId;
-  if (mode !== 'compare' && mode !== 'delegate' && !$('chatCustomModel').hidden) {
+  if (mode !== 'compare' && !$('chatCustomModel').hidden) {
     const value = $('chatCustomModel').value.trim();
     if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
     saveChatModel(value);
   }
-  const model = mode === 'compare' || mode === 'delegate' ? '' : chatModel();
+  const model = mode === 'compare' ? '' : chatModel();
+  const effort = mode === 'compare' ? '' : chatEffort(resolvedRuntime()?.id);
+  const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
   const teammateId = mode === 'ask' ? askTeammate() : undefined;
   const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
   const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
+  const compareEfforts = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
   if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   $('draft').value = '';
-  setBusy(true, mode === 'delegate' ? 'Creating a Paperclip task…' : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
+  setBusy(true, mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? `Teammates are discussing via ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…` : `Waiting for ${mode === 'ask' && teammateId ? `${teammate(teammateId)?.name} via ` : ''}${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
   chatPollTimer = setInterval(refreshChatProgress, 500);
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, assignee, runtimeId, model, teammateId, compareRuntimeIds, compareModels }) }); }
+  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, teammateId, compareRuntimeIds, compareModels, compareEfforts }) }); }
   catch (error) { toast(error.message); }
   finally { clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress(); setBusy(false); render(); loadPlanUsage(true); }
 });
@@ -582,7 +767,6 @@ $('roomForm').addEventListener('submit', async event => {
     $('newRoomDialog').close(); setRoom(response.room.id);
   } catch (err) { toast(err.message); }
 });
-$('refreshTasks').onclick = async () => { try { await request('/api/tasks/refresh', { method: 'POST' }); render(); toast('Task statuses refreshed'); } catch (error) { toast(error.message); } };
 $('toggleInfo').onclick = () => {
   const visible = $('toggleInfo').getAttribute('aria-expanded') === 'true';
   layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
@@ -699,6 +883,19 @@ function renderRuntimeSettings() {
       const modelInput = child(modelField, 'input'); modelInput.name = 'model'; modelInput.value = runtime.model || ''; modelInput.maxLength = 150;
       modelInput.placeholder = 'CLI default';
       child(modelField, 'small', '', 'Optional model ID passed to this agent. Leave blank to use its default.');
+      const effortField = child(card, 'label', 'settings-field runtime-model');
+      child(effortField, 'span', '', 'Thinking level');
+      const effortSelect = child(effortField, 'select'); effortSelect.name = 'effort';
+      const levels = THINKING_LEVELS[runtime.id] || [];
+      const fallback = child(effortSelect, 'option', '', 'CLI default'); fallback.value = '';
+      for (const level of levels) { const option = child(effortSelect, 'option', '', THINKING_LABELS[level]); option.value = level; }
+      effortSelect.value = runtime.effort || '';
+      effortSelect.disabled = !levels.length;
+      child(effortField, 'small', '', runtime.id === 'cursor-agent'
+        ? 'Cursor sets thinking level through the model ID (for example, a -high or -xhigh variant). Pick one in the model list.'
+        : runtime.id === 'codex'
+          ? 'How long Codex reasons before answering. Not every model supports every level. Your config.toml setting is not used.'
+          : 'How much Claude Code thinks before answering. Higher levels are slower and use more of your plan. Your settings.json level is not used.');
     }
     const details = child(card, 'details', 'runtime-details'); child(details, 'summary', '', 'Custom executable path');
     const label = child(details, 'label', 'settings-field'); child(label, 'span', '', runtime.name + ' executable path');
@@ -725,7 +922,7 @@ $('scanRuntimes').onclick = scanRuntimes;
 $('runtimeSettingsForm').addEventListener('input', () => { $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.'; });
 $('runtimeSettingsForm').addEventListener('submit', async event => {
   event.preventDefault(); if (runtimeLoading || !runtimeState) return;
-  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '' }));
+  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '', effort: card.elements.namedItem('effort')?.value || '' }));
   runtimeLoading = true; $('saveRuntimeSettings').disabled = true; $('scanRuntimes').disabled = true;
   try {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });
@@ -738,7 +935,7 @@ try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
   if (!state.conversations.some(c => c.id === currentRoomId)) currentRoomId = state.conversations.find(c => !c.archivedAt)?.id;
-  currentMode = room()?.type === 'group' ? 'discuss' : 'ask';
+  currentMode = defaultMode();
   render();
   loadChatRuntimes();
   loadChatModels();

@@ -24,13 +24,50 @@ export function validateCompareModels(models, runtimeIds) {
 export function parseCursorModels(stdout) {
   return stripVTControlCharacters(stdout).split(/\r?\n/).flatMap(line => {
     const match = line.match(/^\s*([a-zA-Z0-9][a-zA-Z0-9._:/-]*)\s+-\s+(.+?)\s*$/);
-    return match ? [{ id: match[1], label: match[2].replace(/\s*\((?:current|default)\)/gi, '').slice(0, 120) }] : [];
+    // Cursor pads some labels with doubled spaces and zero-width characters ("Grok 4.7  Low Fast\u200b\u200b").
+    const label = match?.[2].replace(/[\u200b-\u200d\u2060\ufeff]/g, '').replace(/\s*\((?:current|default)\)/gi, '').replace(/\s+/g, ' ').trim();
+    return match && label ? [{ id: match[1], label: label.slice(0, 120) }] : [];
   });
 }
 
 // Premium's included weekly pool covers these families; CLI availability alone
 // also includes separately billed third-party models. Keep discovered IDs/variants.
 export const isCursorPremiumModel = id => /^(?:(?:cursor-)?grok-4\.[567]|composer-2\.5)(?:-|$)/.test(id);
+
+// Picker groups for the Premium families, in display order; variants keep Cursor CLI's order within a group.
+export const CURSOR_PREMIUM_GROUPS = [
+  { pattern: /^composer-2\.5(?:-|$)/, group: 'Composer 2.5' },
+  { pattern: /^(?:cursor-)?grok-4\.7(?:-|$)/, group: 'Grok 4.7' },
+  { pattern: /^(?:cursor-)?grok-4\.6(?:-|$)/, group: 'Grok 4.6' },
+  { pattern: /^(?:cursor-)?grok-4\.5(?:-|$)/, group: 'Grok 4.5' },
+];
+export function groupCursorModels(models) {
+  return CURSOR_PREMIUM_GROUPS.flatMap(({ pattern, group }) => models.filter(model => pattern.test(model.id)).map(model => ({ ...model, group, ...parseCursorVariant(model.id) })));
+}
+
+// Cursor encodes thinking level and speed in the model ID: grok-4.7-xhigh-fast, claude-4.6-opus-high-thinking.
+// Split an ID into the model it belongs to, its thinking level ('' when the ID names none) and whether it is the fast variant.
+// Pickers combine these back by looking up a real catalog ID, never by building a string.
+export function parseCursorVariant(id) {
+  let base = id, effort = '', fast = false, thinking = false;
+  if (base.endsWith('-fast')) { fast = true; base = base.slice(0, -5); }
+  if (base.endsWith('-thinking')) { thinking = true; base = base.slice(0, -9); }
+  const level = base.match(/-(none|minimal|low|medium|high|xhigh|extra-high|max)$/);
+  if (level) { effort = level[1] === 'extra-high' ? 'xhigh' : level[1]; base = base.slice(0, -level[0].length); }
+  if (!thinking && base.endsWith('-thinking')) { thinking = true; base = base.slice(0, -9); }
+  return { base: thinking ? `${base}-thinking` : base, effort, fast };
+}
+
+// The Cursor CLI resolves its default from ~/.cursor/cli-config.json (e.g. Auto), so name it in the picker.
+export async function readCursorDefaultModel({ home = os.homedir(), readFileImpl = readFile } = {}) {
+  try {
+    const config = JSON.parse(await readFileImpl(path.join(home, '.cursor', 'cli-config.json'), 'utf8'));
+    const id = [config?.model?.displayModelId, config?.model?.modelId].find(value => validModelId(value) && value);
+    if (!id) return null;
+    const label = typeof config.model.displayName === 'string' && config.model.displayName.trim() ? config.model.displayName.trim().slice(0, 60) : id;
+    return { id, label, source: 'cursor-config', premium: isCursorPremiumModel(id) };
+  } catch { return null; }
+}
 
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile) }) {
@@ -49,13 +86,13 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
         const command = agentCommand(runtime.executablePath, ['--list-models']);
         const childEnv = { ...env, NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
         const { stdout } = await execFileImpl(command.file, command.args, { cwd: os.tmpdir(), env: childEnv, windowsHide: true, windowsVerbatimArguments: command.windowsVerbatimArguments, timeout: 8000, maxBuffer: 256 * 1024 });
-        models['cursor-agent'] = parseCursorModels(stdout).filter(model => isCursorPremiumModel(model.id));
+        models['cursor-agent'] = groupCursorModels(parseCursorModels(stdout));
       } catch { /* Offline/unavailable catalogs still allow a custom model ID. */ }
     })(),
   ]);
   for (const id of CHAT_RUNTIME_IDS) {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
-    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured });
+    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
   }
   return models;
 }
