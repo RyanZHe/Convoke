@@ -710,10 +710,12 @@ function renderNavigation() {
   for (const c of state.conversations.filter(c => !c.archivedAt)) {
     const button = elem('button', 'nav-item');
     if (c.id === currentRoomId) button.classList.add('active');
-    child(button, 'div', 'nav-icon', c.type === 'group' ? '#' : '✦');
+    const running = state.operations?.some(operation => operation.conversationId === c.id);
+    const icon = child(button, 'div', 'nav-icon' + (running ? ' running' : ' finished'), running ? '●' : '✓');
+    icon.title = running ? 'Running' : 'Finished';
+    icon.setAttribute('aria-hidden', 'true');
     const metadata = child(button, 'div', 'item-meta');
     child(metadata, 'span', 'item-name', c.title);
-    child(metadata, 'span', 'item-sub', 'Conversation');
     button.onclick = () => setRoom(c.id);
     rooms.append(button);
   }
@@ -1134,7 +1136,7 @@ function renderApprovals() {
 async function pollChatProgress() {
   try {
     state = await request('/api/state');
-    renderMessages({ preserveScroll: true }); renderApprovals();
+    renderNavigation(); renderMessages({ preserveScroll: true }); renderApprovals();
     const operation = state.operations?.find(item => item.conversationId === room().id);
     $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : agent.phase === 'discussion' ? 'reading the chat' : 'typing'}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
     if (busy) $('sendButton').disabled = !canInterject();
