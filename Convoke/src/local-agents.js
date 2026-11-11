@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivityTracker, finalizeActivity } from './activity.js';
-import { PROVIDER_CAPABILITIES } from './provider-capabilities.js';
+import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 
 export const CHAT_RUNTIME_IDS = Object.keys(PROVIDER_CAPABILITIES);
 
@@ -18,8 +18,7 @@ export function selectChatRuntime(runtimes, id = 'auto') {
   return runtime;
 }
 
-// Agents that can search the web from Convoke. Cursor's Ask mode rejects its web tools without an
-// interactive approval, and its only override (--force) would also allow shell commands.
+// Native providers that can search. CLI compatibility may have fewer capabilities.
 export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].webSearch));
 
 // Agents that can work inside a project folder. Cursor's only way to write files (--force) also
@@ -53,7 +52,7 @@ function neededForResult(id, event) {
 }
 
 export function agentArguments(id, { webSearch = false, project = null, platform = process.platform } = {}) {
-  if (webSearch && !WEB_SEARCH_RUNTIME_IDS.includes(id)) throw new Error('This agent cannot search the web from Convoke.');
+  if (webSearch && !providerCapabilities({ id, transport: 'cli' })?.webSearch) throw new Error('This agent cannot search the web from Convoke through its CLI connection.');
   if (project) return projectArguments(id, { webSearch, access: project.access, platform });
   // --search is a top-level Codex flag, so it must come before `exec`. Web search needs no per-call approval.
   if (id === 'codex') return [...(webSearch ? ['--search'] : []), 'exec', '--json', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--ignore-user-config', '-'];

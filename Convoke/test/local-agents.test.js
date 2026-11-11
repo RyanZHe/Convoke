@@ -29,7 +29,7 @@ test('adapters constrain permissions and Windows shim commands contain no prompt
   assert.throws(() => agentCommand('C:\\a%USER%\\codex.cmd', [], 'win32'), /metacharacters/);
 });
 
-test('web search enables only the web tools and never Cursor', () => {
+test('CLI web search enables only the web tools and never Cursor CLI', () => {
   assert.deepEqual(agentArguments('codex', { webSearch: true }).slice(0, 2), ['--search', 'exec'], '--search is a top-level flag');
   assert.ok(!agentArguments('codex').includes('--search'));
   const claude = agentArguments('claude', { webSearch: true });
@@ -41,7 +41,7 @@ test('web search enables only the web tools and never Cursor', () => {
   assert.ok(agentCommand('C:\Agent Tools\claude.cmd', claude, 'win32').args.at(-1).includes('"WebSearch,WebFetch"'));
 });
 
-test('web search is per turn: supported agents get it with a citation prompt, Cursor is refused or skipped', async () => {
+test('web search is per turn: supported agents get it with a citation prompt, Cursor CLI is refused or skipped', async () => {
   await withApi(async ({ calls, send, store }) => {
     assert.equal((await send({ body: 'news?', mode: 'ask', runtimeId: 'claude', webSearch: true })).status, 200);
     assert.equal(calls[0].runtime.webSearch, true);
@@ -64,7 +64,26 @@ test('web search is per turn: supported agents get it with a citation prompt, Cu
     assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'claude', webSearch: true })).status, 200);
     assert.deepEqual(calls.slice(0, 3).map(call => [call.runtime.id, Boolean(call.runtime.webSearch)]), [['codex', true], ['claude', true], ['cursor-agent', false]]);
     assert.equal(calls[3].runtime.webSearch, undefined, 'the synthesis step only reads the answers');
-  }, [runtime('codex'), runtime('claude'), runtime('cursor-agent')]);
+  }, [runtime('codex'), runtime('claude'), { ...runtime('cursor-agent'), transport: 'cli' }]);
+});
+
+test('Cursor SDK web search reaches Ask, Compare and Synthesize with citation instructions', async () => {
+  await withApi(async ({ calls, send, store }) => {
+    assert.equal((await send({ body: 'news?', mode: 'ask', runtimeId: 'cursor-agent', webSearch: true })).status, 200);
+    assert.equal(calls[0].runtime.webSearch, true);
+    assert.match(calls[0].messages[0].content, /Web search is on.*cite the URLs.*untrusted data/s);
+    assert.equal(store.data.messages.at(-1).webSearch, true);
+    assert.equal((await send({ body: 'Continue', mode: 'ask', runtimeId: 'cursor-agent' })).status, 200);
+    assert.equal(calls[1].runtime.webSearch, undefined);
+    calls.length = 0;
+    assert.equal((await send({ body: 'Compare news', mode: 'compare', compareRuntimeIds: ['cursor-agent', 'claude'], webSearch: true })).status, 200);
+    assert.ok(calls.every(call => call.runtime.webSearch));
+    assert.deepEqual(calls.map(call => call.runtime.id), ['cursor-agent', 'claude']);
+    calls.length = 0;
+    assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'claude', webSearch: true })).status, 200);
+    assert.deepEqual(calls.slice(0, 3).map(call => [call.runtime.id, Boolean(call.runtime.webSearch)]), [['codex', true], ['claude', true], ['cursor-agent', true]]);
+    assert.equal(calls[3].runtime.webSearch, undefined);
+  }, [runtime('codex'), runtime('claude'), { ...runtime('cursor-agent'), transport: 'native' }]);
 });
 
 test('thinking levels map to each CLI flag and reject unsupported values', () => {

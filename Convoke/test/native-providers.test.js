@@ -72,6 +72,28 @@ test('Cursor SDK uses a private credential store and restores all restrictions o
   assert.ok(events.some(event => event.type === 'cursor-delta'));
 });
 
+test('Cursor SDK restores web permissions on creation and resume and removes them when off', async () => {
+  for (const sessionId of [undefined, 'saved-session']) {
+    for (const webSearch of [true, false]) {
+      let received;
+      const agent = { agentId: 'cursor-session', async send() {
+        return { async *stream() {}, async wait() { return { status: 'finished', result: 'Answer' }; } };
+      }, close() {} };
+      const capture = async (...args) => { received = args.at(-1); return agent; };
+      const sdk = {
+        FileCredentialStore: class { async load() { return { apiKey: 'private-key' }; } },
+        JsonlLocalAgentStore: class {}, tempFs: () => ({ virtual: true }),
+        Agent: { create: capture, resume: capture },
+      };
+      await runCursorSdk({ ...packet, sessionId, runtime: { id: 'cursor-agent', webSearch }, authPath: '/private/auth.json' }, () => {}, sdk);
+      assert.deepEqual(received.tools, webSearch ? ['webSearch', 'webFetch', 'read', 'grep'] : []);
+      assert.deepEqual(received.local.fs, { virtual: true });
+      assert.deepEqual(received.local.settingSources, []);
+      assert.deepEqual(received.mcpServers, {});
+    }
+  }
+});
+
 test('Codex app-server starts or resumes with current permissions and requires turn completion', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-codex-adapter-'));
   const requests = [], launches = [];

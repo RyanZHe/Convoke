@@ -309,7 +309,7 @@ function renderWebSearchToggle() {
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
   const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
   toggle.title = !supported.length
-    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex, Claude, or Antigravity to use web search.`
+    ? `${skipped || 'This agent'} can't search the web through this connection. Choose Codex, Claude, Cursor SDK, or Antigravity to use web search.`
     : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
 }
 $('webSearchToggle').onclick = () => {

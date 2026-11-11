@@ -69,7 +69,10 @@ export async function runCursorSdk(packet, emit, sdk) {
   }
   if (packet.project) throw new Error('Cursor project-folder access is not available in Convoke.');
   const model = { id: !packet.runtime.model || packet.runtime.model === 'auto' ? 'default' : packet.runtime.model };
-  const options = { apiKey, model, tools: [], mcpServers: {}, local: { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] } };
+  // Large web results spill into the SDK's virtual /tmp. Read and Grep can
+  // inspect those results without exposing host files or enabling edits/shell.
+  const tools = packet.runtime.webSearch ? ['webSearch', 'webFetch', 'read', 'grep'] : [];
+  const options = { apiKey, model, tools, mcpServers: {}, local: { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] } };
   const agent = packet.sessionId ? await sdk.Agent.resume(packet.sessionId, options) : await sdk.Agent.create(options);
   try {
     const run = await agent.send(`${packet.systemPrompt}\n\n${packet.prompt}`, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
