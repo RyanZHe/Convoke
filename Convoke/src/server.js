@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, VALID_MODES, newConversation, addMessage, branchConversation } from './core.js';
+import { Store, VALID_MODES, newConversation, newFolder, setConversationFolder, deleteFolder, addMessage, branchConversation } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
@@ -57,6 +57,7 @@ async function readBody(req) {
 }
 function responseState(store, env, { folderPicker = false } = {}) {
   return {
+    folders: store.data.folders || [],
     conversations: store.data.conversations,
     messages: store.data.messages,
     tasks: store.data.tasks,
@@ -461,10 +462,31 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         return respond(res, 200, result);
       }
+      if (req.method === 'POST' && pathname === '/api/folders') {
+        const { name } = await readBody(req);
+        const folder = newFolder(storage.data, name);
+        storage.save();
+        return respond(res, 201, { folder, state: publicState() });
+      }
+      const folderMatch = pathname.match(/^\/api\/folders\/([\w-]+)$/);
+      if (folderMatch && ['PATCH', 'DELETE'].includes(req.method)) {
+        const folder = storage.data.folders.find(item => item.id === folderMatch[1]);
+        if (!folder) return respond(res, 404, { error: 'Folder not found' });
+        if (req.method === 'PATCH') {
+          const { name } = await readBody(req);
+          if (typeof name !== 'string' || !name.trim() || name.trim().length > 80) return respond(res, 400, { error: 'Provide a folder name (max 80 characters)' });
+          folder.name = name.trim();
+        } else {
+          deleteFolder(storage.data, folder.id);
+        }
+        storage.save();
+        return respond(res, 200, { state: getState() });
+      }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title, autoTitle = false } = await readBody(req);
+        const { title, autoTitle = false, folderId = null } = await readBody(req);
         if (autoTitle !== undefined && typeof autoTitle !== 'boolean') throw new Error('autoTitle must be true or false');
-        const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle) });
+        if (folderId !== null && folderId !== undefined && typeof folderId !== 'string') throw new Error('folderId must be a folder id or null');
+        const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle), folderId });
         storage.save();
         return respond(res, 201, { room, state: publicState() });
       }
@@ -476,9 +498,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (req.method === 'PATCH') {
           const hasTitle = payload && Object.hasOwn(payload, 'title');
           const hasArchived = payload && Object.hasOwn(payload, 'archived');
-          if (!hasTitle && !hasArchived) return respond(res, 400, { error: 'Provide a title or archived status' });
+          const hasFolder = payload && Object.hasOwn(payload, 'folderId');
+          if (!hasTitle && !hasArchived && !hasFolder) return respond(res, 400, { error: 'Provide a title, archived status, or folderId' });
           if (hasTitle && (typeof payload.title !== 'string' || !payload.title.trim() || payload.title.trim().length > 80)) return respond(res, 400, { error: 'Provide a title (max 80 characters)' });
           if (hasArchived && typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
+          if (hasFolder && payload.folderId !== null && typeof payload.folderId !== 'string') return respond(res, 400, { error: 'folderId must be a folder id or null' });
           if (hasArchived && runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving this conversation.' });
           if (hasTitle) {
             room.title = payload.title.trim();
@@ -486,6 +510,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             delete room.autoTitle;
           }
           if (hasArchived) room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+          if (hasFolder) setConversationFolder(storage.data, room, payload.folderId);
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
           await providers.reset(room.id);

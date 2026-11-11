@@ -96,7 +96,22 @@ html,body{height:100%;overflow:hidden}
 @media(max-width:700px){.shell{--left-width:64px}.usage-button span{display:none}.chat-header{gap:9px}.header-actions{gap:7px}.usage-button{padding:7px;font-size:10px}.chat-header .room-symbol{display:none}}
 @media(max-height:720px){.thread{padding-block:16px}.composer textarea{min-height:56px;padding-top:10px}.compose-area{padding-top:6px;padding-bottom:8px}.footnote{display:none}}
 
-.archived-rooms{margin-top:20px;min-height:32px}.archived-rooms summary{cursor:pointer;padding:8px 12px;color:#9ca8be;font-size:12px}.archived-rooms summary span{float:right}.danger-button{color:#ffd1d1;background:#65393f}.danger-button:hover{background:#81454d}#deleteRoomDialog p{font-size:13px;line-height:1.6;color:#b8c2d3}.sidebar{overflow-y:auto}.header-actions{flex-wrap:wrap;gap:7px}@media(max-width:700px){.archived-rooms summary{font-size:10px;padding:8px 0}.header-actions .secondary-button{font-size:10px;padding:7px}.chat-header{flex-wrap:wrap}}
+.archived-rooms{margin-top:20px;min-height:32px}.archived-rooms summary{cursor:pointer;padding:8px 12px;color:#9ca8be;font-size:12px}.archived-rooms summary span{float:right}.danger-button{color:#ffd1d1;background:#65393f}.danger-button:hover{background:#81454d}#deleteRoomDialog p,#deleteFolderDialog p{font-size:13px;line-height:1.6;color:#b8c2d3}.sidebar{overflow-y:auto}.header-actions{flex-wrap:wrap;gap:7px}@media(max-width:700px){.archived-rooms summary{font-size:10px;padding:8px 0}.header-actions .secondary-button{font-size:10px;padding:7px}.chat-header{flex-wrap:wrap}}
+.side-section-actions{display:flex;align-items:center;gap:2px}
+.nav-folder{margin:2px 0 6px;border-radius:9px}
+.nav-folder-summary{display:flex;align-items:center;gap:8px;list-style:none;cursor:pointer;border-radius:9px;padding:8px 8px 8px 10px;color:#c3cad8;min-height:36px}
+.nav-folder-summary::-webkit-details-marker{display:none}
+.nav-folder-summary::marker{content:''}
+.nav-folder-summary:hover{background:#202633}
+.nav-folder[open]>.nav-folder-summary{color:#fff}
+.nav-folder-summary .item-name{flex:1;min-width:0;font-size:12px;font-weight:680;letter-spacing:.02em}
+.nav-folder-actions{display:flex;align-items:center;gap:0;opacity:0;transition:opacity .12s ease}
+.nav-folder-summary:hover .nav-folder-actions,.nav-folder-summary:focus-within .nav-folder-actions{opacity:1}
+.nav-folder-action{font-size:14px;padding:2px 6px;line-height:1}
+.nav-folder-list{display:flex;flex-direction:column;gap:3px;padding:2px 0 4px 10px;border-left:1px solid #2c3342;margin:0 0 2px 16px}
+.nav-folder-list .nav-item{min-height:36px;padding:7px 8px}
+.nav-folder-empty{margin:4px 8px 8px;font-size:11px;color:#7f8a9e}
+#moveRoomFolder{width:100%;background:#111720;color:#e7eaf1;border:1px solid #364154;border-radius:7px;padding:8px;font-size:13px}
 
 .picker-field{display:flex;flex-direction:column;gap:5px;min-width:0;flex:0 1 180px}
 .picker-field[hidden]{display:none}
