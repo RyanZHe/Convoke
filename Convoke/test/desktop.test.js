@@ -13,7 +13,7 @@ test('desktop server requires its session token for assets and API access', asyn
       get(base + '/api/state', { headers: { Host: 'untrusted.example', 'X-Convoke-Token': 'private-session' } }, response => { response.resume(); resolve(response.statusCode); }).on('error', reject);
     });
     assert.equal(untrustedStatus, 403);
-    for (const route of ['/', '/api/state']) {
+    for (const route of ['/', '/api/state', '/math.js', '/vendor/katex.js', '/vendor/katex/katex.min.css', '/vendor/katex/fonts/KaTeX_Main-Regular.woff2']) {
       assert.equal((await fetch(base + route)).status, 403);
       assert.equal((await fetch(base + route, { headers: { 'X-Convoke-Token': 'wrong' } })).status, 403);
       const response = await fetch(base + route, { headers: { 'X-Convoke-Token': 'private-session' } });
