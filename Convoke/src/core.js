@@ -23,6 +23,23 @@ export function addMessage(data, conversationId, senderId, body, kind = 'message
   data.messages.push(message);
   return message;
 }
+// Copy history with fresh IDs; provider sessions and task ownership stay with the source.
+export function branchConversation(data, source, messages, title) {
+  const branch = newConversation(data, title.slice(0, 80));
+  for (const key of ['project', 'compareSettings']) {
+    if (source[key]) branch[key] = structuredClone(source[key]);
+  }
+  branch.branchedFromId = source.id;
+  const ids = new Map(messages.map(message => [message.id, randomUUID()]));
+  for (const message of messages) {
+    const copy = { ...structuredClone(message), id: ids.get(message.id), conversationId: branch.id };
+    for (const key of ['replyToId', 'comparisonId', 'retryOfId']) {
+      if (copy[key]) { if (ids.has(copy[key])) copy[key] = ids.get(copy[key]); else delete copy[key]; }
+    }
+    data.messages.push(copy);
+  }
+  return branch;
+}
 export class Store {
   constructor(filename) {
     this.filename = filename;
