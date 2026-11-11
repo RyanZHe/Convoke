@@ -23,13 +23,22 @@ function compareModels(a, b) {
 }
 
 export function selectSynthesisModels(runtimes, catalogs) {
+  const claude = runtimes.find(runtime => runtime.id === 'claude' && runtime.enabled !== false);
+  if (!claude) throw new Error('Synthesize requires Claude Fable for the final answer. Enable Claude and check sign-in in Settings.');
   const participants = runtimes.map(runtime => {
-    const candidates = (catalogs[runtime.id] || []).filter(model => model.id && validModelId(model.id) && !/^(auto|default)$/i.test(model.id));
+    let candidates = (catalogs[runtime.id] || []).filter(model => model.id && validModelId(model.id) && !/^(auto|default)$/i.test(model.id));
+    if (runtime.id === 'cursor-agent') {
+      candidates = candidates.filter(model => /\bgrok\b/i.test(`${model.id} ${model.label || ''}`));
+      if (!candidates.length) throw new Error('Cannot choose the best Cursor Grok model: no Grok model is available. Refresh models or check sign-in in Settings.');
+    }
+    if (runtime.id === 'claude') {
+      candidates = candidates.filter(model => /\bfable\b/i.test(`${model.id} ${model.label || ''}`));
+      if (!candidates.length) throw new Error('Synthesize requires Claude Fable for the final answer. Refresh models or check sign-in in Settings.');
+    }
     const best = [...candidates].sort(compareModels)[0];
     if (!best) throw new Error(`Cannot choose the best ${runtime.name} model: no model catalog is available. Refresh models or check sign-in in Settings.`);
     return { ...runtime, model: best.id };
   });
-  const choice = runtime => catalogs[runtime.id].find(model => model.id === runtime.model);
-  const synthesizer = [...participants].sort((a, b) => compareModels(choice(a), choice(b)))[0];
+  const synthesizer = participants.find(runtime => runtime.id === 'claude');
   return { participants, synthesizer };
 }
