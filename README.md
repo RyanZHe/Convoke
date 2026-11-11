@@ -65,13 +65,14 @@ Use `npm run test:desktop` to check the real desktop renderer and API connection
 
 For browser-based development, `npm run start:web` still serves `http://127.0.0.1:3788`. Its `.local/state.json` is separate from desktop storage after the initial copy.
 
-Chat uses the selected CLI's own authentication. Optional server settings are listed in `.env.example`.
+Chat uses the selected CLI's own authentication. Optional server settings are listed in `Convoke/.env.example`.
 
 Subscription usage follows the account API approach documented by [CodexBar for Claude](https://github.com/steipete/CodexBar/blob/main/docs/claude.md) and [Cursor](https://github.com/steipete/CodexBar/blob/main/docs/cursor.md). Usage readers access existing local sign-in credentials only on the backend and send them only to their provider's HTTPS endpoints, with redirects disabled. Credentials and account identifiers are not sent to the renderer or saved in conversation storage. Claude uses `CLAUDE_CONFIG_DIR/.credentials.json` (default `~/.claude/.credentials.json`), or an explicit `CLAUDE_CODE_OAUTH_TOKEN` override; usage requires the `user:profile` scope. Expired Claude access tokens are renewed automatically through the provider OAuth refresh endpoint when a refresh token is present. A rejected access token gets one renewal attempt. Rotated credentials are saved atomically back to the selected Claude profile, preserving unrelated credential fields and existing permissions; concurrent Convoke renewals are combined and a newer CLI login is not overwritten when detected. Explicit environment-token overrides are never renewed. Revoked or nonrenewable sessions still require claude auth login. This file-based Claude source does not import macOS Keychain credentials.
 
 Cursor's desktop `User/globalStorage/state.vscdb` is opened read-only under `%APPDATA%/Cursor` on Windows, `~/Library/Application Support/Cursor` on macOS, or `$XDG_CONFIG_HOME/Cursor` (default `~/.config/Cursor`) on Linux. The CLI fallback reads `%APPDATA%/cursor/auth.json` or `$XDG_CONFIG_HOME/cursor/auth.json` (default `~/.config/cursor/auth.json`). Expired JWTs are rejected locally. The Windows desktop app can decrypt Cursor safe-storage tokens through Electron; encrypted tokens unavailable to the reader require the CLI sign-in fallback. Browser cookies are not imported. These provider account endpoints may change independently of the CLI; failed reads show recovery instructions.
 
 ```bash
+cd Convoke
 npm start
 ```
 
@@ -81,7 +82,7 @@ Provider references: [Codex non-interactive mode](https://learn.chatgpt.com/docs
 
 ## CI/CD
 
-The [GitHub Actions workflow](../.github/workflows/ci.yml) runs on branch pushes,
+The [GitHub Actions workflow](.github/workflows/ci.yml) runs on branch pushes,
 pull requests, and manual dispatches. It installs from the lockfile and runs
 `npm test` on Windows, macOS, and Linux with Node 24, plus Linux with Node 22.
 After tests pass, Windows and macOS runners execute `npm run test:desktop` and
@@ -122,6 +123,6 @@ updates. Repository branch protection can require the test and desktop checks.
 
 - Local single-user development prototype only. No auth, access-control lists, or production database. Live progress is polled from the local server several times a second rather than pushed. Bind only to loopback; do not expose it publicly.
 
-Product design and build plan: [docs/PRODUCT.md](docs/PRODUCT.md).
+Product design and build plan: [Convoke/docs/PRODUCT.md](Convoke/docs/PRODUCT.md).
 
 Native interface references: [Codex app-server](https://learn.chatgpt.com/docs/app-server), [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript), and [Cursor SDK](https://cursor.com/docs/sdk/typescript).
