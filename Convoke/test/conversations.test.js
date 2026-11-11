@@ -41,7 +41,44 @@ test('archive, restore, and deletion persist and clean up only the selected conv
   } finally { await new Promise(resolve => app.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('running conversations cannot be archived or deleted', async () => {
+test('renaming persists, validates titles, and preserves conversation contents and archive status', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-rename-'));
+  const filename = path.join(dir, 'state.json');
+  const store = new Store(filename);
+  store.data = seededData(); store.save();
+  const original = new Store(filename).data;
+  const app = createApp({ store, env: {} });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + app.address().port + '/api/conversations/';
+  const patch = (body, id = 'test-room') => fetch(base + id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await patch({ title: 'Renamed' }, 'missing')).status, 404);
+    for (const title of ['', '   ', 'x'.repeat(81), null, 42, {}, []]) {
+      assert.equal((await patch({ title })).status, 400);
+    }
+    assert.equal((await patch({})).status, 400);
+    assert.equal((await patch({ title: 'Valid', archived: 'yes' })).status, 400);
+    assert.equal((await patch({ title: ' ', archived: true })).status, 400);
+    assert.deepEqual(new Store(filename).data, original);
+    const response = await patch({ title: '  Architecture review  ' });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).state.conversations[0].title, 'Architecture review');
+    let saved = new Store(filename).data;
+    assert.deepEqual(saved.conversations[0], { ...original.conversations[0], title: 'Architecture review' });
+    assert.deepEqual(saved.conversations[1], original.conversations[1]);
+    assert.deepEqual(saved.messages, original.messages);
+    assert.deepEqual(saved.tasks, original.tasks);
+    assert.equal((await patch({ archived: true })).status, 200);
+    const archivedAt = store.data.conversations[0].archivedAt;
+    const title = 'x'.repeat(80);
+    assert.equal((await patch({ title })).status, 200);
+    saved = new Store(filename).data;
+    assert.equal(saved.conversations[0].title, title);
+    assert.equal(saved.conversations[0].archivedAt, archivedAt);
+  } finally { await new Promise(resolve => app.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('running conversations can be renamed but cannot be archived or deleted', async () => {
   let finish, started;
   const began = new Promise(resolve => { started = resolve; });
   const pending = new Promise(resolve => { finish = resolve; });
@@ -52,6 +89,12 @@ test('running conversations cannot be archived or deleted', async () => {
   const reply = fetch(base + '/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'Hello', runtimeId: 'codex' }) });
   try {
     await Promise.race([began, reply.then(async response => { throw new Error('Reply ended before runner started: ' + await response.text()); })]);
+    const renamed = await fetch(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Running conversation' }) });
+    assert.equal(renamed.status, 200);
+    assert.equal(store.data.conversations[0].title, 'Running conversation');
+    const combined = await fetch(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'Blocked', archived: true }) });
+    assert.equal(combined.status, 409);
+    assert.equal(store.data.conversations[0].title, 'Running conversation');
     for (const method of ['PATCH', 'DELETE']) {
       const response = await fetch(base, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'PATCH' ? JSON.stringify({ archived: true }) : undefined });
       assert.equal(response.status, 409);
