@@ -1032,18 +1032,34 @@ async function saveProject(project) {
     return true;
   } catch (error) { toast(error.message); return false; }
 }
+let projectSource = 'local';
+function setProjectSource(source) {
+  projectSource = source === 'git' ? 'git' : 'local';
+  $('projectSourceLocal').setAttribute('aria-pressed', String(projectSource === 'local'));
+  $('projectSourceGit').setAttribute('aria-pressed', String(projectSource === 'git'));
+  $('projectLocalFields').hidden = projectSource !== 'local';
+  $('projectGitFields').hidden = projectSource !== 'git';
+  $('projectPath').required = projectSource === 'local';
+  $('projectGitUrl').required = projectSource === 'git';
+  const project = room()?.project;
+  $('saveProject').textContent = projectSource === 'git' ? 'Clone & use' : project ? 'Save' : 'Use folder';
+}
 function openProjectDialog() {
   const project = room()?.project; if (busy || !room()) return;
   $('projectPath').value = project?.path || '';
+  $('projectGitUrl').value = '';
+  $('projectGitBranch').value = '';
   for (const input of document.querySelectorAll('[name="projectAccess"]')) input.checked = input.value === (project?.access || 'read');
   $('browseProject').hidden = !state.capabilities.folderPicker;
   $('detachProject').hidden = !project;
-  $('saveProject').textContent = project ? 'Save' : 'Use folder';
+  setProjectSource('local');
   $('projectDialog').showModal();
   $('projectPath').focus();
 }
 $('projectChip').onclick = openProjectDialog;
 $('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog').close();
+$('projectSourceLocal').onclick = () => { setProjectSource('local'); $('projectPath').focus(); };
+$('projectSourceGit').onclick = () => { setProjectSource('git'); $('projectGitUrl').focus(); };
 $('browseProject').onclick = async () => {
   $('browseProject').disabled = true;
   try { const picked = await request('/api/project/pick', { method: 'POST', body: '{}' }); if (picked.path) $('projectPath').value = picked.path; }
@@ -1054,6 +1070,18 @@ $('detachProject').onclick = async () => { if (await saveProject(null)) $('proje
 $('projectForm').addEventListener('submit', async event => {
   event.preventDefault();
   const access = document.querySelector('[name="projectAccess"]:checked')?.value || 'read';
+  if (projectSource === 'git') {
+    const url = $('projectGitUrl').value.trim();
+    const branch = $('projectGitBranch').value.trim();
+    if (!url) { $('projectGitUrl').reportValidity(); return; }
+    $('saveProject').disabled = true;
+    try {
+      const cloned = await request('/api/project/clone', { method: 'POST', body: JSON.stringify({ url, ...(branch ? { branch } : {}) }) });
+      if (await saveProject({ path: cloned.path, access })) $('projectDialog').close();
+    } catch (error) { toast(error.message); }
+    finally { $('saveProject').disabled = false; }
+    return;
+  }
   if (await saveProject({ path: $('projectPath').value.trim(), access })) $('projectDialog').close();
 });
 function render() {
