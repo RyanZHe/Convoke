@@ -282,6 +282,8 @@ async function openWindow() {
         const card = document.querySelector('.usage-card[data-usage-agent="' + id + '"]');
         if (card.querySelector('progress')?.value !== expected || !card.textContent.includes('account usage')) throw new Error('Direct subscription quota did not render for ' + id);
       }
+      const googleQuota = document.querySelector('.usage-card[data-usage-agent="antigravity"]');
+      if (!googleQuota || !googleQuota.textContent.includes('Enable Antigravity')) throw new Error('Google quota availability did not render');
       document.getElementById('toggleUsage').click();
       document.getElementById('toggleInfo').click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');

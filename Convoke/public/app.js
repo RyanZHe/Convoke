@@ -53,6 +53,14 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 let planUsage = [];
 let usageTask;
+let usageRefreshPending = false;
+let usageGeneration = 0;
+function refreshAccountUsage(runtimeId) {
+  usageGeneration++;
+  planUsage = planUsage.map(agent => agent.runtimeId === runtimeId ? { runtimeId, windows: [], status: 'unavailable', reason: 'Checking connected account...' } : agent);
+  renderPlanUsage();
+  loadPlanUsage(true);
+}
 function renderPlanUsage() {
   const cards = $('planUsageCards'); cards.replaceChildren();
   for (const agent of planUsage) {
@@ -86,15 +94,20 @@ function renderPlanUsage() {
   $('usageSummary').textContent = reached ? `${chatRuntimeNames[reached.runtimeId]} · Limit reached` : mostUsed ? `${chatRuntimeNames[mostUsed.runtimeId]} ${Math.round(mostUsed.usedPercent)}%${mostUsed.stale ? ' · stale' : ''}` : planUsage.length ? 'Unavailable' : 'Checking…';
 }
 function loadPlanUsage(refresh = false) {
-  if (usageTask) return usageTask;
+  if (usageTask) { usageRefreshPending ||= refresh; return usageTask; }
+  const generation = usageGeneration;
   $('refreshPlanUsage').disabled = true;
   usageTask = (async () => {
     try {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
+      if (generation !== usageGeneration) return;
       planUsage = result.agents; renderPlanUsage();
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     } catch { $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; $('usageSummary').textContent = 'Unavailable'; }
-    finally { $('refreshPlanUsage').disabled = false; usageTask = null; }
+    finally {
+      $('refreshPlanUsage').disabled = false; usageTask = null;
+      if (usageRefreshPending) { usageRefreshPending = false; loadPlanUsage(true); }
+    }
   })();
   return usageTask;
 }
@@ -1220,8 +1233,8 @@ function renderRuntimeSettings() {
       select.value = runtime.transport || 'native';
       child(field, 'small', '', 'Native Ask sessions remember earlier turns. Compare always starts independently. Save changes to apply a different connection.');
     }
-    if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => loadChatModels() });
-    if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
+    if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
+    if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); refreshAccountUsage(runtime.id); } });
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
       const modelField = child(card, 'label', 'settings-field runtime-model');
       child(modelField, 'span', '', 'Chat model');
@@ -1273,7 +1286,7 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
   runtimeLoading = true; $('saveRuntimeSettings').disabled = true; $('scanRuntimes').disabled = true;
   try {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });
-    renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); $('settingsStatus').textContent = 'Runtime preferences saved.';
+    renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); planUsage = []; usageGeneration++; renderPlanUsage(); loadPlanUsage(true); $('settingsStatus').textContent = 'Runtime preferences saved.';
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });

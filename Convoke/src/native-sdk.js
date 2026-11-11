@@ -24,7 +24,7 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
       const consume = line => {
         let value; try { value = JSON.parse(line); } catch { return; }
         if (value.type === 'result') result = value.result;
-        else if (value.type === 'error') failure = new Error(value.message);
+        else if (value.type === 'error') failure = Object.assign(new Error(value.message), { code: value.code, accountKey: value.accountKey });
         else if (value.type === 'metadata') options.onMetadata?.({ model: value.model });
         else if (value.type === 'login-url') options.onLoginUrl?.(value.url);
         else if (value.type === 'rate-limit') { rateLimitEvents.push(value.event); options.onMetadata?.({ rateLimitEvent: value.event }); }

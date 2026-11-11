@@ -5,6 +5,7 @@ import os from 'node:os';
 import { providerCapabilities } from './provider-capabilities.js';
 import { createCodexProvider } from './native-codex.js';
 import { createSdkProvider } from './native-sdk.js';
+import { quotaCredentialIdentity } from './native-quota.js';
 
 export const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
 
@@ -108,6 +109,7 @@ export function createProviderHub({ store, env = process.env, root = providerDat
       await mkdir(root, { recursive: true, mode: 0o700 });
       return sdk.execute({ action, runtime: { id: 'cursor-agent' }, cwd: root, authPath: path.join(root, 'cursor-auth.json') }, { env, onLoginUrl, signal, timeoutMs: action === 'login' ? 5 * 60000 : 30000 });
     },
+    cursorUsageIdentity() { return quotaCredentialIdentity(env.CURSOR_API_KEY ? [] : [path.join(root, 'cursor-auth.json')], JSON.stringify([env.CURSOR_API_KEY || 'stored-sdk-key', env.CURSOR_BACKEND_URL || ''])); },
     async codexAccount(action, runtime, onLoginUrl, signal) {
       if (['login', 'logout'].includes(action) && active) throw new Error('Wait for running replies before changing provider sign-in.');
       await mkdir(root, { recursive: true, mode: 0o700 });

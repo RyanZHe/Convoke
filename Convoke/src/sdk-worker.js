@@ -1,6 +1,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readCursorSdkQuota } from './native-quota.js';
 const privateValues = new Set();
+let quotaRequest = false;
 
 // SDKs run in a separate process so environment, credentials and cancellation stay isolated.
 export function claudeSdkOptions(packet, env = process.env) {
@@ -59,6 +61,7 @@ export async function runCursorSdk(packet, emit, sdk) {
     return { status: 'logged-in' };
   }
   if (packet.action === 'logout') { await sdk.Cursor.auth.logout({ store }); return { status: process.env.CURSOR_API_KEY ? 'environment' : 'logged-out' }; }
+  if (packet.action === 'usage') return readCursorSdkQuota({ apiKey, backendUrl: process.env.CURSOR_BACKEND_URL || (!process.env.CURSOR_API_KEY ? credential?.backendUrl : undefined) });
   if (!apiKey) throw new Error('Sign in to Cursor SDK in Settings, or set CURSOR_API_KEY. The Cursor CLI login is separate.');
   if (packet.action === 'models') {
     const models = await sdk.Cursor.models.list({ apiKey });
@@ -81,6 +84,7 @@ async function main() {
   let input = '';
   for await (const chunk of process.stdin) { input += chunk; if (Buffer.byteLength(input) > 32 * 1024 * 1024) throw new Error('Provider input exceeded the limit.'); }
   const packet = JSON.parse(input);
+  quotaRequest = packet.action === 'usage';
   const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
   // Library diagnostics belong on stderr, never on the structured result stream.
   console.log = console.warn = (...values) => process.stderr.write(values.map(String).join(' ').slice(0, 2000) + '\n');
@@ -91,10 +95,13 @@ async function main() {
   await new Promise(resolve => process.stdout.write('', resolve));
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  main().then(() => process.exit(0), error => {
+  // The SDK's native handles and fetch's Windows handles need normal shutdown
+  // after a quota probe; forced exit can assert in libuv after emitting a result.
+  main().then(() => { if (quotaRequest) process.exitCode = 0; else process.exit(0); }, error => {
     let message = String(error.message || 'SDK request failed.').slice(0, 700);
     for (const value of privateValues) message = message.split(value).join('[redacted]');
     for (const [key, value] of Object.entries(process.env)) if (/(KEY|TOKEN|SECRET|PASSWORD)$/i.test(key) && value?.length > 8) message = message.split(value).join('[redacted]');
-    process.stdout.write(JSON.stringify({ type: 'error', message }) + '\n', () => process.exit(1));
+    const quotaError = ['credentials', 'auth', 'network', 'rate_limit', 'response'].includes(error.code) ? { code: error.code, ...(/^[a-f0-9]{64}$/.test(error.accountKey || '') ? { accountKey: error.accountKey } : {}) } : {};
+    process.stdout.write(JSON.stringify({ type: 'error', message, ...quotaError }) + '\n', () => { if (quotaRequest) process.exitCode = 1; else process.exit(1); });
   });
 }
