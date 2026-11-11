@@ -205,7 +205,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       const visibleModes = () => [...document.querySelectorAll('#modeSwitch [data-mode]')].filter(button => !button.hidden).map(button => button.dataset.mode);
       [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Chat').click();
       if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Direct conversation did not open');
-      if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion"]') throw new Error('Direct conversation modes missing');
+      if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion","discuss"]') throw new Error('Direct conversation modes missing');
       for (const company of ['openai', 'claude', 'cursor']) {
         const image = new Image(); image.src = '/icons/' + company + '.svg';
         await image.decode();
@@ -277,6 +277,21 @@ Also \(x_i^2\) and \[y = x + 1\].
       for (const column of columns) {
         if (!column.querySelector('.model-label').textContent.includes('test-model-')) throw new Error('Response model missing');
       }
+      document.querySelector('[data-mode="discuss"]').click();
+      if (!document.getElementById('singleAgentPicker').hidden || document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Discuss does not show its participants');
+      if (!document.getElementById('modeHint').textContent.includes('@codex, @claude, @cursor or @all')) throw new Error('Discuss does not explain mentions');
+      document.getElementById('draft').value = '@claude discussion smoke request';
+      document.getElementById('composerForm').requestSubmit();
+      await waitFor(() => [...document.querySelectorAll('.typing-status')].some(node => node.textContent.includes('is reading the chat')) && !document.getElementById('sendButton').disabled, 'A running discussion did not keep the composer open');
+      document.getElementById('draft').value = 'Second discussion message';
+      document.getElementById('composerForm').requestSubmit();
+      await waitFor(() => document.getElementById('messages').textContent.includes('Second discussion message'), 'Message sent during a discussion was not added');
+      await waitFor(() => document.getElementById('operationState').hidden, 'Discussion did not finish');
+      const discussion = [...document.querySelectorAll('#messages > .message')].map(node => node.textContent);
+      if (discussion.filter(text => text.includes('Desktop discussion reply from claude')).length !== 1) throw new Error('Mentioned agent did not reply once in the chat');
+      if (discussion.some(text => text.includes('[pass]')) || discussion.some(text => text.includes('Desktop discussion reply from codex'))) throw new Error('Silent agents were shown as replies');
+      if (!document.querySelector('.read-by')?.textContent.includes('Seen by')) throw new Error('Silent agents were not listed as readers');
+      document.querySelector('[data-mode="compare"]').click();
       document.querySelector('[aria-label="Remove Claude from comparison"]').click();
       document.querySelector('[aria-label="Remove Cursor from comparison"]').click();
       if (!document.getElementById('sendButton').disabled) throw new Error('Compare allows fewer than two agents');
@@ -559,7 +574,12 @@ if (!app.requestSingleInstanceLock()) {
         readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),
         discoverChatModelsImpl: async () => ({ codex: [{ id: 'test-codex-choice', label: 'Test Codex model' }], claude: [{ id: 'sonnet', label: 'Sonnet' }], 'cursor-agent': [{ id: 'test-cursor-choice', label: 'Test Cursor model' }] }),
         detectRuntimesImpl: async () => ({ platform: process.platform, scannedAt: new Date().toISOString(), runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), installed: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), selected: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), executablePath: ['codex', 'claude', 'cursor-agent'].includes(runtime.id) ? process.execPath : null, configuredPath: '' })) }),
-        runLocalAgentImpl: async ({ runtime, onMetadata }) => {
+        runLocalAgentImpl: async ({ runtime, messages, onMetadata }) => {
+          // In a discussion the stub agents stay silent unless they are mentioned.
+          if (messages[0].content.includes('group chat')) {
+            await new Promise(resolve => setTimeout(resolve, 700));
+            return { content: messages[1].content.includes('must reply') ? `Desktop discussion reply from ${runtime.id}` : '[pass]', runtimeId: runtime.id, runtimeName: runtime.name };
+          }
           const model = runtime.model ? runtime.id === 'codex' ? null : runtime.model : `test-model-${runtime.id}`;
           if (model) onMetadata?.({ model });
           await new Promise(resolve => setTimeout(resolve, { codex: 1400, claude: 2400, 'cursor-agent': 3300 }[runtime.id]));

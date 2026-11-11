@@ -25,6 +25,11 @@ installWindowControls();
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
+// Compare and Discuss both send to a chosen list of agents, each with its own model.
+const multiAgent = () => currentMode === 'compare' || currentMode === 'discuss';
+const MENTION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
+// A running discussion keeps the composer open: a new message joins the chat the agents are reading.
+const canInterject = () => busy && currentMode === 'discuss' && Boolean(state?.operations?.some(operation => operation.conversationId === room()?.id && operation.mode === 'discuss' && operation.accepting));
 let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
@@ -104,7 +109,7 @@ function renderPlanUsage() {
     if (agent.stale) child(card, 'p', 'usage-stale', agent.reason);
     if (agent.updatedAt) child(card, 'small', 'usage-source', `${agent.source || 'Agent report'} · ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
   }
-  const selectedIds = currentMode === 'compare' && state ? compareAgentIds() : [chatRuntimeId === 'auto' ? chatRuntimes.find(r => r.enabled)?.id || 'codex' : chatRuntimeId];
+  const selectedIds = multiAgent() && state ? compareAgentIds() : [chatRuntimeId === 'auto' ? chatRuntimes.find(r => r.enabled)?.id || 'codex' : chatRuntimeId];
   const relevant = planUsage.filter(agent => selectedIds.includes(agent.runtimeId));
   const reached = relevant.find(agent => agent.windows.some(window => window.limitStatus === 'rejected'));
   const known = relevant.flatMap(agent => agent.windows.filter(window => window.usedPercent !== null).map(window => ({ ...window, runtimeId: agent.runtimeId, stale: agent.stale || window.resetsAt && Date.parse(window.resetsAt) <= Date.now() })));
@@ -151,7 +156,7 @@ let autoRouteSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoRouteSelections = saved; } catch {}
 // The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
 function autoRoute() {
-  if (!state || currentMode === 'compare' || autoRouteSelections[room()?.id] !== true) return null;
+  if (!state || multiAgent() || autoRouteSelections[room()?.id] !== true) return null;
   return routePreset(modelPresets(), $('draft').value);
 }
 function chatEffort(id, roomId = room()?.id) {
@@ -299,7 +304,7 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (
 const webSearchOn = () => webSearchSelections[room()?.id] === true;
 // Which agents in the current mode would search: the resolved agent, or every supporting agent in a comparison.
 function webSearchTargets() {
-  const ids = currentMode === 'compare' ? compareAgentIds() : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
+  const ids = multiAgent() ? compareAgentIds() : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
   return { supported: ids.filter(id => WEB_SEARCH_AGENTS.includes(id)), unsupported: ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)) };
 }
 function renderWebSearchToggle() {
@@ -528,7 +533,8 @@ window.addEventListener('resize', () => {
 });
 function renderCompareAgents() {
   if (!room()) return;
-  const comparing = currentMode === 'compare';
+  const comparing = multiAgent();
+  const discussing = currentMode === 'discuss';
   $('singleAgentPicker').hidden = currentMode !== 'ask';
   $('modelPill').hidden = currentMode !== 'ask';
   if (currentMode !== 'ask' || busy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
@@ -639,10 +645,10 @@ function renderCompareAgents() {
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
-  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? 'Add at least two agents to compare their answers.' : `${ids.length} agents will respond side by side.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
   $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
-  $('sendButton').disabled = busy || comparing && (ids.length < 2 || missing) || projectBlocked();
+  $('sendButton').disabled = busy && !canInterject() || comparing && (ids.length < 2 || missing) || projectBlocked();
   renderPlanUsage();
 }
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
@@ -676,7 +682,8 @@ async function createFromDraft(body) {
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
   return created.id;
 }
-function defaultMode() { return 'ask'; }
+// A conversation that was last used as a group chat reopens as one.
+function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
 function setRoom(id) {
   if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: false, right: false };
@@ -773,9 +780,11 @@ function typingCard(parent, agent, waiting = false) {
   child(inner, 'div', 'message-name', chatRuntimeNames[agent.runtimeId] || agent.runtimeName);
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
-  if (agent.activity?.entries.some(entry => entry.kind !== 'thinking')) activityList(inner, agent.activity.entries, { live: true });
+  // In a discussion an agent may answer with the pass marker; that is not shown as a draft reply.
+  const entries = (agent.activity?.entries || []).filter(entry => !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
+  if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true });
   const asking = agent.approvals?.length > 0;
-  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : 'typing'}`);
+  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : agent.phase === 'discussion' ? 'reading the chat' : 'typing'}`);
   if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
   return card;
 }
@@ -863,6 +872,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     }
     const bubble = child(inner, 'div', 'bubble');
     bubble.append(renderMarkdown(msg.body));
+    if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
       for (const [action, label, title] of [
@@ -902,7 +912,7 @@ function renderMessages({ preserveScroll = false } = {}) {
 }
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
-  const comparing = currentMode === 'compare';
+  const comparing = multiAgent();
   const ids = currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : comparing ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
   for (const id of ids) {
     const agent = chatRuntimes.find(r => r.id === id);
@@ -919,7 +929,8 @@ function renderModes() {
   $('roomSubtitle').hidden = true;
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model' };
+  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
+  $('draft').placeholder = currentMode === 'discuss' ? 'Message the group… @mention an agent to require a reply' : 'Message your agent…';
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   renderCompareAgents();
@@ -1069,7 +1080,7 @@ $('deleteRoomForm').onsubmit = async event => {
   finally { conversationMutation = false; $('confirmDeleteRoom').disabled = false; render(); }
 };
 function setBusy(value, message = '') {
-  busy = value; $('sendButton').disabled = value; $('addRoom').disabled = value;
+  busy = value; $('sendButton').disabled = value && !canInterject(); $('addRoom').disabled = value;
   $('chatRuntime').disabled = value;
   $('operationState').hidden = !value;
   $('operationText').textContent = message;
@@ -1125,7 +1136,8 @@ async function pollChatProgress() {
     state = await request('/api/state');
     renderMessages({ preserveScroll: true }); renderApprovals();
     const operation = state.operations?.find(item => item.conversationId === room().id);
-    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : 'typing'}`).join(' · ') : 'Preparing response…';
+    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : agent.phase === 'discussion' ? 'reading the chat' : 'typing'}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
+    if (busy) $('sendButton').disabled = !canInterject();
   } catch { /* The submit request reports connection errors. */ }
 }
 // Stopping closes the request; the server ends the agent process when its client disconnects.
@@ -1133,8 +1145,15 @@ let runAbort;
 $('stopRun').onclick = () => { $('stopRun').disabled = true; $('operationText').textContent = 'Stopping…'; runAbort?.abort(); };
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
-  const body = $('draft').value.trim(); if (!body || busy || !room() || room().archivedAt) return;
-  if (currentMode === 'compare') {
+  const body = $('draft').value.trim(); if (!body || !room() || room().archivedAt) return;
+  if (busy) {
+    if (!canInterject()) return;
+    $('draft').value = '';
+    try { await request(`/api/conversations/${room().id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss' }) }); renderMessages(); }
+    catch (error) { if (!$('draft').value) $('draft').value = body; toast(error.message); }
+    return;
+  }
+  if (multiAgent()) {
     for (const input of document.querySelectorAll('.compare-custom-model:not([hidden])')) {
       if (!validModelId(input.value.trim())) { input.setCustomValidity('Enter a valid model ID.'); input.reportValidity(); return; }
     }
@@ -1156,13 +1175,14 @@ $('composerForm').addEventListener('submit', async event => {
   const model = mode === 'ask' ? chatModel() : '';
   const effort = mode === 'ask' ? chatEffort(resolvedRuntime()?.id) : '';
   const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
-  const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
-  const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
-  const compareEfforts = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
-  if (mode === 'compare' && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
+  const multi = mode === 'compare' || mode === 'discuss';
+  const compareRuntimeIds = multi ? compareAgentIds() : undefined;
+  const compareModels = multi ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
+  const compareEfforts = multi ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
+  if (multi && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
+  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : mode === 'discuss' ? 'Starting the discussion…' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
   $('draft').value = '';
   await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts }, working);
 });
