@@ -58,6 +58,15 @@ test('missing model catalogs leave defaults/custom entry available without inven
   assert.deepEqual(parseCursorModels('Please sign in\nError: catalog unavailable\n'), []);
 });
 
+test('automatic selection excludes saved custom models from an unavailable catalog', async () => {
+  const models = await discoverChatModels({
+    runtimes: [{ id: 'codex', model: 'saved-cheap-model' }],
+    includeConfigured: false,
+    readFileImpl: async () => { throw new Error('No cache'); },
+  });
+  assert.deepEqual(models.codex, []);
+});
+
 test('comparison model IDs validate before reaching a CLI', () => {
   assert.deepEqual(validateCompareModels({ codex: 'test-model', claude: '' }, ['codex', 'claude']), { codex: 'test-model', claude: '' });
   for (const invalid of [null, [], { unknown: 'test' }, { codex: '--bad & command' }, { codex: 1 }, { codex: 'x'.repeat(151) }]) {
