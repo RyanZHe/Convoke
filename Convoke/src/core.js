@@ -8,10 +8,26 @@ export function seededData() {
   return { version: 1, starterConversationsRemoved: true, conversations: [], messages: [], tasks: [] };
 }
 
-export function newConversation(data, title) {
+// Provisional title from the first user message until an agent generates a better one.
+export function titleFromMessage(body) {
+  const firstLine = String(body || '').split('\n').find(line => line.trim())?.trim() || 'New chat';
+  return firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
+}
+
+// Agents often wrap titles in quotes or add a trailing period; keep a short plain label.
+export function sanitizeGeneratedTitle(text, fallback = 'New chat') {
+  let title = String(text || '').split('\n').find(line => line.trim())?.trim() || '';
+  title = title.replace(/^["'«»“”‘’]+|["'«»“”‘’]+$/g, '').replace(/^Title:\s*/i, '').trim();
+  title = title.replace(/[.!?…]+$/u, '').trim();
+  if (!title) title = fallback;
+  if (title.length > 80) title = title.slice(0, 77).trimEnd() + '…';
+  return title || fallback;
+}
+
+export function newConversation(data, title, { autoTitle = false } = {}) {
   const cleanTitle = String(title || '').trim();
   if (!cleanTitle || cleanTitle.length > 80) throw new Error('Provide a title (max 80 characters)');
-  const room = { id: randomUUID(), type: 'chat', title: cleanTitle, createdAt: new Date().toISOString() };
+  const room = { id: randomUUID(), type: 'chat', title: cleanTitle, createdAt: new Date().toISOString(), ...(autoTitle ? { autoTitle: true } : {}) };
   data.conversations.push(room);
   return room;
 }

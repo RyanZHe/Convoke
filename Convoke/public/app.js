@@ -683,9 +683,10 @@ function room() { return currentRoomId !== DRAFT_ID && state.conversations.find(
 // Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
 async function createFromDraft(body) {
   const draft = draftRoom();
+  // Show a provisional title immediately; the server replaces it with an agent-generated title after the first reply.
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
-  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title }) });
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true }) });
   for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];

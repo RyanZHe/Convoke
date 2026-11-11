@@ -18,6 +18,7 @@ import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.j
 import { createAntigravity, antigravityRoot } from './antigravity.js';
 import { createProviderHub } from './provider-hub.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
+import { generateConversationTitle } from './titles.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -461,8 +462,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, result);
       }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title } = await readBody(req);
-        const room = newConversation(storage.data, title);
+        const { title, autoTitle = false } = await readBody(req);
+        if (autoTitle !== undefined && typeof autoTitle !== 'boolean') throw new Error('autoTitle must be true or false');
+        const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle) });
         storage.save();
         return respond(res, 201, { room, state: publicState() });
       }
@@ -478,7 +480,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           if (hasTitle && (typeof payload.title !== 'string' || !payload.title.trim() || payload.title.trim().length > 80)) return respond(res, 400, { error: 'Provide a title (max 80 characters)' });
           if (hasArchived && typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
           if (hasArchived && runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving this conversation.' });
-          if (hasTitle) room.title = payload.title.trim();
+          if (hasTitle) {
+            room.title = payload.title.trim();
+            // A manual rename stops future automatic title updates.
+            delete room.autoTitle;
+          }
           if (hasArchived) room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
@@ -617,13 +623,32 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         runningRooms.add(room.id);
         const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [], ...(mode === 'discuss' ? { accepting: true, requestOptions } : {}) };
         operations.set(room.id, operation);
+        const refreshTitle = async () => {
+          if (!room.autoTitle || synthesisRetry) return;
+          try {
+            await generateConversationTitle({
+              store: storage,
+              roomId: room.id,
+              body,
+              runtimeId: multiAgent ? 'auto' : runtimeId,
+              detectRuntimesImpl,
+              runLocalAgent: runLocalAgentImpl || runAgent,
+              env,
+              signal: controller.signal,
+            });
+          } catch {
+            // Keep the provisional title from the first message.
+          }
+        };
         try {
           await executeMode({ store: storage, env, room, body, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: runLocalAgentImpl || runAgent, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry });
           operations.delete(room.id);
+          await refreshTitle();
           return respond(res, 200, { state: publicState() });
         } catch (err) {
           operations.delete(room.id);
           saveReply(storage, room.id, 'system', `Operation not completed: ${err.message}`, 'error');
+          await refreshTitle();
           return respond(res, 424, { error: err.message, state: publicState() });
         } finally {
           runningRooms.delete(room.id);
