@@ -124,10 +124,14 @@ test('SDK worker handles fragmented streaming and cancellation without returning
   const fixture = path.join(directory, 'worker.cjs');
   await writeFile(fixture, `let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
     const p=JSON.parse(input);const emit=e=>process.stdout.write(JSON.stringify(e)+'\\n');
-    emit({type:'cursor-delta',update:{type:'thinking-delta',text:'Thinking'}});
-    emit({type:'cursor-activity',event:{type:'thinking',text:'Thinking'}});
-    emit({type:'cursor-delta',update:{type:'text-delta',text:'Hello'}});
-    emit({type:'cursor-activity',event:{type:'assistant',message:{content:[{type:'text',text:'Hello'}]}}});
+    const chunk=(thinking,text)=>{
+      emit({type:'cursor-delta',update:{type:thinking?'thinking-delta':'text-delta',text}});
+      emit({type:'cursor-activity',event:thinking?{type:'thinking',text}:{type:'assistant',message:{content:[{type:'text',text}]}}});
+    };
+    for(const text of ['I',' will answer',' briefly.'])chunk(true,text);
+    emit({type:'cursor-activity',event:{type:'thinking',text:'',thinking_duration_ms:5}});
+    chunk(false,'Hel');chunk(false,'lo');
+    chunk(true,'Then');chunk(true,' more.');
     if(p.prompt==='hang'){setInterval(()=>{},1000);return;}
     const result=JSON.stringify({type:'result',result:{content:'Hello',sessionId:'worker-session'}})+'\\n';
     process.stdout.write(result.slice(0,9));setTimeout(()=>process.stdout.write(result.slice(9)),10);
@@ -138,8 +142,7 @@ test('SDK worker handles fragmented streaming and cancellation without returning
     const options = { runtime: { id: 'cursor-agent' }, cwd: directory, env: process.env, prompt: 'literal', onActivity: activity => { live = activity; } };
     const result = await provider.sendTurn(options);
     assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'worker-session');
-    assert.equal(live.entries.filter(entry => entry.kind === 'thinking').length, 1);
-    assert.equal(live.entries.filter(entry => entry.kind === 'text').length, 1);
+    assert.deepEqual(live.entries.map(({ kind, text }) => [kind, text]), [['thinking', 'I will answer briefly.'], ['text', 'Hello'], ['thinking', 'Then more.']]);
     const controller = new AbortController();
     const pending = provider.sendTurn({ ...options, prompt: 'hang', signal: controller.signal });
     setTimeout(() => controller.abort(), 100);
