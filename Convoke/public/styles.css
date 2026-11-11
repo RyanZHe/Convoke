@@ -253,6 +253,7 @@ html.desktop-frame .inspector{padding-top:0}
 html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);padding-right:104px}
 
 /* Prompt actions stay visible for pointer, touch, and keyboard users. */
+.read-by{font-size:10px;color:#7f8ba0;line-height:1.6;margin-top:6px}
 .prompt-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 #editPromptDialog .room-form{width:min(640px,90vw)}
 #editPromptBody{width:100%;max-height:50vh;resize:vertical;background:#111720;border:1px solid #414b5d;color:#e7eaf0;padding:12px;border-radius:8px;font:inherit;line-height:1.6}

@@ -46,7 +46,7 @@
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
         <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>
         <p class="settings-help" id="scanStatus" role="status" aria-live="polite">Checking command paths and common install locations…</p>
-        <div class="runtime-notice">Native Ask sessions keep provider memory per conversation. Compare starts independently. Configure native sign-in below, or select CLI compatibility to use an existing CLI login with fresh sessions.</div>
+        <div class="runtime-notice">Native Ask sessions keep provider memory per conversation. Compare, Synthesize, and Discuss start fresh sessions. Configure native sign-in below, or select CLI compatibility to use an existing CLI login with fresh sessions.</div>
         <div id="runtimeCards" class="agent-settings-cards"></div>
         <div class="settings-save"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
       </form>
@@ -67,6 +67,7 @@
             <button class="mode" data-mode="ask" type="button">Ask</button>
             <button class="mode" data-mode="compare" type="button">Compare</button>
             <button class="mode" data-mode="fusion" type="button">Synthesize <span class="sparkle">✦</span></button>
+            <button class="mode" data-mode="discuss" type="button" title="A group chat between your agents. They reply when they have something to add.">Discuss</button>
           </div><button id="projectChip" class="project-chip" type="button" aria-haspopup="dialog">Add project folder</button><button id="webSearchToggle" class="web-toggle" type="button" aria-pressed="false"><span aria-hidden="true">🌐</span> Web search</button></div>
           <div class="model-slider-popover" id="singleAgentPicker" popover="auto" role="dialog" aria-labelledby="modelSliderTitle">
               <div class="model-slider-heading"><h2 id="modelSliderTitle">Choose your model</h2><button type="button" class="icon-button" popovertarget="singleAgentPicker" popovertargetaction="hide" aria-label="Close model picker">×</button></div>
@@ -91,7 +92,7 @@
           </div>
           <form id="composerForm">
             <label class="sr-only" for="draft">Your message</label>
-            <textarea id="draft" rows="2" placeholder="Message your team… Use @Builder to mention an agent" maxlength="10000"></textarea>
+            <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="10000"></textarea>
             <div class="compose-bottom"><div class="compose-left"><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
           </form>
         </div>

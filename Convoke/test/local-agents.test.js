@@ -215,7 +215,7 @@ test('Ask honors the picked model in every chat; removed modes are rejected', as
     assert.equal(store.data.messages.at(-1).senderId, 'local:claude');
     assert.equal(store.data.messages.at(-1).requestedModel, 'opus');
     assert.equal((await send({ body: 'hi', mode: 'ask', model: 'bad model!' })).status, 400);
-    for (const mode of ['discuss', 'delegate']) {
+    for (const mode of ['delegate', 'group']) {
       const response = await send({ body: 'hi', mode }, 'test-room');
       assert.equal(response.status, 400, mode);
       assert.match((await response.json()).error, /Invalid execution mode/);
