@@ -177,6 +177,11 @@ html,body{height:100%;overflow:hidden}
 .access-choices input{accent-color:#a79bef;margin-top:3px}
 .access-choices strong{display:block;font-size:12px}.access-choices small{display:block;font-size:11px;line-height:1.5;color:#93a0b5;margin-top:3px}
 #projectDialog .dialog-actions{flex-wrap:wrap}#detachProject{margin-right:auto}
+.project-source{margin:0 0 14px}
+#projectGitFields{display:grid;gap:8px;margin:0 0 12px}
+#projectGitFields[hidden],#projectLocalFields[hidden]{display:none}
+#projectGitFields input{width:100%;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+.field-optional{font-weight:500;color:#8491a7;text-transform:none;letter-spacing:0}
 
 /* Live and recorded work in a project folder. */
 .operation-state{display:flex;align-items:center;justify-content:space-between;gap:12px}

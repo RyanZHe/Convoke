@@ -11,6 +11,7 @@ import { selectSynthesisModels } from './synthesis-models.js';
 import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
+import { cloneGitProject, projectsRoot } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
@@ -231,7 +232,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, antigravityImpl, providerHubImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, antigravityImpl, providerHubImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
@@ -542,6 +543,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'POST' && pathname === '/api/project/pick') {
         if (!pickFolderImpl) return respond(res, 404, { error: 'Folder browsing needs the desktop app. Type the folder path instead.' });
         return respond(res, 200, { path: await pickFolderImpl() || null });
+      }
+      // Shallow-clones a remote into the managed projects directory beside state.json.
+      if (req.method === 'POST' && pathname === '/api/project/clone') {
+        const { url, branch } = await readBody(req);
+        const cloned = await cloneGitProjectImpl({ url, branch, root: projectsRoot(env, storage.filename) });
+        return respond(res, 200, { path: cloned.path });
       }
       const projectMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/project$/);
       if (req.method === 'PUT' && projectMatch) {
