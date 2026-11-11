@@ -1,5 +1,7 @@
 import { renderMarkdown } from './markdown.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
+import { renderAntigravitySettings } from './antigravity-settings.js';
+import { renderProviderAccount } from './cursor-settings.js';
 
 const $ = id => document.getElementById(id);
 let state = null;
@@ -9,7 +11,8 @@ let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
 let timer;
-const legacyChatRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+const savedLegacyRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
+const legacyChatRuntimeId = savedLegacyRuntimeId === 'gemini' ? 'antigravity' : savedLegacyRuntimeId;
 let chatRuntimeId = legacyChatRuntimeId;
 let chatRuntimeSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-runtimes-by-chat')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatRuntimeSelections = saved; } catch {}
@@ -95,10 +98,17 @@ function loadPlanUsage(refresh = false) {
   })();
   return usageTask;
 }
+
+$('resetAgentMemory').onclick = async () => {
+  if (busy || room().draft) return;
+  try { await request(`/api/conversations/${room().id}/sessions`, { method: 'DELETE' }); toast('The next Ask will start a new agent session.'); }
+  catch (error) { toast(error.message); }
+};
+
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
-const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor' };
+const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
 // Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
 const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
@@ -170,11 +180,13 @@ function modelName(id, model) { return (chatModels[id] || []).find(choice => cho
 function choiceLabel(choice) { return choice.description ? `${choice.label} — ${choice.description}` : choice.label; }
 // Text for the "no explicit model" option, naming the model it resolves to when known.
 function defaultModelLabel(id) {
+  if (id === 'cursor-agent' && chatRuntimes.find(runtime => runtime.id === id)?.transport === 'native') return 'SDK default (billing varies)';
   const configured = chatModelDefaults[id];
   if (id === 'cursor-agent') return configured ? `Default (${configured.label || modelName(id, configured.id)})${configured.premium ? '' : ' · billing varies'}` : 'CLI default (billing varies)';
   return configured ? `Default (${modelName(id, configured.id)})` : 'CLI default model';
 }
 function defaultModelTitle(id) {
+  if (id === 'cursor-agent' && chatRuntimes.find(runtime => runtime.id === id)?.transport === 'native') return 'Cursor SDK selects the account default. Availability and billing depend on the connected SDK account.';
   const configured = chatModelDefaults[id];
   if (id === 'cursor-agent') {
     if (!configured) return 'No model found in your Cursor CLI config; Cursor picks one, and billing varies.';
@@ -250,7 +262,7 @@ function renderSpeedTabs(container, variant, disabled, onPick) {
   }
 }
 // Web search per chat: { [conversationId]: true }. Mirrors WEB_SEARCH_RUNTIME_IDS in src/local-agents.js.
-const WEB_SEARCH_AGENTS = ['codex', 'claude'];
+let WEB_SEARCH_AGENTS = ['codex', 'claude'];
 let webSearchSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) webSearchSelections = saved; } catch {}
 const webSearchOn = () => webSearchSelections[room()?.id] === true;
@@ -288,7 +300,8 @@ function saveChatRuntime(id) {
   localStorage.setItem('convoke-chat-runtimes-by-chat', JSON.stringify(chatRuntimeSelections));
 }
 function restoreChatRuntime(roomId) {
-  const id = chatRuntimeSelections[roomId] ?? legacyChatRuntimeId;
+  const savedId = chatRuntimeSelections[roomId] ?? legacyChatRuntimeId;
+  const id = savedId === 'gemini' ? 'antigravity' : savedId;
   chatRuntimeId = id === 'auto' || Object.hasOwn(chatRuntimeNames, id) ? id : 'auto';
   $('chatRuntime').value = chatRuntimeId;
 }
@@ -326,7 +339,7 @@ function renderModelSlider() {
   // Auto owns the agent, model, and thinking level, so the manual fields are put away.
   $('modelCustomDetails').hidden = auto;
   $('modelPresetName').textContent = label;
-  const companyIcons = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' };
+  const companyIcons = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'gemini' };
   for (const icon of [$('modelPillIcon'), $('modelPresetIcon')]) {
     icon.hidden = !companyIcons[id];
     icon.dataset.company = companyIcons[id] || '';
@@ -340,7 +353,7 @@ function renderModelSlider() {
   $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
   $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
-  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex or Claude in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
+  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex, Claude, or Antigravity ACP in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
@@ -391,7 +404,7 @@ function renderSinglePicker() {
   select.replaceChildren();
   const defaults = child(select, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
   const choices = [...(id ? chatModels[id] || [] : [])];
-  if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
+  if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' && runtime?.transport !== 'native' ? `${model} (outside Premium list; billing varies)` : model });
   appendModelChoices(select, choices);
   if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
   select.value = model;
@@ -417,6 +430,8 @@ function renderSinglePicker() {
   const effort = chatEffort(id);
   // The composer shows one pill summarizing the choices; clicking it opens the pickers.
   const pill = $('modelPill');
+  $('resetAgentMemory').hidden = !state || room().draft || currentMode !== 'ask' || runtime?.capabilities?.persistentSessions === false;
+  $('resetAgentMemory').disabled = busy;
   $('modelPillText').textContent = runtime?.enabled ? [autoRoute() ? 'Auto' : '', chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
   pill.title = 'Change agent, model, and thinking level for this chat';
   pill.disabled = busy;
@@ -426,6 +441,7 @@ function renderSinglePicker() {
     : runtime?.enabled
     ? `${autoRoute() || chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
+  if (runtime?.capabilities && runtime.enabled && !projectBlocked()) $('chatRuntimeHint').textContent += runtime.capabilities.persistentSessions ? ' - Ask remembers this conversation' : ' - Fresh session each reply';
   renderModelSlider();
 }
 function saveChatModel(model) {
@@ -498,7 +514,7 @@ function renderCompareAgents() {
     const model = compareModel(id);
     const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = busy;
     const icon = child(tab, 'img', 'company-icon'); icon.alt = '';
-    icon.dataset.company = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor' }[id];
+    icon.dataset.company = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'gemini' }[id];
     icon.src = `/icons/${icon.dataset.company}.svg`;
     child(tab, 'span', '', `${chatRuntimeNames[id]} · ${model ? modelName(id, model) : 'Default'}`);
     tab.title = `Configure ${chatRuntimeNames[id]}: ${model ? modelName(id, model) : defaultModelLabel(id)}`;
@@ -522,13 +538,14 @@ function renderCompareAgents() {
     child(modelLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} model`);
     const modelSelect = child(modelLabel, 'select', 'compare-model-select');
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
-    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
+    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', antigravity: 'Models supplied by your Antigravity account. Sign in and refresh models in Settings.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
+    if (id === 'cursor-agent' && runtime?.transport === 'native') modelSelect.title = 'Models available to the Cursor SDK account. Availability and billing depend on that account.';
     modelSelect.disabled = busy || !runtime?.enabled;
     const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(modelSelect, model, 'Custom model (billing varies)…');
     if (!cursorSplit) {
       const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
       const choices = [...(chatModels[id] || [])];
-      if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' ? `${model} (outside Premium list; billing varies)` : model });
+      if (model && !choices.some(choice => choice.id === model)) choices.unshift({ id: model, label: id === 'cursor-agent' && runtime?.transport !== 'native' ? `${model} (outside Premium list; billing varies)` : model });
       appendModelChoices(modelSelect, choices);
       const custom = child(modelSelect, 'option', '', id === 'cursor-agent' ? 'Custom model (billing varies)…' : 'Custom model…'); custom.value = '__custom__';
       modelSelect.value = model;
@@ -576,7 +593,7 @@ function renderCompareAgents() {
       effortSelect.disabled = busy || !runtime?.enabled;
       effortSelect.onchange = () => saveChatEffort(id, effortSelect.value);
     }
-    if (id === 'cursor-agent') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
+    if (id === 'cursor-agent' && runtime?.transport !== 'native') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
     const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
@@ -676,7 +693,7 @@ function renderNavigation() {
 }
 function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
 // Project folder attached to a conversation: { path, access: 'read' | 'edit' }.
-const PROJECT_AGENTS = ['codex', 'claude'];
+let PROJECT_AGENTS = ['codex', 'claude'];
 const projectName = project => String(project?.path || '').split(/[\\/]/).filter(Boolean).at(-1) || String(project?.path || '');
 const accessLabel = project => project?.access === 'edit' ? 'Can edit' : 'Read-only';
 // Ask runs in the folder; Compare and Synthesize stay conversational.
@@ -837,8 +854,8 @@ function renderInspector() {
 function renderModes() {
   const selected = room();
   $('roomTitle').textContent = selected.title;
-  $('roomSubtitle').textContent = 'Local agent conversation';
-  $('roomSymbol').textContent = selected.draft ? '?' : '?';
+  $('roomSubtitle').textContent = '';
+  $('roomSubtitle').hidden = true;
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent' };
@@ -922,13 +939,17 @@ function render() {
     renderHero(false);
     $('roomTitle').textContent = 'No conversation selected';
     $('roomSubtitle').textContent = 'Create a conversation or open an archived one';
-    $('roomSymbol').textContent = '#'; $('messages').replaceChildren();
+    $('roomSubtitle').hidden = false;
+    $('messages').replaceChildren();
     const empty = child($('messages'), 'div', 'empty');
     child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren(); return;
   }
   renderModes(); renderInspector(); renderMessages();
-  if (selected.archivedAt) $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
+  if (selected.archivedAt) {
+    $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
+    $('roomSubtitle').hidden = false;
+  }
 }
 $('archiveRoom').onclick = async () => {
   const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
@@ -1081,8 +1102,10 @@ function renderPage() {
 let statusLoading = false;
 function updateChatRuntimes(result) {
   chatRuntimes = result.runtimes.filter(r => Object.hasOwn(chatRuntimeNames, r.id));
+  WEB_SEARCH_AGENTS = chatRuntimes.filter(runtime => runtime.capabilities?.webSearch ?? ['codex', 'claude'].includes(runtime.id)).map(runtime => runtime.id);
+  PROJECT_AGENTS = chatRuntimes.filter(runtime => runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)).map(runtime => runtime.id);
   const picker = $('chatRuntime'); picker.replaceChildren();
-  const available = ['codex', 'claude', 'cursor-agent'].map(id => chatRuntimes.find(r => r.id === id)).filter(r => r?.enabled);
+  const available = ['codex', 'claude', 'cursor-agent', 'antigravity'].map(id => chatRuntimes.find(r => r.id === id)).filter(r => r?.enabled);
   const automatic = child(picker, 'option', '', `Auto · ${available[0]?.name || 'no agent available'}`); automatic.value = 'auto';
   for (const [id, name] of Object.entries(chatRuntimeNames)) {
     const runtime = chatRuntimes.find(r => r.id === id);
@@ -1112,7 +1135,7 @@ async function refreshAgentStatus() {
     const result = await request('/api/settings/runtimes');
     updateChatRuntimes(result);
     const cards = $('agentStatusCards'); cards.replaceChildren();
-    const priority = ['codex', 'claude', 'cursor', 'cursor-agent', 'gemini', 'opencode', 'antigravity'];
+    const priority = ['codex', 'claude', 'cursor', 'cursor-agent', 'antigravity', 'gemini', 'opencode', 'antigravity-desktop'];
     for (const id of priority) {
       const runtime = result.runtimes.find(r => r.id === id);
       if (!runtime) continue;
@@ -1122,14 +1145,14 @@ async function refreshAgentStatus() {
       child(heading, 'div', 'agent-avatar avatar-model', runtime.icon);
       const identity = child(heading, 'div', 'agent-settings-identity');
       child(identity, 'h3', '', runtime.name);
-      child(identity, 'span', '', runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app');
+      child(identity, 'span', '', runtime.kind === 'acp' ? 'ACP agent' : runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app');
       child(heading, 'span', 'runtime-status ' + (runtime.enabled ? 'installed' : ''), status);
       const facts = child(card, 'dl', 'status-facts');
       for (const [label, value] of [['Installation', runtime.installed ? 'Detected' : 'Not detected'], ['Workspace', runtime.selected ? 'Enabled' : 'Disabled'], ['Chat', Object.hasOwn(chatRuntimeNames, id) ? runtime.enabled ? 'Ready to try' : 'Unavailable' : 'No chat adapter'], ['Sign-in', 'Checked when you send']]) {
         const row = child(facts, 'div'); child(row, 'dt', '', label); child(row, 'dd', '', value);
       }
       if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
-      else child(card, 'p', 'runtime-missing', 'No executable found in the scanned locations.');
+      else child(card, 'p', 'runtime-missing', runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : 'No executable found in the scanned locations.');
       if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
       child(card, 'a', 'status-configure', 'Configure →').href = '#settings';
     }
@@ -1156,14 +1179,23 @@ function renderRuntimeSettings() {
     child(heading, 'div', 'agent-avatar avatar-model', runtime.icon);
     const identity = child(heading, 'div', 'agent-settings-identity');
     child(identity, 'strong', '', runtime.name);
-    child(identity, 'span', '', runtime.vendor + ' · ' + (runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app'));
+    child(identity, 'span', '', runtime.vendor + ' · ' + (runtime.kind === 'acp' ? 'ACP agent' : runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app'));
     const badge = child(heading, 'span', 'runtime-status ' + (runtime.installed ? 'installed' : ''), runtime.installed ? 'Detected' : 'Not found');
     const toggle = child(heading, 'label', 'availability-toggle');
     const enabled = child(toggle, 'input'); enabled.type = 'checkbox'; enabled.name = 'enabled'; enabled.checked = runtime.selected;
     child(toggle, 'span', '', 'Enable');
     if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
-    else child(card, 'p', 'runtime-missing', 'No executable found in the scanned locations.');
+    else child(card, 'p', 'runtime-missing', runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : 'No executable found in the scanned locations.');
     if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
+    if (['codex', 'claude', 'cursor-agent'].includes(runtime.id)) {
+      const field = child(card, 'label', 'settings-field'); child(field, 'span', '', 'Connection');
+      const select = child(field, 'select'); select.name = 'transport';
+      for (const [id, label] of [['native', 'Native integration'], ['cli', 'CLI compatibility (fresh sessions)']]) { const option = child(select, 'option', '', label); option.value = id; }
+      select.value = runtime.transport || 'native';
+      child(field, 'small', '', 'Native Ask sessions remember earlier turns. Compare always starts independently. Save changes to apply a different connection.');
+    }
+    if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => loadChatModels() });
+    if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
       const modelField = child(card, 'label', 'settings-field runtime-model');
       child(modelField, 'span', '', 'Chat model');
@@ -1178,7 +1210,9 @@ function renderRuntimeSettings() {
       for (const level of levels) { const option = child(effortSelect, 'option', '', THINKING_LABELS[level]); option.value = level; }
       effortSelect.value = runtime.effort || '';
       effortSelect.disabled = !levels.length;
-      child(effortField, 'small', '', runtime.id === 'cursor-agent'
+      child(effortField, 'small', '', runtime.id === 'antigravity'
+        ? 'Antigravity manages thinking through its model settings. Convoke does not override it.'
+        : runtime.id === 'cursor-agent'
         ? 'Cursor sets thinking level through the model ID (for example, a -high or -xhigh variant). Pick one in the model list.'
         : runtime.id === 'codex'
           ? 'How long Codex reasons before answering. Not every model supports every level. Your config.toml setting is not used.'
@@ -1209,7 +1243,7 @@ $('scanRuntimes').onclick = scanRuntimes;
 $('runtimeSettingsForm').addEventListener('input', () => { $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.'; });
 $('runtimeSettingsForm').addEventListener('submit', async event => {
   event.preventDefault(); if (runtimeLoading || !runtimeState) return;
-  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '', effort: card.elements.namedItem('effort')?.value || '' }));
+  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '', effort: card.elements.namedItem('effort')?.value || '', ...(card.elements.namedItem('transport') ? { transport: card.elements.namedItem('transport').value } : {}) }));
   runtimeLoading = true; $('saveRuntimeSettings').disabled = true; $('scanRuntimes').disabled = true;
   try {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });

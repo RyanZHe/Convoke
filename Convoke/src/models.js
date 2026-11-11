@@ -71,16 +71,17 @@ export async function readCursorDefaultModel({ home = os.homedir(), readFileImpl
 
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile) }) {
-  const models = { codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [] };
+  const models = { antigravity: [], codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [] };
   await Promise.all([
     (async () => {
+      if (runtimes.find(runtime => runtime.id === 'codex')?.transport === 'native') return;
       try {
         const cache = JSON.parse(await readFileImpl(path.join(env.CODEX_HOME || path.join(home, '.codex'), 'models_cache.json'), 'utf8'));
         models.codex = (cache.models || []).filter(model => validModelId(model.slug) && model.slug && model.visibility !== 'hide').map(model => ({ id: model.slug, label: String(model.display_name || model.slug).slice(0, 120) }));
       } catch { /* Defaults and custom model IDs remain available without a cache. */ }
     })(),
     (async () => {
-      const runtime = runtimes.find(item => item.id === 'cursor-agent' && item.enabled && item.executablePath);
+      const runtime = runtimes.find(item => item.id === 'cursor-agent' && item.transport !== 'native' && item.enabled && item.executablePath);
       if (!runtime) return;
       try {
         const command = agentCommand(runtime.executablePath, ['--list-models']);
@@ -92,7 +93,7 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
   ]);
   for (const id of CHAT_RUNTIME_IDS) {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
-    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
+    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && runtimes.find(runtime => runtime.id === id)?.transport !== 'native' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
   }
   return models;
 }

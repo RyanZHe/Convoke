@@ -1,0 +1,148 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { runClaudeSdk, claudeSdkOptions, runCursorSdk } from '../src/sdk-worker.js';
+import { createCodexProvider, codexLaunchArguments } from '../src/native-codex.js';
+import { openJsonRpc } from '../src/json-rpc.js';
+import { createSdkProvider } from '../src/native-sdk.js';
+import { spawn } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+
+const packet = { action: 'run', runtime: { id: 'claude', model: 'sonnet', effort: 'high' }, cwd: os.tmpdir(), prompt: 'Literal $(whoami) & %PATH%', systemPrompt: 'System instructions', persistent: true, sessionId: 'saved-session' };
+
+test('Claude SDK resumes sessions with explicit tools, permissions and isolated settings', async () => {
+  let received, closed = false;
+  const events = [];
+  const query = input => {
+    received = input;
+    return { async *[Symbol.asyncIterator]() {
+      yield { type: 'system', subtype: 'init', model: 'claude-reported', session_id: 'saved-session' };
+      yield { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } };
+      yield { type: 'result', subtype: 'success', result: 'Answer', usage: { output_tokens: 2 }, session_id: 'saved-session' };
+    }, close() { closed = true; } };
+  };
+  const result = await runClaudeSdk(packet, event => events.push(event), { query });
+  assert.equal(received.options.resume, 'saved-session');
+  assert.equal(received.options.persistSession, true);
+  assert.deepEqual(received.options.tools, []);
+  assert.deepEqual(received.options.settingSources, []);
+  assert.equal(received.options.strictMcpConfig, true);
+  assert.equal(received.prompt, packet.prompt);
+  assert.equal(result.sessionId, 'saved-session'); assert.equal(result.model, 'claude-reported'); assert.ok(closed);
+  assert.ok(events.some(event => event.type === 'rate-limit'));
+  const readonly = claudeSdkOptions({ ...packet, project: { access: 'read' } }, { CLAUDECODE: 'nested' });
+  assert.deepEqual(readonly.tools, ['Read', 'Glob', 'Grep']); assert.equal(readonly.env.CLAUDECODE, undefined);
+  assert.equal((await readonly.canUseTool('Bash', {})).behavior, 'deny');
+  assert.ok(Object.hasOwn(readonly.extraArgs, 'restricted'));
+  const editable = claudeSdkOptions({ ...packet, project: { access: 'edit' }, runtime: { ...packet.runtime, webSearch: true } });
+  assert.equal(editable.permissionMode, 'acceptEdits'); assert.ok(editable.tools.includes('Bash')); assert.ok(editable.tools.includes('WebSearch'));
+  assert.equal(claudeSdkOptions({ ...packet, persistent: false, sessionId: undefined }).persistSession, false);
+});
+
+test('Claude SDK rejects partial and failed turns and always closes the query', async () => {
+  for (const event of [null, { type: 'result', subtype: 'error_during_execution', errors: ['Authentication required'] }]) {
+    let closed = false;
+    await assert.rejects(runClaudeSdk(packet, () => {}, { query: () => ({ async *[Symbol.asyncIterator]() { if (event) yield event; }, close() { closed = true; } }) }), /completed answer|Authentication/);
+    assert.ok(closed);
+  }
+});
+
+test('Cursor SDK uses a private credential store and restores all restrictions on resume', async () => {
+  const calls = [], events = [];
+  let closed = false;
+  const agent = { agentId: 'cursor-session', async send(text, options) {
+    calls.push({ text, options }); options.onDelta({ update: { type: 'text-delta', text: 'Cursor' } });
+    return { async *stream() { yield { type: 'thinking', text: 'Thinking' }; }, async wait() { return { status: 'finished', result: 'Cursor answer', model: { id: 'composer-test' } }; } };
+  }, close() { closed = true; } };
+  const sdk = {
+    FileCredentialStore: class { async load() { return { apiKey: 'private-key' }; } },
+    JsonlLocalAgentStore: class { constructor(root) { this.root = root; } },
+    tempFs: () => ({ virtual: true }),
+    Agent: { async resume(id, options) { calls.push({ id, options }); return agent; }, async create() { throw new Error('Unexpected creation'); } },
+  };
+  const result = await runCursorSdk({ ...packet, runtime: { id: 'cursor-agent', model: 'auto' }, authPath: '/private/auth.json' }, event => events.push(event), sdk);
+  assert.equal(calls[0].id, 'saved-session'); assert.deepEqual(calls[0].options.tools, []);
+  assert.deepEqual(calls[0].options.local.settingSources, []); assert.deepEqual(calls[0].options.local.fs, { virtual: true });
+  assert.equal(calls[0].options.model.id, 'default'); assert.deepEqual(calls[0].options.mcpServers, {});
+  assert.ok(calls[1].text.includes(packet.prompt)); assert.ok(closed);
+  assert.equal(result.sessionId, 'cursor-session'); assert.equal(result.model, 'composer-test');
+  assert.ok(!JSON.stringify(result).includes('private-key'));
+  assert.ok(events.some(event => event.type === 'cursor-delta'));
+});
+
+test('Codex app-server starts or resumes with current permissions and requires turn completion', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-codex-adapter-'));
+  const requests = [], launches = [];
+  let fail = false;
+  const provider = createCodexProvider({ openRpcImpl: hooks => {
+    launches.push(hooks);
+    return { async request(method, params) {
+      requests.push({ method, params });
+      if (method === 'initialize') return {};
+      if (method === 'thread/start' || method === 'thread/resume') return { thread: { id: 'codex-thread' }, model: 'codex-model' };
+      if (method === 'turn/start') {
+        queueMicrotask(() => {
+          hooks.onNotification('item/agentMessage/delta', { threadId: 'codex-thread', turnId: 'turn', itemId: 'answer', delta: 'Hello' });
+          hooks.onNotification('item/completed', { threadId: 'codex-thread', turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'Hello' } });
+          hooks.onNotification('turn/completed', { threadId: 'codex-thread', turn: { id: 'turn', status: fail ? 'failed' : 'completed', error: fail ? { message: 'Failed turn' } : null } });
+        });
+        return { turn: { id: 'turn' } };
+      }
+    }, notify(method) { requests.push({ method }); }, async close() {} };
+  } });
+  const options = { ...packet, runtime: { id: 'codex', executablePath: process.execPath, model: 'codex-model' }, env: { ELECTRON_RUN_AS_NODE: '1' }, cwd: root, profileDirectory: path.join(root, 'codex-home'), sessionId: undefined };
+  try {
+    let live;
+    const result = await provider.sendTurn({ ...options, onActivity: activity => { live = activity; } });
+    assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'codex-thread'); assert.equal(live.entries[0].text, 'Hello');
+    assert.equal(launches[0].env.ELECTRON_RUN_AS_NODE, undefined);
+    assert.equal(launches[0].env.CODEX_HOME, options.profileDirectory);
+    assert.equal(requests.find(request => request.method === 'thread/start').params.sandbox, 'read-only');
+    assert.deepEqual(requests.find(request => request.method === 'turn/start').params.input, [{ type: 'text', text: packet.prompt }]);
+    assert.deepEqual(await launches[0].onRequest('item/commandExecution/requestApproval'), { decision: 'decline' });
+    assert.ok(!codexLaunchArguments().includes('--ignore-user-config'));
+    requests.length = 0;
+    await provider.sendTurn({ ...options, sessionId: 'codex-thread', project: { path: root, access: 'edit' } });
+    assert.equal(requests.find(request => request.method === 'thread/resume').params.threadId, 'codex-thread');
+    assert.deepEqual(requests.find(request => request.method === 'turn/start').params.sandboxPolicy.writableRoots, [root]);
+    fail = true;
+    await assert.rejects(provider.sendTurn(options), /Failed turn/);
+  } finally { await provider.close(); await rm(root, { recursive: true, force: true }); }
+});
+
+test('JSON-RPC cancellation rejects pending work and terminates its worker', async () => {
+  const controller = new AbortController();
+  const rpc = openJsonRpc({ executablePath: process.execPath, args: ['-e', 'process.stdin.resume();setInterval(()=>{},1000)'], cwd: os.tmpdir(), env: process.env, signal: controller.signal });
+  const pending = rpc.request('never-replies'); controller.abort();
+  await assert.rejects(pending, /cancelled/); await rpc.close();
+});
+
+test('SDK worker handles fragmented streaming and cancellation without returning partial success', async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'convoke-sdk-worker-test-'));
+  const fixture = path.join(directory, 'worker.cjs');
+  await writeFile(fixture, `let input='';process.stdin.on('data',s=>input+=s);process.stdin.on('end',()=>{
+    const p=JSON.parse(input);const emit=e=>process.stdout.write(JSON.stringify(e)+'\\n');
+    emit({type:'cursor-delta',update:{type:'thinking-delta',text:'Thinking'}});
+    emit({type:'cursor-activity',event:{type:'thinking',text:'Thinking'}});
+    emit({type:'cursor-delta',update:{type:'text-delta',text:'Hello'}});
+    emit({type:'cursor-activity',event:{type:'assistant',message:{content:[{type:'text',text:'Hello'}]}}});
+    if(p.prompt==='hang'){setInterval(()=>{},1000);return;}
+    const result=JSON.stringify({type:'result',result:{content:'Hello',sessionId:'worker-session'}})+'\\n';
+    process.stdout.write(result.slice(0,9));setTimeout(()=>process.stdout.write(result.slice(9)),10);
+  });`);
+  const provider = createSdkProvider({ spawnImpl: (file, args, options) => spawn(process.execPath, [fixture], options) });
+  try {
+    let live;
+    const options = { runtime: { id: 'cursor-agent' }, cwd: directory, env: process.env, prompt: 'literal', onActivity: activity => { live = activity; } };
+    const result = await provider.sendTurn(options);
+    assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'worker-session');
+    assert.equal(live.entries.filter(entry => entry.kind === 'thinking').length, 1);
+    assert.equal(live.entries.filter(entry => entry.kind === 'text').length, 1);
+    const controller = new AbortController();
+    const pending = provider.sendTurn({ ...options, prompt: 'hang', signal: controller.signal });
+    setTimeout(() => controller.abort(), 100);
+    await assert.rejects(pending, /cancelled/);
+  } finally { await provider.close(); await rm(directory, { recursive: true, force: true }); }
+});

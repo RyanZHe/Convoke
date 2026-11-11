@@ -26,7 +26,7 @@ export function routePreset(presets, text, route = routePrompt) {
 }
 
 export function resolveModelPresets(runtimes, catalogs, { project = false } = {}) {
-  const enabled = runtimes.filter(runtime => runtime.enabled && (!project || runtime.id !== 'cursor-agent'));
+  const enabled = runtimes.filter(runtime => runtime.enabled && (!project || ['codex', 'claude'].includes(runtime.id)));
   return MODEL_PRESETS.map(preset => {
     for (const [id, pattern] of preset.models) {
       if (!enabled.some(runtime => runtime.id === id)) continue;
@@ -37,7 +37,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false } = {}
       if (choice) return { ...preset, runtimeId: id, model: choice.id, effort: id === 'cursor-agent' ? '' : preset.effort };
     }
     // Without a matching catalog family, use an agent's real default and set its thinking level.
-    const runtime = ['codex', 'claude'].map(id => enabled.find(runtime => runtime.id === id)).find(Boolean);
-    return runtime ? { ...preset, runtimeId: runtime.id, model: runtime.model || '', effort: preset.effort } : null;
+    const runtime = ['codex', 'claude', 'antigravity'].map(id => enabled.find(runtime => runtime.id === id)).find(Boolean);
+    return runtime ? { ...preset, runtimeId: runtime.id, model: runtime.model || '', effort: runtime.id === 'antigravity' ? '' : preset.effort } : null;
   });
 }

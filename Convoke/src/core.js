@@ -45,6 +45,15 @@ export class Store {
       room.type = 'chat';
       delete room.participantIds;
     }
+    if (!this.data.antigravityAcpMigrated) {
+      // The old Antigravity entry described the desktop application, not ACP.
+      // Never launch a previously saved desktop executable as a protocol server.
+      if (this.data.runtimeSettings?.antigravity) {
+        this.data.runtimeSettings['antigravity-desktop'] ??= this.data.runtimeSettings.antigravity;
+        delete this.data.runtimeSettings.antigravity;
+      }
+      this.data.antigravityAcpMigrated = true;
+    }
     delete this.data.agentSettings;
     this.save();
   }

@@ -1,0 +1,95 @@
+import { spawn } from 'node:child_process';
+
+// ACP uses newline-delimited JSON-RPC over stdio, with requests in both directions.
+export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn, signal, timeoutMs = 180000, maxBytes = 2 * 1024 * 1024, onUpdate, onAuthorizationUrl, onPermission = () => ({ outcome: { outcome: 'cancelled' } }) }) {
+  const child = spawnImpl(executablePath, args, { cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+  const pending = new Map();
+  let sequence = 0, buffer = '', bytes = 0, closed = false, stopped;
+  let resolveExit;
+  const exited = new Promise(resolve => { resolveExit = resolve; });
+  const send = value => { if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n'); };
+  function fail(error) {
+    if (closed) return;
+    closed = true;
+    stopped = error;
+    for (const { reject } of pending.values()) reject(error);
+    pending.clear();
+    clearTimeout(deadline);
+    signal?.removeEventListener('abort', abort);
+    if (child.pid && process.platform === 'win32') {
+      const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
+      killer.on('error', () => child.kill());
+    } else {
+      try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill(); }
+    }
+  }
+  function abort() { fail(new Error('Antigravity request cancelled.')); }
+  const deadline = setTimeout(() => fail(new Error('Antigravity timed out. Check sign-in in Settings and retry.')), timeoutMs);
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  function authorization(line) {
+    const match = line.match(/Open the following link to authenticate the ACP server:\s*(https:\/\/\S+)/) || line.match(/__CONVOKE_AUTH_URL__(".*")/);
+    if (!match) return false;
+    let url = match[1];
+    if (url.startsWith('"')) { try { url = JSON.parse(url); } catch { return false; } }
+    try {
+      if (!onAuthorizationUrl) throw new Error('Sign in to Antigravity in Settings before chatting.');
+      onAuthorizationUrl(url);
+    } catch (error) { fail(error); }
+    return true;
+  }
+  function consume(line) {
+    if (authorization(line)) return;
+    let message;
+    try { message = JSON.parse(line); } catch { return; }
+    if (!message || typeof message !== 'object') return;
+    if (message.method) {
+      if (message.method === 'session/update') {
+        try { onUpdate?.(message.params); } catch (error) { fail(error); }
+      }
+      if (message.id !== undefined) {
+        // Never expose client file or terminal operations to the agent.
+        if (message.method === 'session/request_permission') {
+          try { send({ id: message.id, result: onPermission(message.params) }); } catch (error) { fail(error); }
+        } else send({ id: message.id, error: { code: -32601, message: 'Client operation unavailable' } });
+      }
+      return;
+    }
+    const request = pending.get(message.id);
+    if (!request) return;
+    pending.delete(message.id);
+    if (message.error) {
+      const error = new Error(String(message.error.message || 'Antigravity request failed').slice(0, 700));
+      error.code = message.error.code;
+      request.reject(error);
+    } else request.resolve(message.result);
+  }
+  child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+  child.stdout.on('data', chunk => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > maxBytes) return fail(new Error('Antigravity output exceeded the limit. Try a smaller request.'));
+    buffer += chunk;
+    const lines = buffer.split(/\r?\n/); buffer = lines.pop();
+    for (const line of lines) consume(line);
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => {
+    stderr += chunk;
+    const lines = stderr.split(/\r?\n/); stderr = lines.pop().slice(-20000);
+    for (const line of lines) authorization(line);
+    // Browser helpers may flush a URL before a trailing newline.
+    if (stderr.includes('__CONVOKE_AUTH_URL__') && authorization(stderr)) stderr = '';
+  });
+  child.stdin.on('error', error => { if (error.code !== 'EPIPE') fail(new Error('Could not send a request to Antigravity.')); });
+  child.on('error', () => fail(new Error('Could not start Antigravity ACP. Check its runtime path in Settings.')));
+  child.once('close', code => { fail(new Error(`Antigravity ACP exited (${code ?? 'unknown'}). Check its installation and sign-in in Settings.`)); resolveExit(); });
+  return {
+    request(method, params = {}) {
+      if (closed) return Promise.reject(stopped);
+      const id = ++sequence;
+      return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); send({ id, method, params }); });
+    },
+    notify(method, params) { send({ method, params }); },
+    async close() { fail(new Error('Antigravity connection closed.')); await exited; },
+  };
+}
