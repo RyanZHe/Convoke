@@ -7,11 +7,12 @@ A local conversation workspace for Codex, Claude, Cursor, and Antigravity ACP.
 - Synthesize: automatically choose the strongest catalog model per enabled provider (Cursor uses its best Grok), then combine their answers with Claude Fable, independently of chat picker settings. Requires enabled Claude with Fable available, plus an available Grok model when Cursor is enabled.
 - Discuss: a group chat between you and at least two selected runtimes. Agents take the floor one at a time and reply only when they have something to add; `@alias` or `@all` requires a reply, from you or from another agent. You can send messages while agents are replying. Agents pause after eight consecutive messages.
 - Attach a project folder for read-only or editing work in Ask with Codex or Claude.
+- Organize conversations into sidebar folders. Deleting a folder keeps its conversations and returns them to the ungrouped list.
 - Keep conversation history, archive and restore chats, or delete local conversations.
 
 Chats have no persistent personas, fixed discussion rounds, or persona task delegation. Discuss participants are provider runtimes chosen per conversation, and mentions use provider names. All chats offer the same modes. Reactions and threaded replies in Discuss are planned, not built. Runtime settings and provider sign-in remain local.
 
-User-created conversations, project folders, comparison preferences, and runtime settings are preserved. New workspaces start empty; legacy Product Lab, Manager, and Builder starter conversations and their local history are removed once. Loading stored state removes obsolete persona configuration and participant metadata.
+User-created conversations, sidebar folders, project folders, comparison preferences, and runtime settings are preserved. New workspaces start empty; legacy Product Lab, Manager, and Builder starter conversations and their local history are removed once. Loading stored state removes obsolete persona configuration and participant metadata.
 
 Google support uses the official Antigravity ACP runtime, separate provider sign-in in Settings, and models supplied by the account. Gemini CLI is discovery-only.
 
