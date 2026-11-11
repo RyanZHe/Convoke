@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, VALID_MODES, newConversation, addMessage, branchConversation } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
-import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, WEB_SEARCH_RUNTIME_IDS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
+import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
@@ -15,7 +15,7 @@ import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavaila
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 import { createAntigravity, antigravityRoot } from './antigravity.js';
 import { createProviderHub } from './provider-hub.js';
-import { PROVIDER_CAPABILITIES } from './provider-capabilities.js';
+import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -71,11 +71,11 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
   // An explicit model from the composer overrides the runtime's saved default for this turn only.
   // The same applies to a thinking level chosen for this chat.
   if (pickedRuntime && effort && !EFFORT_LEVELS[pickedRuntime.id]?.includes(effort)) throw new Error(`${pickedRuntime.name} does not support the ${effort} thinking level.`);
-  if (pickedRuntime && webSearch && mode !== 'fusion' && !WEB_SEARCH_RUNTIME_IDS.includes(pickedRuntime.id)) throw new Error(`${pickedRuntime.name} cannot search the web from Convoke. Turn off Web search or choose Codex, Claude, or Antigravity.`);
+  if (pickedRuntime && webSearch && mode !== 'fusion' && !providerCapabilities(pickedRuntime)?.webSearch) throw new Error(`${pickedRuntime.name} cannot search the web from Convoke through this connection. Turn off Web search or choose a supported connection, such as Cursor SDK.`);
   const selectedRuntime = pickedRuntime && (model || effort || webSearch) ? { ...pickedRuntime, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(webSearch && mode !== 'fusion' ? { webSearch: true } : {}) } : pickedRuntime;
   if (selectedRuntime) Object.assign(store.data.messages.find(message => message.id === turnId).requestOptions, { runtimeId: selectedRuntime.id, model: selectedRuntime.model || '', effort: selectedRuntime.effort || '' });
   // In Compare and Synthesize, web search applies to each agent that supports it; the others answer without it.
-  const withWebSearch = runtime => webSearch && WEB_SEARCH_RUNTIME_IDS.includes(runtime.id) ? { ...runtime, webSearch: true } : runtime;
+  const withWebSearch = runtime => webSearch && providerCapabilities(runtime)?.webSearch ? { ...runtime, webSearch: true } : runtime;
   const run = async (runtime, messages, project = null, phase = 'answer') => {
     const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turnId, phase, model: null, requestedModel: runtime.model || null, approvals: [], ...(project ? { project } : {}) };
     const recordUsage = events => {

@@ -125,7 +125,10 @@ test('CLI compatibility is explicit, stateless, and subject to capability checks
   assert.equal(legacyCalls(), 1);
   assert.equal(providerCapabilities(cli).persistentSessions, false);
   await assert.rejects(hub.run({ runtime: runtime('cursor-agent'), project: { path: '/', access: 'edit' }, messages }), /project access/);
-  await assert.rejects(hub.run({ runtime: { ...runtime('cursor-agent'), webSearch: true }, messages }), /web search/);
+  assert.equal(providerCapabilities(runtime('cursor-agent')).webSearch, true);
+  assert.equal(providerCapabilities({ ...runtime('cursor-agent'), transport: 'cli' }).webSearch, false);
+  await assert.rejects(hub.run({ runtime: { ...runtime('cursor-agent'), transport: 'cli', webSearch: true }, messages }), /web search/);
+  await hub.run({ runtime: { ...runtime('cursor-agent'), webSearch: true }, messages });
   await hub.close();
 }));
 
