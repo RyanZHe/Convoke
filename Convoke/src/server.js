@@ -177,12 +177,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   function invalidateCodexUsage() { codexUsageGeneration++; codexUsage = null; codexUsageTask = null; codexUsageCheckedAt = 0; }
   const subscriptionUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
-    if (id === 'cursor-agent' && runtime?.transport === 'native') return unavailableUsage(id, 'Cursor SDK subscription quota is not exposed. Check the account connected in Settings.');
-    if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${id === 'claude' ? 'Claude' : 'Cursor'} in Settings to check its plan.`); }
-    const cached = subscriptionUsage.get(id) || { checkedAt: 0 };
+    const name = id === 'claude' ? 'Claude' : id === 'antigravity' ? 'Antigravity' : 'Cursor';
+    const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
+    if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
+    if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
+    const identity = async () => JSON.stringify([runtime.transport, id === 'antigravity' ? await antigravity.usageIdentity?.() : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    const source = await identity();
+    const previous = subscriptionUsage.get(id);
+    const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
-    if (!cached.task && (refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+    if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
+      const reader = id === 'antigravity' ? () => antigravity.usage() : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
       cached.task = Promise.resolve().then(() => reader({ env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
         cached.value = result;
       }).catch(cause => {
@@ -193,6 +198,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }).finally(() => { cached.checkedAt = Date.now(); cached.task = null; });
     }
     await cached.task;
+    if (subscriptionUsage.get(id) !== cached || await identity() !== source) {
+      if (subscriptionUsage.get(id) === cached) subscriptionUsage.delete(id);
+      return unavailableUsage(id, 'Provider connection changed. Refresh quota.');
+    }
     const { accountKey, ...publicValue } = cached.value;
     return publicValue;
   }
@@ -254,6 +263,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (action === 'cancel') { setup.controller?.abort(); await setup.task; }
         else if (action === 'login') {
           if (setup.task) throw new Error('Provider sign-in is already running.');
+          subscriptionUsage.delete('cursor-agent');
           setup.controller = new AbortController();
           setup.state = { phase: 'connecting', message: 'Starting provider sign-in...', authorizationUrl: null };
           setup.task = call('login', value => {
@@ -262,13 +272,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             if (url.protocol !== 'https:' || !hosts.includes(url.hostname) || url.username || url.password) throw new Error('Unexpected provider sign-in URL.');
             setup.state = { phase: 'waiting', message: 'Open the sign-in link to continue on this computer.', authorizationUrl: url.href };
           }, setup.controller.signal).then(() => {
-            setup.state = { phase: 'ready', status: 'logged-in', message: 'Signed in. Refresh models or return to chat.', authorizationUrl: null }; modelCatalog = null; invalidateCodexUsage();
+            setup.state = { phase: 'ready', status: 'logged-in', message: 'Signed in. Refresh models or return to chat.', authorizationUrl: null }; modelCatalog = null; invalidateCodexUsage(); subscriptionUsage.delete('cursor-agent');
           }).catch(() => { setup.state = { phase: 'error', message: 'Sign-in failed or was cancelled. Start sign-in again.', authorizationUrl: null }; }).finally(() => { setup.task = null; });
         } else if (action === 'logout') {
           if (setup.task) throw new Error('Cancel the current sign-in first.');
+          subscriptionUsage.delete('cursor-agent');
           await call('logout'); modelCatalog = null; invalidateCodexUsage();
           setup.state = { phase: 'idle', message: 'Saved provider login removed. Environment API keys, if configured, still apply.', authorizationUrl: null };
-        } else if (action === 'refresh') modelCatalog = null;
+        } else if (action === 'refresh') { modelCatalog = null; subscriptionUsage.delete('cursor-agent'); }
         return respond(res, 200, setup.state);
       }
       if (pathname === '/api/antigravity/status' && req.method === 'GET') return respond(res, 200, await antigravity.status());
@@ -278,6 +289,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const payload = await readBody(req);
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const runtime = runtimes.find(item => item.id === 'antigravity');
+        subscriptionUsage.delete('antigravity');
         if (action === 'install') antigravity.install();
         if (action === 'configure') await antigravity.configure(payload);
         if (action === 'connect') antigravity.connect(runtime);
@@ -291,12 +303,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'GET' && pathname === '/api/usage') {
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const refresh = url.searchParams.get('refresh') === '1';
-        const [codex, claude, cursor] = await Promise.all([
+        const [codex, claude, cursor, google] = await Promise.all([
           getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
+          getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'antigravity'), 'antigravity', refresh),
         ]);
-        return respond(res, 200, { agents: [codex, claude, cursor] });
+        return respond(res, 200, { agents: [codex, claude, cursor, google] });
       }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
         const { leftCollapsed, rightCollapsed } = await readBody(req);

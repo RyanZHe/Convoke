@@ -50,14 +50,14 @@ export function renderAntigravitySettings(parent, request, { installed = false, 
     if (previous && ['installing', 'connecting', 'waiting', 'verifying'].includes(previous.phase) && !busy()) onChanged();
   }
   async function action(name, body = {}) {
-    try { update(await request(`/api/antigravity/${name}`, { method: 'POST', body: JSON.stringify(body) })); }
+    try { update(await request(`/api/antigravity/${name}`, { method: 'POST', body: JSON.stringify(body) })); onChanged(); }
     catch (error) { message.textContent = error.message; }
   }
   install.onclick = () => action('install');
-  save.onclick = async () => { await action('configure', { method: method.value, project: project.input.value.trim(), location: location.input.value.trim(), ...(apiKey.input.value ? { apiKey: apiKey.input.value } : {}) }); apiKey.input.value = ''; onChanged(); };
+  save.onclick = async () => { await action('configure', { method: method.value, project: project.input.value.trim(), location: location.input.value.trim(), ...(apiKey.input.value ? { apiKey: apiKey.input.value } : {}) }); apiKey.input.value = ''; };
   connect.onclick = () => action('connect');
-  refresh.onclick = async () => { await action('refresh'); onChanged(); };
-  logout.onclick = async () => { await action('logout'); onChanged(); };
+  refresh.onclick = () => action('refresh');
+  logout.onclick = () => action('logout');
   cancel.onclick = () => action('cancel');
   finish.onclick = async () => { const url = callback.input.value; callback.input.value = ''; await action('callback', { url }); };
   fields();

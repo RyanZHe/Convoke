@@ -18,7 +18,7 @@ export function renderProviderAccount(parent, request, { provider, onChanged = (
     previous = state;
   }
   for (const [index, action] of ['login', 'logout', 'refresh', 'cancel'].entries()) controls[index].onclick = async () => {
-    try { update(await request(`/api/${provider}/${action}`, { method: 'POST', body: '{}' })); if (['logout', 'refresh'].includes(action)) onChanged(); }
+    try { update(await request(`/api/${provider}/${action}`, { method: 'POST', body: '{}' })); onChanged(); }
     catch (error) { status.textContent = error.message; }
   };
   request(`/api/${provider}/status`).then(update).catch(error => { status.textContent = error.message; });

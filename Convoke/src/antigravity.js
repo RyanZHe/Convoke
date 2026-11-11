@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
 import { installAntigravity, installedAntigravity, harnessFilename } from './antigravity-install.js';
+import { createAntigravityQuotaReader } from './native-quota.js';
+import { unavailableUsage } from './usage.js';
 
 export const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
 export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_ANTIGRAVITY_HOME || path.join(os.homedir(), '.convoke', 'antigravity'));
@@ -62,6 +64,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
   let status = { phase: 'idle', message: 'Install Antigravity ACP, then sign in with your Google account.', models: [], currentModel: null, authorizationUrl: null };
   let operation, authorization;
   let auth = { method: 'oauth-personal', project: '', location: '', apiKey: '' };
+  const quota = createAntigravityQuotaReader({ profileDirectory: path.join(root, 'profile'), fetchImpl });
   const connections = new Set();
   const loaded = readFile(path.join(root, 'auth.json'), 'utf8').then(text => { const saved = JSON.parse(text); if (AUTH_METHODS.includes(saved.method)) auth = saved; }).catch(() => {});
   const safeError = error => {
@@ -130,6 +133,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     if (operation) throw new Error('Antigravity setup is already running. Wait or cancel it first.');
     if (connections.size) throw new Error('Wait for Antigravity work to finish before starting setup.');
     const controller = new AbortController();
+    quota.clear();
     const task = { controller, kind }; operation = task;
     status = { ...status, phase: kind, authorizationUrl: null, message: kind === 'installing' ? 'Starting runtime installation…' : 'Starting Antigravity sign-in…' };
     authorization = null;
@@ -139,6 +143,8 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     }).finally(() => { if (operation === task) operation = null; });
   }
   return {
+    async usageIdentity() { await loaded; return `${Boolean(operation)}:${await quota.identity(auth)}`; },
+    async usage() { await loaded; return operation ? unavailableUsage('antigravity', 'Finish Antigravity setup in Settings to see its quota.') : quota.read(auth); },
     async status() { await loaded; return { ...status, installed: Boolean(await installedAntigravity(root)), auth: { method: auth.method, project: auth.project || '', location: auth.location || '', hasApiKey: Boolean(auth.apiKey) } }; },
     install() { startTask('installing', async signal => { await installImpl(root, { fetchImpl, signal, onProgress: message => { status = { ...status, message }; } }); status = { ...status, phase: 'idle', message: 'Antigravity ACP installed. Sign in to load your models.' }; }); },
     async configure(value) {
@@ -155,6 +161,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       const { rename } = await import('node:fs/promises');
       await rename(temporary, path.join(root, 'auth.json'));
       auth = next;
+      quota.clear();
       status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Sign-in settings saved. Connect to verify access.' };
     },
     connect(runtime) { startTask('connecting', async signal => { const client = await connection(runtime, { signal, interactive: true, deadline: 5 * 60000 }); try { recordSession(await session(client)); } finally { await client.close(); } }); },
@@ -169,6 +176,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     async cancel() { if (operation) { operation.controller.abort(); await operation.promise; } },
     async logout(runtime) {
       if (operation || connections.size) throw new Error('Wait for Antigravity work to finish before signing out.');
+      quota.clear();
       const client = await connection(runtime);
       try { await client.rpc.request('logout'); } finally { await client.close(); }
       if (auth.apiKey) { auth = { ...auth, apiKey: '' }; await writeFile(path.join(root, 'auth.json'), JSON.stringify(auth), { mode: 0o600 }); }
