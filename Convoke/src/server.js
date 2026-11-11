@@ -517,7 +517,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         entry.settle(optionId);
         return respond(res, 200, { state: getState() });
       }
-      const promptAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/(retry|branch)$/);
+      const promptAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/(retry|branch|edit)$/);
       let retryPrompt = null, promptPayload, synthesisRetry, synthesisPrompt;
       const synthesisAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/retry-synthesis$/);
       if (req.method === 'POST' && synthesisAction) {
@@ -558,7 +558,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           effort: previousReply?.requestedEffort || '', webSearch: Boolean(previousReply?.webSearch),
           compareRuntimeIds: retryPrompt.comparisonRuntimeIds, compareModels: retryPrompt.compareModels,
         } : null);
-        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = retryPrompt ? { ...retryOptions, body: retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
+        const editingPrompt = promptAction?.[3] === 'edit';
+        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = retryPrompt ? { ...retryOptions, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
+        // Validate before resetting memory or preserving/replacing the original conversation.
+        if (editingPrompt && (typeof body !== 'string' || !body.trim() || body.trim().length > 10000)) throw new Error('Message must contain 1–10,000 characters');
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
@@ -576,7 +579,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           try { await providers.reset(room.id); } finally { runningRooms.delete(room.id); }
           const history = storage.data.messages.filter(message => message.conversationId === room.id);
           const index = history.findIndex(message => message.id === retryPrompt.id);
-          const saved = branchConversation(storage.data, room, history, `${room.title.slice(0, 65)} (before retry)`);
+          const saved = branchConversation(storage.data, room, history, `${room.title.slice(0, 65)} (before ${editingPrompt ? 'edit' : 'retry'})`);
           saved.branchedFromMessageId = retryPrompt.id;
           const removed = new Set(history.slice(index).map(message => message.id));
           storage.data.messages = storage.data.messages.filter(message => !removed.has(message.id));
