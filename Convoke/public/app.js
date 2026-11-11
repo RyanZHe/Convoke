@@ -33,6 +33,14 @@ const canInterject = () => busy && currentMode === 'discuss' && Boolean(state?.o
 let busy = false;
 let conversationMutation = false;
 let pendingDeleteId;
+let pendingRenameFolderId = null;
+let pendingDeleteFolderId = null;
+let pendingMoveRoomId = null;
+let folderOpenState = {};
+try {
+  const saved = JSON.parse(localStorage.getItem('convoke-folder-open'));
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) folderOpenState = saved;
+} catch {}
 let timer;
 const savedLegacyRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
 const legacyChatRuntimeId = savedLegacyRuntimeId === 'gemini' ? 'antigravity' : savedLegacyRuntimeId;
@@ -719,21 +727,58 @@ function toast(text) {
   const node = $('toast'); node.textContent = text; node.hidden = false;
   timer = setTimeout(() => { node.hidden = true; }, 5500);
 }
+function conversationNavButton(c) {
+  const button = elem('button', 'nav-item');
+  if (c.id === currentRoomId) button.classList.add('active');
+  const running = state.operations?.some(operation => operation.conversationId === c.id);
+  const icon = child(button, 'div', 'nav-icon' + (running ? ' running' : ' finished'), running ? '●' : '✓');
+  icon.title = running ? 'Running' : 'Finished';
+  icon.setAttribute('aria-hidden', 'true');
+  const metadata = child(button, 'div', 'item-meta');
+  child(metadata, 'span', 'item-name', c.title);
+  button.onclick = () => setRoom(c.id);
+  return button;
+}
 function renderNavigation() {
   $('newChat').classList.toggle('active', room().draft && !['#settings', '#status'].includes(location.hash));
   const rooms = $('roomList'); rooms.replaceChildren();
-  for (const c of state.conversations.filter(c => !c.archivedAt)) {
-    const button = elem('button', 'nav-item');
-    if (c.id === currentRoomId) button.classList.add('active');
-    const running = state.operations?.some(operation => operation.conversationId === c.id);
-    const icon = child(button, 'div', 'nav-icon' + (running ? ' running' : ' finished'), running ? '●' : '✓');
-    icon.title = running ? 'Running' : 'Finished';
-    icon.setAttribute('aria-hidden', 'true');
-    const metadata = child(button, 'div', 'item-meta');
-    child(metadata, 'span', 'item-name', c.title);
-    button.onclick = () => setRoom(c.id);
-    rooms.append(button);
+  const active = state.conversations.filter(c => !c.archivedAt);
+  const folderIds = new Set((state.folders || []).map(folder => folder.id));
+  for (const folder of state.folders || []) {
+    const group = child(rooms, 'details', 'nav-folder');
+    group.open = folderOpenState[folder.id] !== false;
+    group.addEventListener('toggle', () => {
+      folderOpenState[folder.id] = group.open;
+      localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+    });
+    const summary = child(group, 'summary', 'nav-folder-summary');
+    child(summary, 'span', 'nav-icon', '◫').setAttribute('aria-hidden', 'true');
+    child(summary, 'span', 'item-name', folder.name);
+    const actions = child(summary, 'span', 'nav-folder-actions');
+    const rename = child(actions, 'button', 'icon-button nav-folder-action', '✎');
+    rename.type = 'button';
+    rename.title = 'Rename folder';
+    rename.setAttribute('aria-label', 'Rename folder');
+    rename.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      openRenameFolder(folder);
+    };
+    const remove = child(actions, 'button', 'icon-button nav-folder-action', '×');
+    remove.type = 'button';
+    remove.title = 'Delete folder';
+    remove.setAttribute('aria-label', 'Delete folder');
+    remove.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      openDeleteFolder(folder);
+    };
+    const nested = child(group, 'div', 'nav-folder-list');
+    const members = active.filter(c => c.folderId === folder.id);
+    if (!members.length) child(nested, 'p', 'nav-folder-empty', 'No conversations yet');
+    for (const c of members) nested.append(conversationNavButton(c));
   }
+  for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c));
   const archived = state.conversations.filter(c => c.archivedAt);
   $('archiveCount').textContent = archived.length;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
@@ -1019,8 +1064,8 @@ function render() {
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage(); renderApprovals();
-  $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
-  $('renameRoom').disabled = conversationMutation;
+  $('moveRoom').hidden = $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
+  $('moveRoom').disabled = $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = state.operations?.some(operation => operation.conversationId === selected?.id);
@@ -1097,7 +1142,7 @@ $('deleteRoomForm').onsubmit = async event => {
   finally { conversationMutation = false; $('confirmDeleteRoom').disabled = false; render(); }
 };
 function setBusy(value, message = '') {
-  busy = value; $('sendButton').disabled = value && !canInterject(); $('addRoom').disabled = value;
+  busy = value; $('sendButton').disabled = value && !canInterject(); $('addRoom').disabled = value; $('addFolder').disabled = value;
   $('chatRuntime').disabled = value;
   $('operationState').hidden = !value;
   $('operationText').textContent = message;
@@ -1269,8 +1314,131 @@ $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !
 $('addRoom').onclick = () => {
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
 };
+$('addFolder').onclick = () => {
+  $('newFolderName').value = '';
+  $('newFolderName').setCustomValidity('');
+  $('newFolderDialog').showModal();
+  $('newFolderName').focus();
+};
 $('newChat').onclick = () => { if (!busy) setRoom(DRAFT_ID); };
 $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').close();
+$('closeFolder').onclick = $('cancelFolder').onclick = () => $('newFolderDialog').close();
+$('newFolderName').oninput = () => $('newFolderName').setCustomValidity('');
+$('folderForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const name = $('newFolderName').value.trim();
+  if (!name) {
+    $('newFolderName').setCustomValidity('Enter a folder name.');
+    $('newFolderName').reportValidity();
+    return;
+  }
+  try {
+    const response = await request('/api/folders', { method: 'POST', body: JSON.stringify({ name }) });
+    folderOpenState[response.folder.id] = true;
+    localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+    $('newFolderDialog').close();
+    toast('Folder created');
+    render();
+  } catch (err) { toast(err.message); }
+});
+function openRenameFolder(folder) {
+  if (conversationMutation) return;
+  pendingRenameFolderId = folder.id;
+  $('renameFolderName').value = folder.name;
+  $('renameFolderName').setCustomValidity('');
+  $('renameFolderDialog').showModal();
+  $('renameFolderName').focus();
+  $('renameFolderName').select();
+}
+$('closeRenameFolder').onclick = $('cancelRenameFolder').onclick = () => $('renameFolderDialog').close();
+$('renameFolderName').oninput = () => $('renameFolderName').setCustomValidity('');
+$('renameFolderForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!pendingRenameFolderId || conversationMutation) return;
+  const name = $('renameFolderName').value.trim();
+  if (!name) {
+    $('renameFolderName').setCustomValidity('Enter a folder name.');
+    $('renameFolderName').reportValidity();
+    return;
+  }
+  conversationMutation = true;
+  $('saveRenameFolder').disabled = true;
+  render();
+  try {
+    await request('/api/folders/' + pendingRenameFolderId, { method: 'PATCH', body: JSON.stringify({ name }) });
+    $('renameFolderDialog').close();
+    toast('Folder renamed');
+  } catch (error) { toast(error.message); }
+  finally {
+    conversationMutation = false;
+    $('saveRenameFolder').disabled = false;
+    render();
+  }
+};
+function openDeleteFolder(folder) {
+  if (conversationMutation) return;
+  pendingDeleteFolderId = folder.id;
+  $('deleteFolderDescription').textContent = 'Delete “' + folder.name + '”? Conversations inside it stay in the sidebar.';
+  $('deleteFolderDialog').showModal();
+  $('cancelDeleteFolder').focus();
+}
+$('cancelDeleteFolder').onclick = () => $('deleteFolderDialog').close();
+$('deleteFolderForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!pendingDeleteFolderId || conversationMutation) return;
+  conversationMutation = true;
+  $('confirmDeleteFolder').disabled = true;
+  try {
+    await request('/api/folders/' + pendingDeleteFolderId, { method: 'DELETE' });
+    delete folderOpenState[pendingDeleteFolderId];
+    localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+    $('deleteFolderDialog').close();
+    toast('Folder deleted');
+  } catch (error) { toast(error.message); }
+  finally {
+    conversationMutation = false;
+    $('confirmDeleteFolder').disabled = false;
+    render();
+  }
+};
+$('moveRoom').onclick = () => {
+  const selected = room();
+  if (!selected || selected.draft || conversationMutation) return;
+  pendingMoveRoomId = selected.id;
+  const select = $('moveRoomFolder');
+  select.replaceChildren();
+  child(select, 'option', '', 'No folder').value = '';
+  for (const folder of state.folders || []) {
+    const option = child(select, 'option', '', folder.name);
+    option.value = folder.id;
+  }
+  select.value = selected.folderId || '';
+  $('moveRoomDialog').showModal();
+  select.focus();
+};
+$('closeMoveRoom').onclick = $('cancelMoveRoom').onclick = () => $('moveRoomDialog').close();
+$('moveRoomForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!pendingMoveRoomId || conversationMutation) return;
+  const folderId = $('moveRoomFolder').value || null;
+  conversationMutation = true;
+  $('saveMoveRoom').disabled = true;
+  render();
+  try {
+    await request('/api/conversations/' + pendingMoveRoomId, { method: 'PATCH', body: JSON.stringify({ folderId }) });
+    if (folderId) {
+      folderOpenState[folderId] = true;
+      localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+    }
+    $('moveRoomDialog').close();
+    toast(folderId ? 'Moved to folder' : 'Removed from folder');
+  } catch (error) { toast(error.message); }
+  finally {
+    conversationMutation = false;
+    $('saveMoveRoom').disabled = false;
+    render();
+  }
+};
 $('roomForm').addEventListener('submit', async event => {
   event.preventDefault();
   const title = $('newRoomName').value.trim();
