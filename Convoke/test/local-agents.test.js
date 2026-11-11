@@ -374,3 +374,20 @@ test('failed comparison cards keep their turn association and clear typing activ
     return { content: 'Done', runtimeId: runtime.id, model: 'test-model' };
   });
 });
+
+test('Antigravity routes through Ask, Compare, and Fusion and serves its icon', async () => {
+  await withApi(async ({ send, calls, store, base }) => {
+    assert.equal((await send({ body: 'Hello', runtimeId: 'antigravity', model: 'gemini-custom' })).status, 200);
+    assert.equal(calls[0].runtime.id, 'antigravity');
+    assert.equal(calls[0].runtime.model, 'gemini-custom');
+    assert.equal(calls[0].runtime.webSearch, undefined);
+    assert.equal(store.data.messages.at(-1).senderId, 'local:antigravity');
+    calls.length = 0;
+    assert.equal((await send({ body: 'Compare', mode: 'compare', compareRuntimeIds: ['antigravity', 'codex'], compareModels: { antigravity: 'gemini-custom' } })).status, 200);
+    assert.deepEqual(calls.map(call => call.runtime.id), ['antigravity', 'codex']);
+    calls.length = 0;
+    assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'antigravity' })).status, 200);
+    assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'cursor-agent', 'antigravity', 'antigravity']);
+    assert.equal((await fetch(base + '/icons/gemini.svg')).status, 200);
+  }, [runtime('codex'), runtime('claude'), runtime('cursor-agent'), { ...runtime('antigravity'), name: 'Antigravity ACP' }]);
+});

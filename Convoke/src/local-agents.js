@@ -3,27 +3,28 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivityTracker, finalizeActivity } from './activity.js';
+import { PROVIDER_CAPABILITIES } from './provider-capabilities.js';
 
-export const CHAT_RUNTIME_IDS = ['codex', 'claude', 'cursor-agent'];
+export const CHAT_RUNTIME_IDS = Object.keys(PROVIDER_CAPABILITIES);
 
 export function selectChatRuntime(runtimes, id = 'auto') {
-  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose Codex, Claude, or Cursor CLI for chat. Desktop apps cannot answer through the CLI adapter.');
+  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose Codex, Claude, Cursor, or Antigravity ACP for chat. Desktop apps cannot answer through the CLI adapter.');
   const runtime = id === 'auto'
     ? CHAT_RUNTIME_IDS.map(key => runtimes.find(r => r.id === key)).find(r => r?.enabled)
     : runtimes.find(r => r.id === id);
-  if (!runtime?.enabled || !runtime.executablePath) throw new Error(id === 'auto'
-    ? 'No enabled local chat agent found. Install and sign in to Codex, Claude, or Cursor CLI, then enable it in Settings.'
+  if (!runtime?.enabled || !runtime.executablePath && !(runtime.transport === 'native' && ['claude', 'cursor-agent'].includes(runtime.id))) throw new Error(id === 'auto'
+    ? 'No enabled local chat agent found. Install and sign in to Codex, Claude, Cursor, or Antigravity ACP, then enable it in Settings.'
     : `${runtime?.name || id} is missing or disabled. Check Agent status and Settings.`);
   return runtime;
 }
 
 // Agents that can search the web from Convoke. Cursor's Ask mode rejects its web tools without an
 // interactive approval, and its only override (--force) would also allow shell commands.
-export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(['codex', 'claude']);
+export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].webSearch));
 
 // Agents that can work inside a project folder. Cursor's only way to write files (--force) also
 // removes every limit on the commands it runs, so it stays conversational.
-export const PROJECT_RUNTIME_IDS = Object.freeze(['codex', 'claude']);
+export const PROJECT_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].projectRead));
 
 // Arguments for a turn that runs inside a project folder (the process cwd).
 function projectArguments(id, { webSearch, access, platform }) {
@@ -146,7 +147,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
   return {
     cancelAll() { for (const child of active) terminate(child); },
     async run({ runtime, messages, env = process.env, signal, onMetadata, project = null, onActivity }) {
-      if (reservations >= 3) throw new Error('Local agents are busy. Wait for a running chat to finish.');
+      if (reservations >= CHAT_RUNTIME_IDS.length) throw new Error('Local agents are busy. Wait for a running chat to finish.');
       reservations++;
       // Only a directory created here is removed afterwards. A project folder is never cleaned up.
       let isolatedDir;

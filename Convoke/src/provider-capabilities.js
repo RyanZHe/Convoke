@@ -1,0 +1,11 @@
+// One contract for routing and UI. Permissions are enforced again inside each adapter.
+export const PROVIDER_CAPABILITIES = Object.freeze({
+  codex: { transport: 'app-server', persistentSessions: true, streaming: true, thinking: true, webSearch: true, projectRead: true, projectEdit: true, interactiveApprovals: false },
+  claude: { transport: 'agent-sdk', persistentSessions: true, streaming: true, thinking: true, webSearch: true, projectRead: true, projectEdit: true, interactiveApprovals: false },
+  'cursor-agent': { transport: 'cursor-sdk', persistentSessions: true, streaming: true, thinking: true, webSearch: false, projectRead: false, projectEdit: false, interactiveApprovals: false },
+  antigravity: { transport: 'acp', persistentSessions: true, streaming: true, thinking: true, webSearch: false, projectRead: false, projectEdit: false, interactiveApprovals: false },
+});
+export function providerCapabilities(runtime) {
+  const native = PROVIDER_CAPABILITIES[runtime.id];
+  return native ? { ...native, ...(runtime.transport === 'cli' ? { transport: 'cli', persistentSessions: false } : {}) } : null;
+}

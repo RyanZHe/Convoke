@@ -4,7 +4,7 @@ import path from 'node:path';
 //   { kind: 'text', text }                                             what the agent said along the way
 //   { kind: 'thinking', text }                                         thinking exposed by the CLI
 //   { kind: 'step', action, label, detail, status, output?, exitCode? } one tool call
-// Codex and Claude report these very differently; this module is the only place that knows how.
+// Each CLI reports these differently; this module is the only place that knows how.
 const MAX_ENTRIES = 300;
 const MAX_TEXT = 20000;
 const MAX_DETAIL = 400;

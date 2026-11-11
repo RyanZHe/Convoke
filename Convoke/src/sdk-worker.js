@@ -1,0 +1,100 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const privateValues = new Set();
+
+// SDKs run in a separate process so environment, credentials and cancellation stay isolated.
+export function claudeSdkOptions(packet, env = process.env) {
+  const edit = packet.project?.access === 'edit';
+  const web = packet.runtime.webSearch ? ['WebSearch', 'WebFetch'] : [];
+  const tools = packet.project ? ['Read', 'Glob', 'Grep', ...(edit ? ['Edit', 'Write', 'Bash'] : []), ...web] : web;
+  const cleanEnv = { ...env }; delete cleanEnv.CLAUDECODE;
+  const executablePath = packet.runtime.executablePath;
+  return {
+    cwd: packet.cwd, env: cleanEnv, systemPrompt: packet.systemPrompt,
+    ...(executablePath && !/\.(cmd|bat)$/i.test(executablePath) ? { pathToClaudeCodeExecutable: executablePath } : {}),
+    ...(packet.runtime.model ? { model: packet.runtime.model } : {}),
+    ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
+    ...(packet.sessionId ? { resume: packet.sessionId } : {}),
+    persistSession: Boolean(packet.persistent), includePartialMessages: true,
+    tools, allowedTools: tools, canUseTool: async () => ({ behavior: 'deny', message: 'This tool is unavailable for this Convoke turn.' }),
+    permissionMode: edit ? 'acceptEdits' : 'default',
+    settingSources: [], skills: [], plugins: [], mcpServers: {}, strictMcpConfig: true,
+    extraArgs: { 'disable-slash-commands': null, ...(packet.project ? { restricted: null } : {}) },
+  };
+}
+
+export async function runClaudeSdk(packet, emit, { query }) {
+  const options = claudeSdkOptions(packet);
+  let release;
+  async function* noPrompt() { await new Promise(resolve => { release = resolve; }); }
+  const request = query({ prompt: packet.action === 'models' ? noPrompt() : packet.prompt, options });
+  try {
+    if (packet.action === 'models') {
+      const models = await request.supportedModels();
+      return { models: models.map(model => ({ id: model.value, label: model.displayName || model.value })) };
+    }
+    let result, sessionId;
+    const modelUsage = new Set();
+    for await (const event of request) {
+      if (event.session_id) sessionId = event.session_id;
+      if (event.type === 'system' && event.subtype === 'init' && event.model) { modelUsage.add(event.model); emit({ type: 'metadata', model: event.model }); }
+      if (event.type === 'rate_limit_event') emit({ type: 'rate-limit', event });
+      emit({ type: 'activity', event });
+      if (event.type === 'result') result = event;
+    }
+    if (!result || result.subtype !== 'success' || result.is_error || !result.result?.trim()) throw new Error(String(result?.errors?.join('; ') || result?.result || 'Claude returned no completed answer.').slice(0, 700));
+    if (packet.persistent && !sessionId) throw new Error('Claude returned no session identifier.');
+    return { content: result.result, usage: result.usage || null, model: Object.keys(result.modelUsage || {}).join(', ') || [...modelUsage].join(', ') || null, sessionId };
+  } finally { release?.(); request.close(); }
+}
+
+export async function runCursorSdk(packet, emit, sdk) {
+  const store = new sdk.FileCredentialStore(packet.authPath);
+  const credential = await store.load();
+  const apiKey = process.env.CURSOR_API_KEY || credential?.apiKey;
+  if (apiKey) privateValues.add(apiKey);
+  if (packet.action === 'auth-status') return { status: process.env.CURSOR_API_KEY ? 'environment' : (await sdk.Cursor.auth.status({ store })).status };
+  if (packet.action === 'login') {
+    await sdk.Cursor.auth.login({ store, openBrowser: false, apiKeyName: 'Convoke', onLoginUrl: url => emit({ type: 'login-url', url }) });
+    return { status: 'logged-in' };
+  }
+  if (packet.action === 'logout') { await sdk.Cursor.auth.logout({ store }); return { status: process.env.CURSOR_API_KEY ? 'environment' : 'logged-out' }; }
+  if (!apiKey) throw new Error('Sign in to Cursor SDK in Settings, or set CURSOR_API_KEY. The Cursor CLI login is separate.');
+  if (packet.action === 'models') {
+    const models = await sdk.Cursor.models.list({ apiKey });
+    return { models: models.map(model => ({ id: model.id, label: model.displayName || model.id, parameters: model.parameters, variants: model.variants })) };
+  }
+  if (packet.project) throw new Error('Cursor project-folder access is not available in Convoke.');
+  const model = { id: !packet.runtime.model || packet.runtime.model === 'auto' ? 'default' : packet.runtime.model };
+  const options = { apiKey, model, tools: [], mcpServers: {}, local: { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] } };
+  const agent = packet.sessionId ? await sdk.Agent.resume(packet.sessionId, options) : await sdk.Agent.create(options);
+  try {
+    const run = await agent.send(`${packet.systemPrompt}\n\n${packet.prompt}`, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
+    for await (const event of run.stream()) emit({ type: 'cursor-activity', event });
+    const result = await run.wait();
+    if (result.status !== 'finished' || !result.result?.trim()) throw new Error(result.error?.message || `Cursor did not complete its answer (${result.status}).`);
+    return { content: result.result, sessionId: agent.agentId, model: result.model?.id || model.id, usage: result.usage || null };
+  } finally { agent.close(); }
+}
+
+async function main() {
+  let input = '';
+  for await (const chunk of process.stdin) { input += chunk; if (Buffer.byteLength(input) > 32 * 1024 * 1024) throw new Error('Provider input exceeded the limit.'); }
+  const packet = JSON.parse(input);
+  const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
+  // Library diagnostics belong on stderr, never on the structured result stream.
+  console.log = console.warn = (...values) => process.stderr.write(values.map(String).join(' ').slice(0, 2000) + '\n');
+  const result = packet.runtime.id === 'claude'
+    ? await runClaudeSdk(packet, emit, await import('@anthropic-ai/claude-agent-sdk'))
+    : await runCursorSdk(packet, emit, await import('@cursor/sdk'));
+  emit({ type: 'result', result });
+  await new Promise(resolve => process.stdout.write('', resolve));
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().then(() => process.exit(0), error => {
+    let message = String(error.message || 'SDK request failed.').slice(0, 700);
+    for (const value of privateValues) message = message.split(value).join('[redacted]');
+    for (const [key, value] of Object.entries(process.env)) if (/(KEY|TOKEN|SECRET|PASSWORD)$/i.test(key) && value?.length > 8) message = message.split(value).join('[redacted]');
+    process.stdout.write(JSON.stringify({ type: 'error', message }) + '\n', () => process.exit(1));
+  });
+}

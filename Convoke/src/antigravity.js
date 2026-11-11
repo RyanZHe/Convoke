@@ -1,0 +1,229 @@
+import { mkdir, mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import os from 'node:os';
+import { spawn } from 'node:child_process';
+import { openAcp } from './acp.js';
+import { finalizeActivity } from './activity.js';
+import { installAntigravity, installedAntigravity, harnessFilename } from './antigravity-install.js';
+
+export const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
+export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_ANTIGRAVITY_HOME || path.join(os.homedir(), '.convoke', 'antigravity'));
+const NO_LOCAL_TOOLS = ['run_workflow', 'run_command', 'command_status', 'send_command_input', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'find_by_name', 'grep_search', 'read_file', 'edit_file', 'delete_file', 'browser_subagent', 'invoke_subagent', 'schedule', 'manage_task'];
+const WEB_TOOLS = ['search_web', 'read_url_content', 'view_content_chunk'];
+const validId = value => typeof value === 'string' && value.length <= 150 && /^[\w][\w.:/-]*$/.test(value);
+
+export function accountModels(session) {
+  const modelConfig = session.configOptions?.find(option => option.category === 'model' || option.id === 'model');
+  const flatten = options => (options || []).flatMap(option => Array.isArray(option.options) ? flatten(option.options) : [option]);
+  const available = modelConfig ? flatten(modelConfig.options).map(option => ({ id: option.value, label: option.name || option.value })) : (session.models?.availableModels || []).map(model => ({ id: model.modelId, label: model.name || model.modelId }));
+  return { models: available.filter(model => validId(model.id)).map(model => ({ ...model, label: String(model.label).slice(0, 120) })), currentModel: modelConfig?.currentValue || session.models?.currentModelId || null };
+}
+
+export function parseAuthorizationUrl(value) {
+  if (typeof value !== 'string' || value.length > 16384 || /\s/.test(value)) throw new Error('Invalid Google authorization URL.');
+  const url = new URL(value), redirectUri = url.searchParams.get('redirect_uri'), state = url.searchParams.get('state');
+  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' || url.username || url.password || url.hash || !state || state.length > 512 || url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('redirect_uri').length !== 1 || url.searchParams.get('response_type') !== 'code' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(redirectUri || '') || Number(new URL(redirectUri).port) < 1024) throw new Error('Invalid Google authorization URL.');
+  return { authorizationUrl: url.href, redirectUri, state };
+}
+
+// Each Convoke installation has its own Google profile; never use IDE/CLI tokens.
+export async function prepareProfile(root, auth, env = process.env) {
+  const profile = path.join(root, 'profile'), directory = path.join(profile, 'antigravity-acp');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await writeFile(path.join(directory, 'settings.json'), JSON.stringify({ auth: { type: auth.method }, ...(auth.project || auth.location ? { gcp: { project: auth.project, location: auth.location } } : {}) }), { mode: 0o600 });
+  const removed = /^(GEMINI_HOME|GEMINI_API_KEY|GEMINI_CLI_.*|GOOGLE_.*|GCLOUD_PROJECT|CLOUDSDK_CORE_PROJECT|AGY_ACP_.*|ANTIGRAVITY_HARNESS_PATH|BROWSER|ELECTRON_RUN_AS_NODE|CLAUDECODE|CHROME_CRASHPAD_PIPE_NAME)$/i;
+  const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !removed.test(key)));
+  if (auth.method === 'gemini-api-key' && auth.apiKey) childEnv.GEMINI_API_KEY = auth.apiKey;
+  if (auth.method === 'agent-platform') {
+    if (auth.apiKey) childEnv.GOOGLE_API_KEY = auth.apiKey;
+    else if (env.GOOGLE_APPLICATION_CREDENTIALS) childEnv.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
+  }
+  const quote = value => `'${value.replaceAll("'", `'"'"'`)}'`;
+  const executable = process.execPath.replaceAll('\\', '/');
+  const helper = "process.stderr.on('error',()=>process.exit(0)).write('__CONVOKE_AUTH_URL__'+JSON.stringify(process.argv[1])+'\\n',()=>process.exit(0))";
+  const browser = [executable, '-e', helper, '--', '%s'].map(quote).join(' ');
+  if (browser.includes(process.platform === 'win32' ? ';' : ':') || /[\r\n\0]/.test(executable) || executable.includes('%s')) throw new Error('This Node runtime path cannot suppress Antigravity browser launches safely.');
+  const result = { ...childEnv, GEMINI_HOME: profile, AGY_ACP_FORCE_FILE_STORAGE: '1', PYTHONUNBUFFERED: '1', ELECTRON_RUN_AS_NODE: '1', BROWSER: browser, NO_COLOR: '1' };
+  // Confirm Electron-as-Node also works in packaged builds before starting OAuth.
+  await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['-e', helper, '--', 'convoke-preflight'], { env: result, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let output = '', stdout = '';
+    const timer = setTimeout(() => { child.kill(); reject(new Error('Antigravity browser helper timed out.')); }, 10000);
+    child.stdout.on('data', data => { stdout = (stdout + data).slice(0, 1000); });
+    child.stderr.on('data', data => { output = (output + data).slice(0, 1000); });
+    child.once('error', () => { clearTimeout(timer); reject(new Error('Antigravity browser helper could not start.')); });
+    child.once('close', code => { clearTimeout(timer); if (code === 0 && !stdout && output === '__CONVOKE_AUTH_URL__"convoke-preflight"\n') resolve(); else reject(new Error('Antigravity browser suppression could not be verified.')); });
+  });
+  return result;
+}
+
+export function createAntigravity({ root = antigravityRoot(), env = process.env, fetchImpl = fetch, openAcpImpl = openAcp, installImpl = installAntigravity, timeoutMs = 180000 } = {}) {
+  let status = { phase: 'idle', message: 'Install Antigravity ACP, then sign in with your Google account.', models: [], currentModel: null, authorizationUrl: null };
+  let operation, authorization;
+  let auth = { method: 'oauth-personal', project: '', location: '', apiKey: '' };
+  const connections = new Set();
+  const loaded = readFile(path.join(root, 'auth.json'), 'utf8').then(text => { const saved = JSON.parse(text); if (AUTH_METHODS.includes(saved.method)) auth = saved; }).catch(() => {});
+  const safeError = error => {
+    let message = String(error.message || 'Antigravity request failed.').slice(0, 700);
+    if (auth.apiKey) message = message.split(auth.apiKey).join('[redacted]');
+    return message.replace(/https?:\/\/\S+/g, '[provider URL]');
+  };
+  async function connection(runtime, { signal, interactive = false, onUpdate, webSearch = false, deadline = timeoutMs, directory } = {}) {
+    await loaded;
+    const installed = runtime?.executablePath ? { executablePath: runtime.executablePath } : await installedAntigravity(root);
+    if (!installed) throw new Error('Install Antigravity ACP in Settings, or configure its ACP executable path.');
+    const cwd = directory || await mkdtemp(path.join(os.tmpdir(), 'convoke-acp-'));
+    let rpc, owned;
+    try {
+      const childEnv = await prepareProfile(root, auth, env);
+      const harness = path.join(path.dirname(installed.executablePath), harnessFilename());
+      if (!(await stat(harness).catch(() => null))?.isFile()) throw new Error('Antigravity ACP needs its matching localharness_external helper beside the executable.');
+      childEnv.ANTIGRAVITY_HARNESS_PATH = harness;
+      Object.assign(childEnv, process.platform === 'win32' ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
+      rpc = openAcpImpl({ executablePath: installed.executablePath, args: process.platform === 'linux' ? ['--uid='] : [], cwd, env: childEnv, signal, timeoutMs: deadline, onUpdate,
+        onAuthorizationUrl: interactive ? value => {
+          const next = parseAuthorizationUrl(value);
+          if (authorization && authorization.authorizationUrl !== next.authorizationUrl) throw new Error('Google started more than one sign-in request. Retry sign-in.');
+          authorization = next;
+          status = { ...status, phase: 'waiting', message: 'Open the Google sign-in link to continue.', authorizationUrl: next.authorizationUrl };
+        } : undefined,
+        onPermission: params => {
+          const tool = params.toolCall;
+          const isWeb = webSearch && ['fetch', 'search'].includes(tool?.kind) && WEB_TOOLS.some(name => String(tool?.title || '').startsWith(name));
+          const option = isWeb && params.options?.find(option => option.kind === 'allow_once');
+          return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
+        },
+      });
+      owned = { close: async () => { try { await rpc.close(); } finally { connections.delete(owned); if (!directory) await rm(cwd, { recursive: true, force: true }).catch(() => {}); } } };
+      connections.add(owned);
+      const initialized = await rpc.request('initialize', { protocolVersion: 2, clientInfo: { name: 'convoke', title: 'Convoke', version: '0.1.0' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      if (initialized.agentInfo?.name !== 'antigravity-acp' || ![1, 2].includes(initialized.protocolVersion)) throw new Error('Choose the official Antigravity ACP runtime, not the desktop app or Gemini CLI.');
+      const version = String(initialized.agentInfo.version || '').match(/(?:^|_)(\d+)\.(\d+)\.(\d+)$/);
+      if (!version || Number(version[1]) < 1 || Number(version[1]) === 1 && (Number(version[2]) < 4 || Number(version[2]) === 4 && Number(version[3]) < 5)) throw new Error('Antigravity ACP 1.4.5 or newer is required. Install the current official runtime in Settings.');
+      return { rpc, cwd, close: owned.close, initialized };
+    } catch (error) {
+      if (owned) connections.delete(owned);
+      if (rpc) await rpc.close();
+      if (!directory) await rm(cwd, { recursive: true, force: true }).catch(() => {});
+      throw error;
+    }
+  }
+  async function session(client, webSearch = false, savedId, systemPrompt) {
+    await client.rpc.request('authenticate', { methodId: auth.method });
+    if (operation?.kind === 'connecting') {
+      authorization = null;
+      status = { ...status, phase: 'verifying', authorizationUrl: null, message: 'Checking Antigravity account access and models…' };
+    }
+    const result = await client.rpc.request(savedId ? 'session/resume' : 'session/new', { ...(savedId ? { sessionId: savedId } : {}), cwd: client.cwd, mcpServers: [], _meta: { antigravity: { disabledTools: [...NO_LOCAL_TOOLS, ...(!webSearch ? WEB_TOOLS : [])], systemPrompt: { append: systemPrompt || 'You are answering a conversation in Convoke. Do not read or change local files, run commands, invoke subagents, or use MCP servers. Answer the supplied conversation only.' } } } });
+    if (savedId && result.sessionId && result.sessionId !== savedId) throw new Error('Antigravity resumed an unexpected session. Reset agent memory.');
+    return { ...result, sessionId: savedId || result.sessionId };
+  }
+  function recordSession(result) {
+    const catalog = accountModels(result);
+    if (!catalog.models.length) throw new Error('Antigravity signed in but returned no available models. Refresh models or check your account access.');
+    status = { ...status, ...catalog, phase: 'ready', message: 'Connected to Antigravity. Account access and models verified.', authorizationUrl: null };
+    authorization = null;
+    return catalog;
+  }
+  function startTask(kind, work) {
+    if (operation) throw new Error('Antigravity setup is already running. Wait or cancel it first.');
+    if (connections.size) throw new Error('Wait for Antigravity work to finish before starting setup.');
+    const controller = new AbortController();
+    const task = { controller, kind }; operation = task;
+    status = { ...status, phase: kind, authorizationUrl: null, message: kind === 'installing' ? 'Starting runtime installation…' : 'Starting Antigravity sign-in…' };
+    authorization = null;
+    task.promise = Promise.resolve().then(() => work(controller.signal)).catch(error => {
+      status = { ...status, phase: controller.signal.aborted ? 'cancelled' : 'error', authorizationUrl: null, message: controller.signal.aborted ? 'Setup cancelled.' : safeError(error) };
+      authorization = null;
+    }).finally(() => { if (operation === task) operation = null; });
+  }
+  return {
+    async status() { await loaded; return { ...status, installed: Boolean(await installedAntigravity(root)), auth: { method: auth.method, project: auth.project || '', location: auth.location || '', hasApiKey: Boolean(auth.apiKey) } }; },
+    install() { startTask('installing', async signal => { await installImpl(root, { fetchImpl, signal, onProgress: message => { status = { ...status, message }; } }); status = { ...status, phase: 'idle', message: 'Antigravity ACP installed. Sign in to load your models.' }; }); },
+    async configure(value) {
+      await loaded;
+      if (operation || connections.size) throw new Error('Wait for Antigravity work to finish before changing its sign-in method.');
+      if (!AUTH_METHODS.includes(value.method) || ![value.project || '', value.location || ''].every(text => typeof text === 'string' && /^[\w.:-]{0,150}$/.test(text)) || (value.apiKey !== undefined && (typeof value.apiKey !== 'string' || /[\r\n\0]/.test(value.apiKey) || value.apiKey.length > 4096))) throw new Error('Invalid Antigravity sign-in settings.');
+      const next = { method: value.method, project: value.project || '', location: value.location || '', apiKey: value.apiKey === undefined ? auth.method === value.method ? auth.apiKey : '' : value.apiKey };
+      if (next.method === 'oauth-business' && (!next.project || !next.location)) throw new Error('Gemini Enterprise needs a GCP project and location.');
+      if (next.method === 'gemini-api-key' && !next.apiKey) throw new Error('Enter a Gemini API key.');
+      if (next.method === 'agent-platform' && !next.apiKey && (!next.project || !next.location)) throw new Error('Agent Platform needs an API key, or a GCP project and location with Application Default Credentials.');
+      await mkdir(root, { recursive: true, mode: 0o700 });
+      const temporary = path.join(root, `auth-${randomUUID()}.json`);
+      await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
+      const { rename } = await import('node:fs/promises');
+      await rename(temporary, path.join(root, 'auth.json'));
+      auth = next;
+      status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Sign-in settings saved. Connect to verify access.' };
+    },
+    connect(runtime) { startTask('connecting', async signal => { const client = await connection(runtime, { signal, interactive: true, deadline: 5 * 60000 }); try { recordSession(await session(client)); } finally { await client.close(); } }); },
+    async callback(value) {
+      if (!operation || !authorization || typeof value !== 'string' || value.length > 16384) throw new Error('No Google sign-in is waiting for a return URL.');
+      const callback = new URL(value), expected = new URL(authorization.redirectUri);
+      if (callback.origin !== expected.origin || callback.pathname !== expected.pathname || callback.username || callback.password || callback.hash || callback.searchParams.getAll('state').length !== 1 || callback.searchParams.get('state') !== authorization.state || callback.searchParams.getAll('code').length !== 1 || !callback.searchParams.get('code')) throw new Error('The return URL does not match this Google sign-in attempt.');
+      const response = await fetchImpl(callback.href, { redirect: 'error', signal: AbortSignal.timeout(10000) });
+      await response.body?.cancel();
+      if (!response.ok) throw new Error('Google sign-in callback failed. Retry sign-in.');
+    },
+    async cancel() { if (operation) { operation.controller.abort(); await operation.promise; } },
+    async logout(runtime) {
+      if (operation || connections.size) throw new Error('Wait for Antigravity work to finish before signing out.');
+      const client = await connection(runtime);
+      try { await client.rpc.request('logout'); } finally { await client.close(); }
+      if (auth.apiKey) { auth = { ...auth, apiKey: '' }; await writeFile(path.join(root, 'auth.json'), JSON.stringify(auth), { mode: 0o600 }); }
+      status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Signed out of Antigravity.', authorizationUrl: null };
+    },
+    async catalog(runtime) {
+      if (operation) return { models: status.models, currentModel: status.currentModel };
+      let client;
+      try { client = await connection(runtime, { deadline: 45000 }); return recordSession(await session(client)); }
+      catch (error) { status = { ...status, phase: 'error', models: [], currentModel: null, authorizationUrl: null, message: safeError(error) }; throw new Error(safeError(error)); }
+      finally { if (client) await client.close(); }
+    },
+    async run({ runtime, messages, signal, onMetadata, onActivity, project, cwd, sessionId: savedId, systemPrompt }) {
+      if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
+      if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
+      if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
+      let content = '', sessionId, usage = null, model = null;
+      const activity = { entries: [], changedFiles: [], truncated: false };
+      const steps = new Map();
+      onActivity?.(activity);
+      const client = await connection(runtime, { signal, directory: cwd, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
+        if (params?.sessionId !== sessionId) return;
+        const update = params.update;
+        if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate) && update.content?.type === 'text' && typeof update.content.text === 'string') {
+          const text = update.content.text;
+          if (update.sessionUpdate === 'agent_message_chunk') content += text;
+          const kind = update.sessionUpdate === 'agent_thought_chunk' ? 'thinking' : 'text';
+          let entry = activity.entries.at(-1);
+          if (entry?.kind !== kind && activity.entries.length < 300) { entry = { kind, text: '' }; activity.entries.push(entry); }
+          if (entry?.kind === kind) { const next = entry.text + text; if (next.length > 20000) activity.truncated = true; entry.text = next.slice(0, 20000); }
+          else activity.truncated = true;
+        } else if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate)) {
+          let step = steps.get(update.toolCallId);
+          if (!step && activity.entries.length < 300) { step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running' }; steps.set(update.toolCallId, step); activity.entries.push(step); }
+          if (step) Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
+        } else if (update?.sessionUpdate === 'usage_update') usage = update;
+      } });
+      try {
+        const created = await session(client, Boolean(runtime.webSearch), savedId, systemPrompt); sessionId = created.sessionId;
+        if (!sessionId) throw new Error('Antigravity did not create a session.');
+        let catalog = accountModels(created); model = catalog.currentModel;
+        if (runtime.model) {
+          if (!catalog.models.some(item => item.id === runtime.model)) throw new Error('This model is not available to your Antigravity account. Refresh models and choose another.');
+          const option = created.configOptions?.find(item => item.category === 'model' || item.id === 'model');
+          if (option) await client.rpc.request('session/set_config_option', { sessionId, configId: option.id, value: runtime.model });
+          else await client.rpc.request('session/set_model', { sessionId, modelId: runtime.model });
+          model = runtime.model;
+        }
+        onMetadata?.({ model });
+        const result = await client.rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: messages.map(message => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n') }] });
+        if (result.stopReason !== 'end_turn' || !content.trim()) throw new Error(`Antigravity did not complete its answer (${result.stopReason || 'unknown reason'}).`);
+        return { content: content.length > 10000 ? content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : content, usage, model, sessionId, requestedModel: runtime.model || null, runtimeId: 'antigravity', runtimeName: 'Antigravity', activity: finalizeActivity(activity) };
+      } catch (error) { const safe = new Error(safeError(error)); safe.activity = activity; throw safe; }
+      finally { await client.close(); }
+    },
+    async close() { if (operation) operation.controller.abort(); await Promise.all([...connections].map(client => client.close())); if (operation) await operation.promise; },
+  };
+}

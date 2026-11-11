@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/core.js';
 import { RUNTIMES } from '../src/runtimes.js';
@@ -20,6 +21,7 @@ async function openWindow() {
   window = new BrowserWindow({
     title: 'Convoke', width: 1440, height: 960, minWidth: 900, minHeight: 640,
     backgroundColor: '#10131a', show: false,
+    icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
     webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -222,7 +224,19 @@ async function openWindow() {
       if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Removed agent cannot be re-added');
       console.log('Compare participant display, add/remove, selection persistence, and selected-agent routing passed');
       document.getElementById('openSettings').click();
-      await waitFor(() => document.querySelectorAll('.runtime-model input').length === 3, 'Chat model settings missing');
+      await waitFor(() => document.querySelectorAll('.runtime-model input').length === 4, 'Chat model settings missing');
+      const googleSetup = document.querySelector('[data-runtime="antigravity"] .antigravity-setup');
+      if (!googleSetup || !googleSetup.textContent.includes('Install ACP runtime')) throw new Error('Antigravity setup controls missing');
+      const connectionChoices = document.querySelectorAll('[name="transport"]');
+      if (connectionChoices.length !== 3 || [...connectionChoices].some(select => select.value !== 'native' || ![...select.options].some(option => option.value === 'cli'))) throw new Error('Native/CLI connection choices missing');
+      if (document.querySelectorAll('.provider-account').length !== 2) throw new Error('Native Codex/Cursor account controls missing');
+      const cursorAccount = await fetch('/api/cursor/status').then(response => response.json());
+      if (!['logged-out', 'logged-in', 'environment'].includes(cursorAccount.status)) throw new Error('Bundled Cursor SDK could not check authentication');
+      const googleMethod = googleSetup.querySelector('select');
+      googleMethod.value = 'gemini-api-key'; googleMethod.dispatchEvent(new Event('change'));
+      if (![...googleSetup.querySelectorAll('input[type="password"]')].some(input => !input.closest('label').hidden)) throw new Error('Antigravity API-key field missing');
+      googleMethod.value = 'oauth-personal'; googleMethod.dispatchEvent(new Event('change'));
+      console.log('Antigravity setup and sign-in method controls passed');
       document.querySelector('#settingsPage .settings-back').click();
       console.log('Comparison columns, partial results, named typing indicators, model labels, and model settings passed');
       return { names, summary: document.getElementById('agentStatusSummary').textContent };
@@ -415,7 +429,7 @@ if (!app.requestSingleInstanceLock()) {
       fixture.save();
     }
     const accessToken = randomBytes(32).toString('hex');
-    server = createApp({ env: { ...process.env, DATA_FILE: dataFile }, accessToken,
+    server = createApp({ env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
       // The renderer is sandboxed and has no file access, so the native folder dialog is opened from here.
       pickFolderImpl: async () => {
         const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };
