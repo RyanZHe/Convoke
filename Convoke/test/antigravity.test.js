@@ -215,8 +215,24 @@ test('ACP permission requests reach the user only for web tools, and only offere
     return {};
   }, async close() {} }) });
   const replies = ['yes', 'forged'];
-  await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onApproval: async request => { asked.push(request); return replies.shift(); } });
+  const result = await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onApproval: async request => { asked.push(request); return replies.shift(); } });
+  assert.ok(result.activity.entries.some(entry => entry.label === 'Blocked: run_command' && entry.status === 'failed'), 'a refused request is recorded');
   assert.equal(asked.length, 2, 'the non-web tool never reaches the user');
   assert.deepEqual(asked[0], { title: 'search_web: convoke', kind: 'search', detail: '{"query":"convoke"}', options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }, { optionId: 'no', kind: 'reject_once', name: 'Deny' }] });
   assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
+}));
+
+test('ACP turn deadline pauses while a permission request waits for the user', async () => fixture(async ({ root }) => {
+  const file = path.join(root, 'slow-permission.cjs');
+  await writeFile(file, `const rl = require('node:readline').createInterface({input:process.stdin});
+    const emit = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...value})+'\n');
+    let prompt;
+    rl.on('line', line => { const m = JSON.parse(line);
+      if (m.method === 'session/prompt') { prompt = m; emit({id:90,method:'session/request_permission',params:{toolCall:{kind:'search',title:'search_web'},options:[{kind:'allow_once',optionId:'allow'}]}}); }
+      else if (m.id === 90) emit({id:prompt.id,result:{stopReason:'end_turn',answer:m.result.outcome.optionId}});
+    });`);
+  const rpc = openAcp({ executablePath: process.execPath, cwd: root, env: process.env, timeoutMs: 300, spawnImpl: (fileName, args, options) => spawn(process.execPath, [file], options),
+    onPermission: () => new Promise(resolve => setTimeout(() => resolve({ outcome: { outcome: 'selected', optionId: 'allow' } }), 600)) });
+  try { assert.equal((await rpc.request('session/prompt', {})).answer, 'allow'); }
+  finally { await rpc.close(); }
 }));

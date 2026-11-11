@@ -17,6 +17,7 @@ import { createProviderHub } from './provider-hub.js';
 import { PROVIDER_CAPABILITIES } from './provider-capabilities.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
@@ -179,8 +180,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       const id = randomUUID();
       return new Promise(resolve => {
         const abort = () => settle(null);
+        // The turn deadline pauses while a request waits, so an unanswered request expires on its own.
+        const expiry = setTimeout(abort, APPROVAL_TIMEOUT_MS);
         function settle(optionId) {
           if (!pendingApprovals.delete(id)) return;
+          clearTimeout(expiry);
           agent.approvals = agent.approvals.filter(item => item.id !== id);
           signal?.removeEventListener('abort', abort);
           resolve(optionId);

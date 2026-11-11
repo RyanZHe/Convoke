@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn, signal, timeoutMs = 180000, maxBytes = 2 * 1024 * 1024, onUpdate, onAuthorizationUrl, onPermission = () => ({ outcome: { outcome: 'cancelled' } }) }) {
   const child = spawnImpl(executablePath, args, { cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
   const pending = new Map();
-  let sequence = 0, buffer = '', bytes = 0, closed = false, stopped;
+  let sequence = 0, buffer = '', bytes = 0, closed = false, stopped, waiting = 0, remaining = 0;
   let resolveExit;
   const exited = new Promise(resolve => { resolveExit = resolve; });
   const send = value => { if (!closed) child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...value }) + '\n'); };
@@ -24,7 +24,12 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
     }
   }
   function abort() { fail(new Error('Antigravity request cancelled.')); }
-  const deadline = setTimeout(() => fail(new Error('Antigravity timed out. Check sign-in in Settings and retry.')), timeoutMs);
+  const timedOut = () => fail(new Error('Antigravity timed out. Check sign-in in Settings and retry.'));
+  let deadlineAt = Date.now() + timeoutMs;
+  let deadline = setTimeout(timedOut, timeoutMs);
+  // Time spent waiting for the user's permission answer does not count toward the turn deadline.
+  function pauseDeadline() { if (waiting++ === 0) { clearTimeout(deadline); remaining = Math.max(0, deadlineAt - Date.now()); } }
+  function resumeDeadline() { if (--waiting === 0 && !closed) { deadlineAt = Date.now() + remaining; deadline = setTimeout(timedOut, remaining); } }
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
   function authorization(line) {
@@ -51,7 +56,8 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
         // Never expose client file or terminal operations to the agent.
         // A permission answer may wait for the user, so it is resolved asynchronously.
         if (message.method === 'session/request_permission') {
-          Promise.resolve().then(() => onPermission(message.params)).then(result => send({ id: message.id, result }), fail);
+          pauseDeadline();
+          Promise.resolve().then(() => onPermission(message.params)).finally(resumeDeadline).then(result => send({ id: message.id, result }), fail);
         } else send({ id: message.id, error: { code: -32601, message: 'Client operation unavailable' } });
       }
       return;
