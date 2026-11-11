@@ -209,17 +209,21 @@ test('ACP permission requests reach the user only for web tools, and only offere
       answers.push(await input.onPermission({ toolCall: web, options }));
       answers.push(await input.onPermission({ toolCall: web, options }));
       answers.push(await input.onPermission({ toolCall: { kind: 'execute', title: 'run_command' }, options }));
+      answers.push(await input.onPermission({ toolCall: { toolCallId: 'r', kind: 'other', title: 'Run search_web?' }, options }));
+      answers.push(await input.onPermission({ toolCall: { kind: 'execute', title: 'Run search_web?' }, options }));
+      answers.push(await input.onPermission({ toolCall: { kind: 'other', title: 'Run search_webx?' }, options }));
       input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } });
       return { stopReason: 'end_turn' };
     }
     return {};
   }, async close() {} }) });
-  const replies = ['yes', 'forged'];
+  const replies = ['yes', 'forged', 'yes'];
   const result = await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onApproval: async request => { asked.push(request); return replies.shift(); } });
   assert.ok(result.activity.entries.some(entry => entry.label === 'Blocked: run_command' && entry.status === 'failed'), 'a refused request is recorded');
-  assert.equal(asked.length, 2, 'the non-web tool never reaches the user');
+  assert.equal(asked.length, 3, 'non-web tools never reach the user');
+  assert.equal(asked[2].kind, 'search', 'the current "Run search_web?" title is recognised as a web search');
   assert.deepEqual(asked[0], { title: 'search_web: convoke', kind: 'search', detail: '{"query":"convoke"}', options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }, { optionId: 'no', kind: 'reject_once', name: 'Deny' }] });
-  assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
+  assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
 }));
 
 test('ACP turn deadline pauses while a permission request waits for the user', async () => fixture(async ({ root }) => {
