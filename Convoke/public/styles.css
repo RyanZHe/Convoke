@@ -251,3 +251,9 @@ html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-head
 html.desktop-frame main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
 html.desktop-frame .inspector{padding-top:0}
 html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);padding-right:104px}
+
+/* Prompt actions stay visible for pointer, touch, and keyboard users. */
+.prompt-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.prompt-action{background:transparent;color:#9aa6bd;border:1px solid #343e50;border-radius:6px;padding:4px 9px;font-size:11px}
+.prompt-action:hover:enabled{background:#292d42;color:#ded5ff;border-color:#75649f}
+.prompt-action:focus-visible{outline:2px solid #b2a0f7;outline-offset:2px}
