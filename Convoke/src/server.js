@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, VALID_MODES, newConversation, addMessage, branchConversation } from './core.js';
@@ -22,6 +23,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/math.js', ['math.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/cursor-settings.js', ['cursor-settings.js', 'text/javascript; charset=utf-8']);
@@ -32,6 +34,12 @@ for (const name of ['openai', 'claude', 'cursor', 'gemini']) {
 }
 allowedAssets.set('/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/purify.js', ['../node_modules/dompurify/dist/purify.es.mjs', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/katex.js', ['../node_modules/katex/dist/katex.mjs', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/katex/katex.min.css', ['../node_modules/katex/dist/katex.min.css', 'text/css; charset=utf-8']);
+for (const font of readdirSync(path.join(__dirname, '../node_modules/katex/dist/fonts'))) {
+  const mime = { '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' }[path.extname(font)];
+  if (mime) allowedAssets.set(`/vendor/katex/fonts/${font}`, [`../node_modules/katex/dist/fonts/${font}`, mime]);
+}
 
 function respond(res, code, data, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
