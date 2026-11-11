@@ -930,7 +930,8 @@ function render() {
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage();
-  $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
+  $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
+  $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = state.operations?.some(operation => operation.conversationId === selected?.id);
@@ -951,6 +952,31 @@ function render() {
     $('roomSubtitle').hidden = false;
   }
 }
+let pendingRenameId = null;
+$('renameRoom').onclick = () => {
+  const selected = room(); if (!selected || selected.draft || conversationMutation) return;
+  pendingRenameId = selected.id;
+  $('renameRoomName').value = selected.title;
+  $('renameRoomName').setCustomValidity('');
+  $('renameRoomDialog').showModal();
+  $('renameRoomName').focus(); $('renameRoomName').select();
+};
+$('closeRenameRoom').onclick = $('cancelRenameRoom').onclick = () => $('renameRoomDialog').close();
+$('renameRoomName').oninput = () => $('renameRoomName').setCustomValidity('');
+$('renameRoomForm').onsubmit = async event => {
+  event.preventDefault(); if (!pendingRenameId || conversationMutation) return;
+  const title = $('renameRoomName').value.trim();
+  if (!title) {
+    $('renameRoomName').setCustomValidity('Enter a conversation name.');
+    $('renameRoomName').reportValidity(); return;
+  }
+  conversationMutation = true; $('saveRenameRoom').disabled = true; render();
+  try {
+    await request('/api/conversations/' + pendingRenameId, { method: 'PATCH', body: JSON.stringify({ title }) });
+    $('renameRoomDialog').close(); toast('Conversation renamed');
+  } catch (error) { toast(error.message); }
+  finally { conversationMutation = false; $('saveRenameRoom').disabled = false; render(); }
+};
 $('archiveRoom').onclick = async () => {
   const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
   const archived = !selected.archivedAt;
