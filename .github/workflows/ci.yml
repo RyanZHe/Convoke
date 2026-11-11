@@ -21,6 +21,8 @@ defaults:
 
 jobs:
   test:
+    # Skipped while Actions runners are blocked by account billing/spending limits.
+    if: false
     name: Tests (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
