@@ -8,6 +8,7 @@ import { Store, VALID_MODES, newConversation, addMessage, branchConversation } f
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
+import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
@@ -116,6 +117,19 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
   };
   const metadata = result => ({ runtimeId: result.runtimeId, runtimeName: result.runtimeName, model: result.model || null, requestedModel: result.requestedModel || null, requestedEffort: result.requestedEffort || null, ...(result.sessionMode ? { sessionMode: result.sessionMode } : {}), ...(result.webSearch ? { webSearch: true } : {}), ...(result.activity ? { activity: result.activity } : {}), usage: result.usage, replyToId: turnId });
   const workRecord = (project, activity) => ({ ...(project ? { project } : {}), ...(activity ? { activity } : {}) });
+  if (mode === 'discuss') {
+    const chosen = compareRuntimeIds
+      ? compareRuntimeIds.map(id => selectChatRuntime(runtimes, id))
+      : CHAT_RUNTIME_IDS.map(id => runtimes.find(r => r.id === id)).filter(r => r?.enabled);
+    if (chosen.length < 2) throw new Error('Discuss needs at least two enabled local agents. Use Ask with a single agent.');
+    const participants = chosen.map(original => withWebSearch({ ...original, ...(Object.hasOwn(compareModels, original.id) ? { model: compareModels[original.id] || null } : {}), ...(compareEfforts[original.id] ? { effort: compareEfforts[original.id] } : {}) }));
+    await runDiscussion({ store, roomId, turnId, participants, signal, operation,
+      run: (runtime, messages) => run(runtime, messages, null, 'discussion'),
+      post: (runtime, content, result, replyToId) => saveReply(store, roomId, `local:${runtime.id}`, content, 'message', { ...metadata(result), replyToId, discussion: true }),
+      fail: (runtime, error, replyToId) => saveReply(store, roomId, `local:${runtime.id}`, `Could not respond: ${error.message}`, 'error', { runtimeId: runtime.id, runtimeName: runtime.name, requestedModel: runtime.model, requestedEffort: runtime.effort, replyToId, ...workRecord(null, error.activity) }),
+      note: text => saveReply(store, roomId, 'system', text, 'info') });
+    return;
+  }
   if (mode === 'compare' || mode === 'fusion') {
     let available = mode === 'compare' && compareRuntimeIds
       ? compareRuntimeIds.map(id => selectChatRuntime(runtimes, id))
@@ -568,10 +582,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (!validModelId(model)) throw new Error('Choose a valid model ID.');
         if (typeof webSearch !== 'boolean') throw new Error('Web search must be on or off.');
         if (typeof effort !== 'string' || (effort && !Object.values(EFFORT_LEVELS).some(levels => levels.includes(effort)))) throw new Error('Choose a supported thinking level.');
-        if (mode === 'compare' && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error('Choose at least two different supported agents for Compare.');
-        const compareModels = mode === 'compare' ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
-        const compareEfforts = mode === 'compare' ? validateCompareEfforts(requestedEfforts, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
-        if (runningRooms.has(room.id)) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
+        // Compare and Discuss share the agent picker: a list of agents, each with its own model and thinking level.
+        const multiAgent = mode === 'compare' || mode === 'discuss';
+        if (multiAgent && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error(`Choose at least two different supported agents for ${mode === 'discuss' ? 'Discuss' : 'Compare'}.`);
+        const compareModels = multiAgent ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
+        const compareEfforts = multiAgent ? validateCompareEfforts(requestedEfforts, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
+        if (runningRooms.has(room.id)) {
+          // A message sent into a running discussion joins it: the agents read it on their next turn,
+          // with the participants and models the discussion started with.
+          const running = operations.get(room.id);
+          if (mode !== 'discuss' || !match || !running?.accepting) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
+          const message = addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions: running.requestOptions });
+          storage.save();
+          return respond(res, 202, { message, state: getState() });
+        }
         if (retryPrompt) {
           // Start with fresh agent memory, so discarded replies cannot leak into the retry.
           // Preserve the entire original conversation as a separate, accessible branch.
@@ -584,17 +608,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           const removed = new Set(history.slice(index).map(message => message.id));
           storage.data.messages = storage.data.messages.filter(message => !removed.has(message.id));
         }
-        const requestOptions = { mode, runtimeId, model, effort, webSearch, ...(mode === 'compare' ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
+        const requestOptions = { mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
         const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions, ...(retryPrompt ? { retryOfId: retryPrompt.id } : {}), ...(mode === 'compare' ? { compareModels } : {}) });
         storage.save();
         const controller = new AbortController();
         const cancel = () => { if (!res.writableEnded) controller.abort(); };
         res.once('close', cancel);
         runningRooms.add(room.id);
-        const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [] };
+        const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [], ...(mode === 'discuss' ? { accepting: true, requestOptions } : {}) };
         operations.set(room.id, operation);
         try {
-          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: mode === 'compare' ? '' : model, effort: mode === 'compare' ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: runLocalAgentImpl || runAgent, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry });
+          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: runLocalAgentImpl || runAgent, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry });
           operations.delete(room.id);
           return respond(res, 200, { state: publicState() });
         } catch (err) {

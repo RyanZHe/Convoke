@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const VALID_MODES = new Set(['ask', 'compare', 'fusion']);
+export const VALID_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 
 export function seededData() {
   return { version: 1, starterConversationsRemoved: true, conversations: [], messages: [], tasks: [] };
