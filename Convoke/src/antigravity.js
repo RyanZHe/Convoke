@@ -16,10 +16,11 @@ const WEB_TOOLS = ['search_web', 'read_url_content', 'view_content_chunk'];
 const PERMISSION_KINDS = ['allow_once', 'allow_always', 'reject_once', 'reject_always'];
 const isWebTool = tool => ['fetch', 'search'].includes(tool.kind) && WEB_TOOLS.some(name => String(tool.title || '').startsWith(name));
 
-// Decides which agent permission requests reach the user: 'ask' shows an approval card, 'deny' cancels silently.
-// Local tools are already disabled for the session and client file/terminal requests are refused in acp.js.
+// Decides which agent permission requests reach the user: 'ask' shows an approval card, 'deny' cancels it and
+// records it in the reply's activity. Only web tools can do anything when approved: local tools are disabled for
+// the session and client file/terminal requests are refused in acp.js, so asking about them would be a dead end.
+// Web tools are disabled for the session when Web search is off, so a request for one then is also refused.
 export function permissionPolicy(tool, { webSearch }) {
-  // TODO(human): decide which requests the user may approve.
   return webSearch && isWebTool(tool) ? 'ask' : 'deny';
 }
 
@@ -91,7 +92,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     if (auth.apiKey) message = message.split(auth.apiKey).join('[redacted]');
     return message.replace(/https?:\/\/\S+/g, '[provider URL]');
   };
-  async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, webSearch = false, deadline = timeoutMs, directory } = {}) {
+  async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, onBlocked, webSearch = false, deadline = timeoutMs, directory } = {}) {
     await loaded;
     const installed = runtime?.executablePath ? { executablePath: runtime.executablePath } : await installedAntigravity(root);
     if (!installed) throw new Error('Install Antigravity ACP in Settings, or configure its ACP executable path.');
@@ -115,7 +116,8 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           const cancelled = { outcome: { outcome: 'cancelled' } };
           const tool = params?.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
           const options = (Array.isArray(params?.options) ? params.options : []).filter(option => typeof option?.optionId === 'string' && option.optionId && option.optionId.length <= 150 && PERMISSION_KINDS.includes(option.kind)).slice(0, 6);
-          if (!onApproval || !options.length || permissionPolicy(tool, { webSearch }) !== 'ask') return cancelled;
+          if (permissionPolicy(tool, { webSearch }) !== 'ask') { onBlocked?.(tool); return cancelled; }
+          if (!onApproval || !options.length) return cancelled;
           const optionId = await onApproval(approvalRequest(tool, options));
           return options.some(option => option.optionId === optionId) ? { outcome: { outcome: 'selected', optionId } } : cancelled;
         },
@@ -219,7 +221,15 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       const activity = { entries: [], changedFiles: [], truncated: false };
       const steps = new Map();
       onActivity?.(activity);
-      const client = await connection(runtime, { signal, directory: cwd, onApproval, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
+      // A refused request is shown as a failed step, so the reply records what the agent tried.
+      const onBlocked = tool => {
+        if (activity.entries.length >= 300) { activity.truncated = true; return; }
+        const label = `Blocked: ${String(tool.title || tool.kind || 'tool').slice(0, 100)}`;
+        const step = tool.toolCallId && steps.get(tool.toolCallId);
+        if (step) Object.assign(step, { label, status: 'failed', blocked: true });
+        else activity.entries.push({ kind: 'step', action: 'tool', label, detail: '', status: 'failed' });
+      };
+      const client = await connection(runtime, { signal, directory: cwd, onApproval, onBlocked, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
         if (params?.sessionId !== sessionId) return;
         const update = params.update;
         if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate) && update.content?.type === 'text' && typeof update.content.text === 'string') {
@@ -233,7 +243,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         } else if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate)) {
           let step = steps.get(update.toolCallId);
           if (!step && activity.entries.length < 300) { step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running' }; steps.set(update.toolCallId, step); activity.entries.push(step); }
-          if (step) Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
+          if (step && !step.blocked) Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
         } else if (update?.sessionUpdate === 'usage_update') usage = update;
       } });
       try {
