@@ -225,7 +225,7 @@ test('ACP permission requests reach the user only for web tools, and only offere
 test('ACP turn deadline pauses while a permission request waits for the user', async () => fixture(async ({ root }) => {
   const file = path.join(root, 'slow-permission.cjs');
   await writeFile(file, `const rl = require('node:readline').createInterface({input:process.stdin});
-    const emit = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...value})+'\n');
+    const emit = value => process.stdout.write(JSON.stringify({jsonrpc:'2.0', ...value})+'\\n');
     let prompt;
     rl.on('line', line => { const m = JSON.parse(line);
       if (m.method === 'session/prompt') { prompt = m; emit({id:90,method:'session/request_permission',params:{toolCall:{kind:'search',title:'search_web'},options:[{kind:'allow_once',optionId:'allow'}]}}); }
