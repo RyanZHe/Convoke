@@ -4,7 +4,7 @@ A local conversation workspace for Codex, Claude, Cursor, and Antigravity ACP.
 
 - Ask: one response from the selected local runtime, with its model and thinking settings.
 - Compare: independent answers from at least two selected local runtimes.
-- Synthesize: compare enabled runtimes, then combine their answers.
+- Synthesize: automatically choose the strongest catalog model per enabled provider, then combine their answers with the strongest overall model, independently of chat picker settings.
 - Attach a project folder for read-only or editing work in Ask with Codex or Claude.
 - Keep conversation history, archive and restore chats, or delete local conversations.
 

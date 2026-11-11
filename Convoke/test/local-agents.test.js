@@ -155,7 +155,7 @@ test('runner passes literal multiline prompts over stdin, cleans isolated cwd, a
 async function withApi(run, runtimes = [runtime('codex'), runtime('claude')], runner) {
   const calls = [];
   const store = { data: seededData(), save() {} };
-  const server = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes }), runLocalAgentImpl: runner || (async options => {
+  const server = createApp({ store, env: {}, antigravityImpl: { close() {}, catalog: async () => ({ models: [{ id: 'gemini-3.1-pro' }] }) }, detectRuntimesImpl: async () => ({ runtimes }), discoverChatModelsImpl: async () => ({ codex: [{ id: 'gpt-6-astra' }, { id: 'gpt-6-sol' }], claude: [{ id: 'haiku' }, { id: 'fable' }], 'cursor-agent': [{ id: 'grok-4.7-xhigh' }], antigravity: [{ id: 'gemini-3.1-pro' }] }), runLocalAgentImpl: runner || (async options => {
     calls.push(options);
     return { content: 'Local answer', runtimeId: options.runtime.id, runtimeName: options.runtime.name };
   }) });
@@ -230,8 +230,10 @@ test('Compare and Synthesize use available local CLIs and require two independen
     assert.deepEqual(calls.map(c => c.runtime.id), ['codex', 'claude']);
     assert.equal(store.data.messages.filter(m => m.kind === 'comparison').length, 2);
     calls.length = 0;
-    assert.equal((await send({ body: 'Synthesize plans', mode: 'fusion', runtimeId: 'claude' })).status, 200);
+    assert.equal((await send({ body: 'Synthesize plans', mode: 'fusion', runtimeId: 'cursor-agent', model: 'cheap-model', effort: 'minimal' })).status, 200);
     assert.deepEqual(calls.map(c => c.runtime.id), ['codex', 'claude', 'claude']);
+    assert.deepEqual(calls.map(c => c.runtime.model), ['gpt-6-astra', 'fable', 'fable']);
+    assert.equal(store.data.messages.at(-1).requestedModel, 'fable');
     assert.match(calls[2].messages[1].content, /Independent answers/);
     assert.equal(store.data.messages.at(-1).kind, 'fusion');
   });
@@ -387,7 +389,7 @@ test('Antigravity routes through Ask, Compare, and Fusion and serves its icon', 
     assert.deepEqual(calls.map(call => call.runtime.id), ['antigravity', 'codex']);
     calls.length = 0;
     assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'antigravity' })).status, 200);
-    assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'cursor-agent', 'antigravity', 'antigravity']);
+    assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'cursor-agent', 'antigravity', 'claude']);
     assert.equal((await fetch(base + '/icons/gemini.svg')).status, 200);
   }, [runtime('codex'), runtime('claude'), runtime('cursor-agent'), { ...runtime('antigravity'), name: 'Antigravity ACP' }]);
 });

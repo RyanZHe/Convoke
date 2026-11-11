@@ -529,9 +529,9 @@ window.addEventListener('resize', () => {
 function renderCompareAgents() {
   if (!room()) return;
   const comparing = currentMode === 'compare';
-  $('singleAgentPicker').hidden = comparing;
-  $('modelPill').hidden = comparing;
-  if (comparing || busy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
+  $('singleAgentPicker').hidden = currentMode !== 'ask';
+  $('modelPill').hidden = currentMode !== 'ask';
+  if (currentMode !== 'ask' || busy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
   renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
@@ -874,13 +874,13 @@ function renderMessages({ preserveScroll = false } = {}) {
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
   const comparing = currentMode === 'compare';
-  const ids = comparing || currentMode === 'fusion' ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
+  const ids = currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : comparing ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
   for (const id of ids) {
     const agent = chatRuntimes.find(r => r.id === id);
     if (!agent) continue;
     const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(`local:${id}`));
     const info = child(item, 'div'); child(info, 'span', 'name', chatRuntimeNames[id]);
-    child(info, 'span', 'role', agent.enabled ? modelName(id, chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
+    child(info, 'span', 'role', agent.enabled ? currentMode === 'fusion' ? 'Best available model (automatic)' : modelName(id, chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
   }
 }
 function renderModes() {
@@ -890,7 +890,7 @@ function renderModes() {
   $('roomSubtitle').hidden = true;
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Compare local CLIs, then synthesize with selected agent' };
+  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model' };
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   renderCompareAgents();
@@ -1119,13 +1119,13 @@ $('composerForm').addEventListener('submit', async event => {
   // The draft is cleared below, so Auto's choice for this message is read here.
   const routed = autoRoute();
   const runtimeId = routed?.runtimeId ?? chatRuntimeId;
-  if (mode !== 'compare' && !routed && !$('chatCustomModel').hidden) {
+  if (mode === 'ask' && !routed && !$('chatCustomModel').hidden) {
     const value = $('chatCustomModel').value.trim();
     if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
     saveChatModel(value);
   }
-  const model = mode === 'compare' ? '' : chatModel();
-  const effort = mode === 'compare' ? '' : chatEffort(resolvedRuntime()?.id);
+  const model = mode === 'ask' ? chatModel() : '';
+  const effort = mode === 'ask' ? chatEffort(resolvedRuntime()?.id) : '';
   const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
   const compareRuntimeIds = mode === 'compare' ? compareAgentIds() : undefined;
   const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;

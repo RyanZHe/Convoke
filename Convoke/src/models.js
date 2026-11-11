@@ -70,7 +70,7 @@ export async function readCursorDefaultModel({ home = os.homedir(), readFileImpl
 }
 
 // Catalog discovery never submits a prompt or reads authentication files.
-export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile) }) {
+export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile), includeConfigured = true }) {
   const models = { antigravity: [], codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [] };
   await Promise.all([
     (async () => {
@@ -93,7 +93,7 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
   ]);
   for (const id of CHAT_RUNTIME_IDS) {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
-    if (configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && runtimes.find(runtime => runtime.id === id)?.transport !== 'native' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
+    if (includeConfigured && configured && !models[id].some(model => model.id === configured)) models[id].unshift({ id: configured, label: id === 'cursor-agent' && runtimes.find(runtime => runtime.id === id)?.transport !== 'native' && !isCursorPremiumModel(configured) ? `${configured} (outside Premium list; billing varies)` : configured, ...(id === 'cursor-agent' ? parseCursorVariant(configured) : {}) });
   }
   return models;
 }
