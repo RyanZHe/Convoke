@@ -145,6 +145,8 @@ $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
 const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
+const COMPANY_ICONS = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', cursor: 'cursor', antigravity: 'gemini', 'antigravity-desktop': 'gemini', gemini: 'gemini' };
+const agentCompany = id => COMPANY_ICONS[String(id || '').replace(/^(local|model):/, '')] || null;
 // Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
 const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
@@ -375,11 +377,11 @@ function renderModelSlider() {
   // Auto owns the agent, model, and thinking level, so the manual fields are put away.
   $('modelCustomDetails').hidden = auto;
   $('modelPresetName').textContent = label;
-  const companyIcons = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'gemini' };
+  const company = agentCompany(id);
   for (const icon of [$('modelPillIcon'), $('modelPresetIcon')]) {
-    icon.hidden = !companyIcons[id];
-    icon.dataset.company = companyIcons[id] || '';
-    if (companyIcons[id]) icon.src = `/icons/${companyIcons[id]}.svg`;
+    icon.hidden = !company;
+    icon.dataset.company = company || '';
+    if (company) icon.src = `/icons/${company}.svg`;
     else icon.removeAttribute('src');
   }
   $('modelPresetSlider').disabled = disabled;
@@ -551,7 +553,7 @@ function renderCompareAgents() {
     const model = compareModel(id);
     const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = busy;
     const icon = child(tab, 'img', 'company-icon'); icon.alt = '';
-    icon.dataset.company = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'gemini' }[id];
+    icon.dataset.company = agentCompany(id) || '';
     icon.src = `/icons/${icon.dataset.company}.svg`;
     child(tab, 'span', '', `${chatRuntimeNames[id]} · ${model ? modelName(id, model) : 'Default'}`);
     tab.title = `Configure ${chatRuntimeNames[id]}: ${model ? modelName(id, model) : defaultModelLabel(id)}`;
@@ -654,9 +656,21 @@ function renderCompareAgents() {
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
-function createAvatar(id) {
-  const node = elem('div', `agent-avatar avatar-${id === 'you' ? 'you' : id === 'fusion' ? 'fusion' : /^(model|local):/.test(id) ? 'model' : 'system'}`);
-  node.textContent = (id === 'you' ? 'Y' : id === 'fusion' ? '✧' : /^(model|local):/.test(id) ? '◈' : '●');
+function createAvatar(id, fallbackText) {
+  const company = agentCompany(id);
+  const isYou = id === 'you';
+  const isFusion = id === 'fusion';
+  const isModel = /^(model|local):/.test(id) || Boolean(company) || Object.hasOwn(chatRuntimeNames, id);
+  const node = elem('div', `agent-avatar avatar-${isYou ? 'you' : isFusion ? 'fusion' : isModel ? 'model' : 'system'}`);
+  if (company) {
+    const icon = child(node, 'img', 'company-icon');
+    icon.alt = '';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.dataset.company = company;
+    icon.src = `/icons/${company}.svg`;
+  } else {
+    node.textContent = fallbackText || (isYou ? 'Y' : isFusion ? '✧' : isModel ? '◈' : '●');
+  }
   return node;
 }
 // A new conversation is saved when its first message is sent.
@@ -1330,7 +1344,7 @@ async function refreshAgentStatus() {
       const status = !runtime.installed ? 'Not found' : runtime.enabled ? 'Available' : 'Disabled';
       const card = child(cards, 'article', 'agent-settings-card status-card');
       const heading = child(card, 'div', 'agent-settings-heading');
-      child(heading, 'div', 'agent-avatar avatar-model', runtime.icon);
+      heading.append(createAvatar(runtime.id, runtime.icon));
       const identity = child(heading, 'div', 'agent-settings-identity');
       child(identity, 'h3', '', runtime.name);
       child(identity, 'span', '', runtime.kind === 'acp' ? 'ACP agent' : runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app');
@@ -1364,7 +1378,7 @@ function renderRuntimeSettings() {
     const card = child(cards, 'fieldset', 'agent-settings-card runtime-card'); card.dataset.runtime = runtime.id;
     child(card, 'legend', 'sr-only', runtime.name);
     const heading = child(card, 'div', 'agent-settings-heading');
-    child(heading, 'div', 'agent-avatar avatar-model', runtime.icon);
+    heading.append(createAvatar(runtime.id, runtime.icon));
     const identity = child(heading, 'div', 'agent-settings-identity');
     child(identity, 'strong', '', runtime.name);
     child(identity, 'span', '', runtime.vendor + ' · ' + (runtime.kind === 'acp' ? 'ACP agent' : runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app'));
