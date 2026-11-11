@@ -10,6 +10,14 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
     const tracker = createActivityTracker('claude', { root: packet.project?.path });
     options.onActivity?.(tracker.state);
     const rateLimitEvents = [];
+    // Cursor streams thinking and text as chunks. Consecutive chunks of one kind join a single entry;
+    // thinking that resumes after text starts a new one.
+    const cursorDeltaKinds = new Set();
+    const cursorChunk = (thinking, text) => {
+      if (typeof text !== 'string' || !text) return;
+      if (thinking && tracker.state.entries.at(-1)?.kind !== 'thinking') tracker.push({ type: 'stream_event', event: { type: 'message_start' } });
+      tracker.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: text } : { type: 'text_delta', text } } });
+    };
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(new Error('Provider request cancelled.'));
       const workerPath = fileURLToPath(new URL('./sdk-worker.js', import.meta.url)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
@@ -30,13 +38,15 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
         else if (value.type === 'rate-limit') { rateLimitEvents.push(value.event); options.onMetadata?.({ rateLimitEvent: value.event }); }
         else if (value.type === 'activity') tracker.push(value.event);
         else if (value.type === 'cursor-delta') {
-          const thinking = value.update.type === 'thinking-delta';
-          tracker.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: value.update.text } : { type: 'text_delta', text: value.update.text } } });
+          cursorDeltaKinds.add(value.update.type);
+          cursorChunk(value.update.type === 'thinking-delta', value.update.text);
         }
         else if (value.type === 'cursor-activity') {
           const event = value.event;
-          if (event.type === 'assistant') tracker.push(event);
-          else if (event.type === 'thinking') tracker.push({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: event.text }] } });
+          // run.stream() repeats the onDelta chunks as small "thinking" and "assistant" messages, not
+          // complete blocks. They are used only when onDelta did not deliver that kind.
+          if (event.type === 'assistant' && !cursorDeltaKinds.has('text-delta')) cursorChunk(false, (event.message?.content || []).filter(part => part.type === 'text').map(part => part.text).join(''));
+          else if (event.type === 'thinking' && !cursorDeltaKinds.has('thinking-delta')) cursorChunk(true, event.text);
           else if (event.type === 'system' && event.model?.id) options.onMetadata?.({ model: event.model.id });
         }
       };
