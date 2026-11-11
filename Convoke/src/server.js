@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, VALID_MODES, newConversation, addMessage } from './core.js';
+import { Store, VALID_MODES, newConversation, addMessage, branchConversation } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, WEB_SEARCH_RUNTIME_IDS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
@@ -73,6 +73,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
   if (pickedRuntime && effort && !EFFORT_LEVELS[pickedRuntime.id]?.includes(effort)) throw new Error(`${pickedRuntime.name} does not support the ${effort} thinking level.`);
   if (pickedRuntime && webSearch && mode !== 'fusion' && !WEB_SEARCH_RUNTIME_IDS.includes(pickedRuntime.id)) throw new Error(`${pickedRuntime.name} cannot search the web from Convoke. Turn off Web search or choose Codex, Claude, or Antigravity.`);
   const selectedRuntime = pickedRuntime && (model || effort || webSearch) ? { ...pickedRuntime, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(webSearch && mode !== 'fusion' ? { webSearch: true } : {}) } : pickedRuntime;
+  if (selectedRuntime) Object.assign(store.data.messages.find(message => message.id === turnId).requestOptions, { runtimeId: selectedRuntime.id, model: selectedRuntime.model || '', effort: selectedRuntime.effort || '' });
   // In Compare and Synthesize, web search applies to each agent that supports it; the others answer without it.
   const withWebSearch = runtime => webSearch && WEB_SEARCH_RUNTIME_IDS.includes(runtime.id) ? { ...runtime, webSearch: true } : runtime;
   const run = async (runtime, messages, project = null, phase = 'answer') => {
@@ -467,10 +468,36 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         entry.settle(optionId);
         return respond(res, 200, { state: getState() });
       }
+      const promptAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/(retry|branch)$/);
+      let retryPrompt = null, promptPayload;
+      if (req.method === 'POST' && promptAction) {
+        promptPayload = await readBody(req);
+        const source = getRoom(storage, promptAction[1]);
+        if (source.archivedAt) return respond(res, 409, { error: 'Restore this conversation before using prompt actions.' });
+        if (runningRooms.has(source.id)) return respond(res, 409, { error: 'Wait for the running reply before using prompt actions.' });
+        const history = storage.data.messages.filter(message => message.conversationId === source.id);
+        const index = history.findIndex(message => message.id === promptAction[2] && message.senderId === 'you');
+        if (index < 0) return respond(res, 404, { error: 'Prompt not found' });
+        const prompt = history[index];
+        if (promptAction[3] === 'branch') {
+          const branch = branchConversation(storage.data, source, history.slice(0, index), `${source.title.slice(0, 71)} (branch)`);
+          branch.branchedFromMessageId = prompt.id;
+          storage.save();
+          return respond(res, 201, { room: branch, prompt, state: getState() });
+        }
+        retryPrompt = prompt;
+      }
       const match = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages$/);
-      if (req.method === 'POST' && match) {
-        const room = getRoom(storage, match[1]);
-        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = await readBody(req);
+      if (req.method === 'POST' && (match || retryPrompt)) {
+        const room = getRoom(storage, (match || promptAction)[1]);
+        const payload = promptAction ? promptPayload : await readBody(req);
+        const previousReply = retryPrompt && storage.data.messages.find(message => message.replyToId === retryPrompt.id && message.runtimeId);
+        const retryOptions = retryPrompt?.requestOptions || (retryPrompt ? {
+          runtimeId: previousReply?.runtimeId || 'auto', model: previousReply?.requestedModel || '',
+          effort: previousReply?.requestedEffort || '', webSearch: Boolean(previousReply?.webSearch),
+          compareRuntimeIds: retryPrompt.comparisonRuntimeIds, compareModels: retryPrompt.compareModels,
+        } : null);
+        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = retryPrompt ? { ...retryOptions, body: retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
@@ -481,7 +508,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const compareModels = mode === 'compare' ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
         const compareEfforts = mode === 'compare' ? validateCompareEfforts(requestedEfforts, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
         if (runningRooms.has(room.id)) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
-        const turn = addMessage(storage.data, room.id, 'you', body, 'message', { mode, ...(mode === 'compare' ? { compareModels } : {}) });
+        if (retryPrompt) {
+          // Start with fresh agent memory, so discarded replies cannot leak into the retry.
+          // Preserve the entire original conversation as a separate, accessible branch.
+          runningRooms.add(room.id);
+          try { await providers.reset(room.id); } finally { runningRooms.delete(room.id); }
+          const history = storage.data.messages.filter(message => message.conversationId === room.id);
+          const index = history.findIndex(message => message.id === retryPrompt.id);
+          const saved = branchConversation(storage.data, room, history, `${room.title.slice(0, 65)} (before retry)`);
+          saved.branchedFromMessageId = retryPrompt.id;
+          const removed = new Set(history.slice(index).map(message => message.id));
+          storage.data.messages = storage.data.messages.filter(message => !removed.has(message.id));
+        }
+        const requestOptions = { mode, runtimeId, model, effort, webSearch, ...(mode === 'compare' ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
+        const turn = addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions, ...(retryPrompt ? { retryOfId: retryPrompt.id } : {}), ...(mode === 'compare' ? { compareModels } : {}) });
         storage.save();
         const controller = new AbortController();
         const cancel = () => { if (!res.writableEnded) controller.abort(); };

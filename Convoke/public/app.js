@@ -863,6 +863,18 @@ function renderMessages({ preserveScroll = false } = {}) {
     }
     const bubble = child(inner, 'div', 'bubble');
     bubble.append(renderMarkdown(msg.body));
+    if (msg.senderId === 'you') {
+      const actions = child(inner, 'div', 'prompt-actions');
+      for (const [action, label, title] of [
+        ['retry', 'Retry', 'Run this prompt again. The current conversation is saved as a separate chat before retrying. Project changes already made are kept.'],
+        ['branch', 'Branch off', 'Open a new chat with the earlier context and this prompt ready to edit.'],
+      ]) {
+        const button = child(actions, 'button', 'prompt-action', label);
+        button.type = 'button'; button.title = title;
+        button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+        button.onclick = () => promptAction(msg, action);
+      }
+    }
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of active) {
@@ -1135,11 +1147,14 @@ $('composerForm').addEventListener('submit', async event => {
   if (projectBlocked()) { renderCompareAgents(); return; }
   setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
   $('draft').value = '';
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts }, working);
+});
+async function runPromptRequest(conversationId, url, payload, working = false) {
   // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
   chatPollTimer = setInterval(refreshChatProgress, working ? 250 : 500);
   runAbort = new AbortController();
   let stopped = false;
-  try { await request(`/api/conversations/${conversationId}/messages`, { method: 'POST', signal: runAbort.signal, body: JSON.stringify({ body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts }) }); }
+  try { await request(url, { method: 'POST', signal: runAbort.signal, body: JSON.stringify(payload) }); }
   catch (error) { stopped = error.name === 'AbortError'; toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message); }
   finally {
     clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress();
@@ -1149,7 +1164,31 @@ $('composerForm').addEventListener('submit', async event => {
     }
     setBusy(false); render(); loadPlanUsage(true);
   }
-});
+}
+async function promptAction(prompt, action) {
+  const source = room();
+  if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+  const url = `/api/conversations/${source.id}/messages/${prompt.id}/${action}`;
+  setBusy(true, action === 'retry' ? 'Retrying prompt...' : 'Creating branch...');
+  renderMessages({ preserveScroll: true });
+  if (action === 'retry') {
+    await runPromptRequest(source.id, url, {}, Boolean(source.project));
+    return;
+  }
+  try {
+    const { room: branch } = await request(url, { method: 'POST', body: '{}' });
+    for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
+      if (!Object.hasOwn(selections, source.id)) continue;
+      selections[branch.id] = structuredClone(selections[source.id]);
+      localStorage.setItem(key, JSON.stringify(selections));
+    }
+    setRoom(branch.id);
+    currentMode = prompt.mode || 'ask';
+    $('draft').value = prompt.body;
+    toast('Branch created. Edit the prompt or send it to continue.');
+  } catch (error) { toast(error.message); }
+  finally { setBusy(false); render(); $('draft').focus(); }
+}
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
 $('addRoom').onclick = () => {
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
