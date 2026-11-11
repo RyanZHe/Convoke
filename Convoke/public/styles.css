@@ -228,3 +228,25 @@ summary.activity-row::after{content:'▸';color:#6f7b90;font-size:10px}details[o
 #chatPage .room-ident h1{margin-bottom:0}
 .antigravity-setup{display:grid;gap:10px;margin:14px 0}.antigravity-setup p{font-size:12px;line-height:1.5}.antigravity-actions{display:flex;flex-wrap:wrap;gap:8px}.antigravity-setup button,.antigravity-setup select,.antigravity-setup input{font:inherit}.antigravity-setup a{color:#9bbcff}
 .provider-account{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}.provider-account p{flex-basis:100%;font-size:12px;line-height:1.5}.provider-account a{color:#9bbcff}
+/* Windows draws minimize, maximize, and close inside the app instead of a native title bar. */
+.window-controls{display:none}
+html.desktop-frame{--window-controls-width:120px;--window-controls-height:32px}
+html.desktop-frame .window-controls{display:flex;position:fixed;top:0;right:0;z-index:40;height:var(--window-controls-height);-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .window-controls button{width:40px;height:var(--window-controls-height);display:grid;place-items:center;padding:0;border:0;border-radius:0;background:transparent;color:#d5dbe6;transition:background-color 80ms ease,color 80ms ease;-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .window-controls button:hover{background:#465066;color:#fff}
+html.desktop-frame .window-controls button:active{background:#5b677a}
+html.desktop-frame .window-controls button:focus-visible{outline:2px solid #b2a0f7;outline-offset:-2px}
+html.desktop-frame #windowClose:hover{background:#e81123;color:#fff}
+html.desktop-frame #windowClose:active{background:#b80e1c}
+html.desktop-frame .window-controls svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1.1;stroke-linecap:square}
+html.desktop-frame .glyph-restore{display:none}
+html.desktop-frame.desktop-maximized .glyph-max{display:none}
+html.desktop-frame.desktop-maximized .glyph-restore{display:block}
+html.desktop-frame .sidebar{padding-top:0}
+html.desktop-frame .brand{padding-top:27px;-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .chat-header,html.desktop-frame .inspector-heading{-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .room-ident,html.desktop-frame .inspector-heading>span{-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-heading button{-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .shell.right-collapsed > main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
+html.desktop-frame .inspector{padding-top:0}
+html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);padding-right:104px}

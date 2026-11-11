@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, Menu, session, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -16,23 +16,75 @@ let server;
 let window;
 let baseUrl;
 let closing = false;
+const integratedTitleBar = process.platform === 'win32';
+
+function desktopWindow(event) {
+  const target = BrowserWindow.fromWebContents(event.sender);
+  return target && !target.isDestroyed() ? target : null;
+}
+ipcMain.on('desktop:minimize', event => desktopWindow(event)?.minimize());
+ipcMain.on('desktop:toggle-maximize', event => {
+  const target = desktopWindow(event);
+  if (!target) return;
+  if (target.isMaximized()) target.unmaximize();
+  else target.maximize();
+});
+ipcMain.on('desktop:close', event => desktopWindow(event)?.close());
+ipcMain.handle('desktop:is-maximized', event => desktopWindow(event)?.isMaximized() ?? false);
 
 async function openWindow() {
   window = new BrowserWindow({
     title: 'Convoke', width: 1440, height: 960, minWidth: 900, minHeight: 640,
     backgroundColor: '#10131a', show: false,
+    frame: !integratedTitleBar,
     icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
-    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+    webPreferences: {
+      preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
+      nodeIntegration: false, contextIsolation: true, sandbox: true,
+    },
   });
+  if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+  const publishMaximized = () => { if (window && !window.isDestroyed()) window.webContents.send('desktop:maximized', window.isMaximized()); };
+  window.on('maximize', publishMaximized);
+  window.on('unmaximize', publishMaximized);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== baseUrl) event.preventDefault();
   });
   window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  window.once('ready-to-show', () => { if (!smokeTest) window.show(); });
+  window.once('ready-to-show', () => {
+    if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+    if (!smokeTest) window.show();
+  });
   window.on('closed', () => { window = null; });
   await window.loadURL(baseUrl);
   if (smokeTest) {
+    if (process.platform !== 'darwin' && window.isMenuBarVisible()) throw new Error('Menu bar is still visible');
+    if (integratedTitleBar) {
+      const [contentWidth, contentHeight] = window.getContentSize();
+      const [outerWidth, outerHeight] = window.getSize();
+      if (outerHeight - contentHeight > 16 || outerWidth - contentWidth > 16) throw new Error(`Native title bar is still showing: window ${outerWidth}x${outerHeight}, content ${contentWidth}x${contentHeight}`);
+      const chrome = await window.webContents.executeJavaScript(`(() => {
+        const bar = document.getElementById('windowControls');
+        const box = bar.getBoundingClientRect();
+        const actions = document.querySelector('#chatPage .header-actions').getBoundingClientRect();
+        return {
+          framed: document.documentElement.classList.contains('desktop-frame'),
+          hidden: bar.hidden || getComputedStyle(bar).display === 'none',
+          labels: [...bar.querySelectorAll('button')].map(button => button.getAttribute('aria-label')),
+          top: box.top, right: box.right, height: box.height, left: box.left,
+          actionsRight: actions.right, innerWidth,
+        };
+      })()`);
+      if (!chrome.framed || chrome.hidden) throw new Error('Window controls are not in the app');
+      if (JSON.stringify(chrome.labels) !== JSON.stringify(['Minimize', 'Maximize', 'Close'])) throw new Error('Unexpected window controls: ' + chrome.labels.join(', '));
+      if (chrome.top > 1 || Math.abs(chrome.right - chrome.innerWidth) > 2 || chrome.height < 28) throw new Error('Window controls are not in the top-right corner');
+      if (chrome.actionsRight > chrome.left + 1) throw new Error('Header actions overlap the window controls');
+      const hoverCss = await window.webContents.executeJavaScript(`(() => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n'))()`);
+      const snippet = hoverCss.slice(Math.max(0, hoverCss.indexOf('window-controls')), hoverCss.indexOf('window-controls') + 700);
+      if (!/window-controls button:hover/.test(hoverCss) || !/#465066|rgb\(70,\s*80,\s*102\)/.test(hoverCss)) throw new Error('Minimize and maximize have no hover highlight: ' + snippet);
+      if (!/windowClose:hover/.test(hoverCss) || !/#e81123|rgb\(232,\s*17,\s*35\)/.test(hoverCss)) throw new Error('Close button has no hover highlight: ' + snippet);
+    }
     const result = await window.webContents.executeJavaScript(`(async () => {
       const state = await fetch('/api/state').then(r => r.json());
       return { title: document.title, rooms: state.conversations?.length,
@@ -55,6 +107,12 @@ async function openWindow() {
       // The checks below need an existing conversation with its thread and panels showing.
       document.querySelector('#roomList button').click();
       document.getElementById('chatPage').classList.remove('is-empty');
+      if (document.documentElement.classList.contains('desktop-frame')) {
+        const controls = document.getElementById('windowControls').getBoundingClientRect();
+        const closeInfo = document.getElementById('closeInfo').getBoundingClientRect();
+        const overlaps = closeInfo.width && closeInfo.right > controls.left + 1 && closeInfo.left < controls.right && closeInfo.bottom > controls.top && closeInfo.top < controls.bottom;
+        if (overlaps) throw new Error('Panel close button sits under the window controls');
+      }
     })()`);
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
@@ -400,6 +458,25 @@ async function openWindow() {
     })()`);
     if (presetReload.runtime !== 'codex' || presetReload.preset !== 'Light' || presetReload.effort !== 'low' || presetReload.model !== presetNavigation.model) throw new Error('Preset did not survive reload: ' + JSON.stringify(presetReload));
     console.log('Per-chat preset and custom agent selection survived navigation and reload');
+    if (integratedTitleBar) {
+      const toggled = await window.webContents.executeJavaScript(`(async () => {
+        const button = document.getElementById('windowMaximize');
+        const waitFor = async label => {
+          const deadline = Date.now() + 3000;
+          while (button.getAttribute('aria-label') !== label) {
+            if (Date.now() > deadline) return false;
+            await new Promise(resolve => setTimeout(resolve, 30));
+          }
+          return true;
+        };
+        button.click();
+        if (!await waitFor('Restore')) return 'did not maximize';
+        button.click();
+        if (!await waitFor('Maximize')) return 'did not restore';
+        return '';
+      })()`);
+      if (toggled) throw new Error('Maximize button ' + toggled);
+    }
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
   }
@@ -458,12 +535,12 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${baseUrl}/*`] }, (details, callback) => {
       callback({ requestHeaders: { ...details.requestHeaders, 'X-Convoke-Token': accessToken } });
     });
+    // Roles stay registered so copy, paste, undo, and zoom still have shortcuts.
+    // The bar itself is hidden on Windows and Linux; macOS only keeps the app menu beside Edit and View.
     Menu.setApplicationMenu(Menu.buildFromTemplate([
       ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : []),
-      { label: 'File', submenu: [{ role: process.platform === 'darwin' ? 'close' : 'quit' }] },
       { role: 'editMenu' },
       { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
-      { role: 'windowMenu' },
     ]));
     await openWindow();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow().catch(fail); });

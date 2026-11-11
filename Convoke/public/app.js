@@ -4,6 +4,24 @@ import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 
 const $ = id => document.getElementById(id);
+function installWindowControls() {
+  const desktop = globalThis.convokeDesktop;
+  if (!desktop) return;
+  document.documentElement.classList.add('desktop-frame');
+  $('windowControls').hidden = false;
+  const maximize = $('windowMaximize');
+  const sync = maximized => {
+    document.documentElement.classList.toggle('desktop-maximized', Boolean(maximized));
+    maximize.setAttribute('aria-label', maximized ? 'Restore' : 'Maximize');
+    maximize.title = maximize.getAttribute('aria-label');
+  };
+  $('windowMinimize').onclick = () => desktop.minimize();
+  maximize.onclick = () => desktop.toggleMaximize();
+  $('windowClose').onclick = () => desktop.close();
+  desktop.onMaximized(sync);
+  desktop.isMaximized().then(sync).catch(() => {});
+}
+installWindowControls();
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
