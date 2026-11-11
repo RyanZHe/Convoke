@@ -247,6 +247,7 @@ html.desktop-frame .brand{padding-top:27px;-webkit-app-region:drag;app-region:dr
 html.desktop-frame .chat-header,html.desktop-frame .inspector-heading{-webkit-app-region:no-drag;app-region:no-drag}
 html.desktop-frame .room-ident,html.desktop-frame .inspector-heading>span{-webkit-app-region:drag;app-region:drag}
 html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-heading button{-webkit-app-region:no-drag;app-region:no-drag}
-html.desktop-frame .shell.right-collapsed > main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
+/* Keep actions clear of the fixed controls even when the right column is already zero-width. */
+html.desktop-frame main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
 html.desktop-frame .inspector{padding-top:0}
 html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);padding-right:104px}

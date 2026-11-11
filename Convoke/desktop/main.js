@@ -80,6 +80,17 @@ async function openWindow() {
       if (JSON.stringify(chrome.labels) !== JSON.stringify(['Minimize', 'Maximize', 'Close'])) throw new Error('Unexpected window controls: ' + chrome.labels.join(', '));
       if (chrome.top > 1 || Math.abs(chrome.right - chrome.innerWidth) > 2 || chrome.height < 28) throw new Error('Window controls are not in the top-right corner');
       if (chrome.actionsRight > chrome.left + 1) throw new Error('Header actions overlap the window controls');
+      // Narrow widths zero the right column before panel classes apply; padding must still clear the controls.
+      for (const width of [1100, 900]) {
+        window.setSize(width, 960);
+        const narrow = await window.webContents.executeJavaScript(`(() => {
+          const actions = document.querySelector('#chatPage .header-actions').getBoundingClientRect();
+          const controls = document.getElementById('windowControls').getBoundingClientRect();
+          return { actionsRight: actions.right, left: controls.left, innerWidth };
+        })()`);
+        if (narrow.actionsRight > narrow.left + 1) throw new Error(`Header actions overlap the window controls at ${width}px`);
+      }
+      window.setSize(1440, 960);
       const hoverCss = await window.webContents.executeJavaScript(`(() => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n'))()`);
       const snippet = hoverCss.slice(Math.max(0, hoverCss.indexOf('window-controls')), hoverCss.indexOf('window-controls') + 700);
       if (!/window-controls button:hover/.test(hoverCss) || !/#465066|rgb\(70,\s*80,\s*102\)/.test(hoverCss)) throw new Error('Minimize and maximize have no hover highlight: ' + snippet);

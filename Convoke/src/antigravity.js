@@ -14,7 +14,11 @@ export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_A
 const NO_LOCAL_TOOLS = ['run_workflow', 'run_command', 'command_status', 'send_command_input', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'find_by_name', 'grep_search', 'read_file', 'edit_file', 'delete_file', 'browser_subagent', 'invoke_subagent', 'schedule', 'manage_task'];
 const WEB_TOOLS = ['search_web', 'read_url_content', 'view_content_chunk'];
 const PERMISSION_KINDS = ['allow_once', 'allow_always', 'reject_once', 'reject_always'];
-const isWebTool = tool => ['fetch', 'search'].includes(tool.kind) && WEB_TOOLS.some(name => String(tool.title || '').startsWith(name));
+const LOCAL_KINDS = ['read', 'edit', 'delete', 'move', 'execute'];
+// Antigravity titles permission requests like "Run search_web?"; older builds used "search_web: query".
+// The tool is identified by its exact name; a kind that touches local files or commands is never a web tool.
+const webToolName = tool => String(tool.title || '').match(/^(?:Run\s+)?(search_web|read_url_content|view_content_chunk)(?!\w)/)?.[1] || null;
+const isWebTool = tool => !LOCAL_KINDS.includes(tool.kind) && Boolean(webToolName(tool));
 
 // Decides which agent permission requests reach the user: 'ask' shows an approval card, 'deny' cancels it and
 // records it in the reply's activity. Only web tools can do anything when approved: local tools are disabled for
@@ -29,7 +33,7 @@ export function approvalRequest(tool, options) {
   let detail = '';
   try { detail = tool.rawInput === undefined ? '' : typeof tool.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool.rawInput); } catch {}
   return {
-    title: String(tool.title || 'Tool').slice(0, 120), kind: typeof tool.kind === 'string' ? tool.kind.slice(0, 30) : 'other', detail: detail.slice(0, 400),
+    title: String(tool.title || 'Tool').slice(0, 120), kind: ({ search_web: 'search', read_url_content: 'fetch', view_content_chunk: 'fetch' })[webToolName(tool)] || (typeof tool.kind === 'string' ? tool.kind.slice(0, 30) : 'other'), detail: detail.slice(0, 400),
     options: options.map(option => ({ optionId: option.optionId, kind: option.kind, name: String(option.name || '').slice(0, 60) })),
   };
 }
