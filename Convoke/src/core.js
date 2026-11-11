@@ -5,7 +5,7 @@ import path from 'node:path';
 export const VALID_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 
 export function seededData() {
-  return { version: 1, starterConversationsRemoved: true, conversations: [], messages: [], tasks: [] };
+  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [] };
 }
 
 // Provisional title from the first user message until an agent generates a better one.
@@ -24,12 +24,46 @@ export function sanitizeGeneratedTitle(text, fallback = 'New chat') {
   return title || fallback;
 }
 
-export function newConversation(data, title, { autoTitle = false } = {}) {
+export function newConversation(data, title, { autoTitle = false, folderId = null } = {}) {
   const cleanTitle = String(title || '').trim();
   if (!cleanTitle || cleanTitle.length > 80) throw new Error('Provide a title (max 80 characters)');
   const room = { id: randomUUID(), type: 'chat', title: cleanTitle, createdAt: new Date().toISOString(), ...(autoTitle ? { autoTitle: true } : {}) };
+  if (folderId) {
+    if (!data.folders.some(folder => folder.id === folderId)) throw new Error('Folder not found');
+    room.folderId = folderId;
+  }
   data.conversations.push(room);
   return room;
+}
+
+// Sidebar organizers for conversations. Separate from the filesystem project folder attached to a chat.
+export function newFolder(data, name) {
+  if (!Array.isArray(data.folders)) data.folders = [];
+  if (data.folders.length >= 100) throw new Error('Folder limit reached (100).');
+  const cleanName = String(name || '').trim();
+  if (!cleanName || cleanName.length > 80) throw new Error('Provide a folder name (max 80 characters)');
+  const folder = { id: randomUUID(), name: cleanName, createdAt: new Date().toISOString() };
+  data.folders.push(folder);
+  return folder;
+}
+
+export function setConversationFolder(data, room, folderId) {
+  if (folderId === null || folderId === undefined || folderId === '') {
+    delete room.folderId;
+    return null;
+  }
+  if (typeof folderId !== 'string' || !data.folders.some(folder => folder.id === folderId)) throw new Error('Folder not found');
+  room.folderId = folderId;
+  return folderId;
+}
+
+export function deleteFolder(data, folderId) {
+  const index = data.folders.findIndex(folder => folder.id === folderId);
+  if (index < 0) throw new Error('Folder not found');
+  data.folders.splice(index, 1);
+  for (const room of data.conversations) {
+    if (room.folderId === folderId) delete room.folderId;
+  }
 }
 export function addMessage(data, conversationId, senderId, body, kind = 'message', meta = {}) {
   if (!data.conversations.some(c => c.id === conversationId)) throw new Error('Conversation not found');
@@ -45,6 +79,7 @@ export function branchConversation(data, source, messages, title) {
   for (const key of ['project', 'compareSettings']) {
     if (source[key]) branch[key] = structuredClone(source[key]);
   }
+  if (source.folderId) branch.folderId = source.folderId;
   branch.branchedFromId = source.id;
   const ids = new Map(messages.map(message => [message.id, randomUUID()]));
   for (const message of messages) {
@@ -74,9 +109,12 @@ export class Store {
       this.data.tasks = (this.data.tasks || []).filter(task => !starterIds.has(task.conversationId));
       this.data.starterConversationsRemoved = true;
     }
+    if (!Array.isArray(this.data.folders)) this.data.folders = [];
+    const folderIds = new Set(this.data.folders.map(folder => folder.id));
     for (const room of this.data.conversations) {
       room.type = 'chat';
       delete room.participantIds;
+      if (room.folderId && !folderIds.has(room.folderId)) delete room.folderId;
     }
     if (!this.data.antigravityAcpMigrated) {
       // The old Antigravity entry described the desktop application, not ACP.
