@@ -1,0 +1,129 @@
+﻿import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApp } from '../src/server.js';
+
+async function fixture(t) {
+  const calls = [];
+  const runtimes = ['codex', 'claude'].map(id => ({ id, name: id, enabled: true, installed: true, executablePath: process.execPath, model: 'default' }));
+  const store = { data: { conversations: [{ id: 'room', title: 'Chat' }], messages: [], tasks: [] }, save() {} };
+  let failure, block;
+  const app = createApp({ store, env: {},
+    detectRuntimesImpl: async () => ({ runtimes }),
+    discoverChatModelsImpl: async () => ({ codex: [{ id: 'gpt-astra' }], claude: [{ id: 'fable' }] }),
+    runLocalAgentImpl: async options => {
+      calls.push(options);
+      if (block) await block(options);
+      if (failure?.(options)) throw new Error('Temporary failure');
+      return { content: `Answer ${calls.length}`, runtimeId: options.runtime.id, runtimeName: options.runtime.name };
+    },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const post = async (suffix, payload = {}) => {
+    const response = await fetch(`http://127.0.0.1:${app.address().port}/api/conversations/room/${suffix}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    return { status: response.status, ...await response.json() };
+  };
+  const retry = message => post(`messages/${message.id}/retry-synthesis`);
+  const answer = id => store.data.messages.find(message => message.senderId === id);
+  return { calls, runtimes, store, post, retry, answer, fail: fn => { failure = fn; }, block: fn => { block = fn; } };
+}
+
+test('individual synthesis retry preserves peers, model choices, original context and later turns', async t => {
+  const { calls, runtimes, store, post, retry, answer } = await fixture(t);
+  assert.equal((await post('messages', { body: 'Original prompt', mode: 'fusion', webSearch: true })).status, 200);
+  const prompt = store.data.messages[0];
+  const peer = structuredClone(answer('local:claude'));
+  const oldSynthesis = answer('fusion');
+  await post('messages', { body: 'Later prompt', runtimeId: 'codex' });
+  const later = structuredClone(store.data.messages.slice(-2));
+  runtimes[0].model = 'changed-default';
+  const start = calls.length;
+  assert.equal((await retry(answer('local:codex'))).status, 200);
+  assert.deepEqual(calls.slice(start).map(call => call.runtime.id), ['codex', 'claude']);
+  assert.equal(calls[start].runtime.model, 'gpt-astra');
+  assert.equal(calls[start].runtime.webSearch, true);
+  assert.equal(calls[start].persistent, false);
+  assert.equal(calls[start + 1].runtime.model, 'fable');
+  assert.equal(calls[start + 1].runtime.webSearch, undefined);
+  assert.equal(calls[start].messages[1].content, 'you: Original prompt');
+  assert.match(calls[start + 1].messages[1].content, new RegExp(answer('local:codex').body));
+  assert.match(calls[start + 1].messages[1].content, new RegExp(peer.body));
+  assert.doesNotMatch(calls[start + 1].messages[1].content, /Later prompt/);
+  assert.deepEqual(answer('local:claude'), peer);
+  assert.notEqual(answer('fusion').id, oldSynthesis.id);
+  assert.deepEqual(store.data.messages.slice(-2), later);
+  assert.equal(store.data.messages.filter(message => message.replyToId === prompt.id).length, 3);
+  assert.equal(store.data.messages.filter(message => message.senderId === 'you').length, 2);
+});
+
+test('failed agents can be retried independently; synthesis waits until all answers succeed', async t => {
+  const { calls, store, post, retry, answer, fail } = await fixture(t);
+  fail(() => true);
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 424);
+  fail(options => options.runtime.id === 'claude');
+  assert.equal((await retry(answer('local:codex'))).status, 424);
+  assert.equal(calls.length, 3);
+  assert.equal(answer('fusion'), undefined);
+  fail(null);
+  assert.equal((await retry(answer('local:claude'))).status, 200);
+  assert.equal(calls.length, 5);
+  assert.equal(answer('fusion').kind, 'fusion');
+  const peer = answer('local:claude');
+  fail(options => options.runtime.id === 'codex');
+  assert.equal((await retry(answer('local:codex'))).status, 424);
+  assert.equal(answer('fusion'), undefined, 'stale synthesis is removed after an agent fails');
+  assert.deepEqual(answer('local:claude'), peer);
+  assert.equal(store.data.messages.filter(message => message.comparisonId && message.runtimeId === 'codex').length, 1);
+});
+
+test('retry synthesis reruns only final step and recovers a failed synthesis', async t => {
+  const { calls, post, retry, answer, fail } = await fixture(t);
+  fail(options => options.messages[0].content.startsWith('Synthesize'));
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 424);
+  assert.equal(answer('fusion').kind, 'error');
+  const peers = [answer('local:codex'), answer('local:claude')];
+  fail(null);
+  assert.equal((await retry(answer('fusion'))).status, 200);
+  assert.equal(calls.length, 4);
+  assert.deepEqual([answer('local:codex'), answer('local:claude')], peers);
+  assert.equal(answer('fusion').kind, 'fusion');
+  assert.equal((await retry(answer('fusion'))).status, 200);
+  assert.equal(calls.length, 5);
+});
+
+test('synthesis retries reject invalid targets, archived rooms and concurrent requests', async t => {
+  const { calls, store, post, retry, answer, block } = await fixture(t);
+  await post('messages', { body: 'Prompt', mode: 'fusion' });
+  const original = structuredClone(store.data.messages);
+  assert.equal((await retry({ id: 'missing' })).status, 404);
+  assert.equal((await retry(store.data.messages[0])).status, 404);
+  store.data.conversations[0].archivedAt = 'archived';
+  assert.equal((await retry(answer('local:codex'))).status, 409);
+  delete store.data.conversations[0].archivedAt;
+  assert.deepEqual(store.data.messages, original);
+  assert.equal(calls.length, 3);
+  let started, finish;
+  const began = new Promise(resolve => { started = resolve; });
+  const pending = new Promise(resolve => { finish = resolve; });
+  block(async () => { started(); await pending; });
+  const running = retry(answer('local:codex'));
+  await began;
+  try {
+    assert.equal((await retry(answer('local:claude'))).status, 409);
+    assert.equal((await post('messages', { body: 'Other' })).status, 409);
+  } finally { finish(); }
+  assert.equal((await running).status, 200);
+});
+
+
+test('older saved synthesis turns retain their original participants when another provider is enabled', async t => {
+  const { store, runtimes, post, retry, answer, calls } = await fixture(t);
+  await post('messages', { body: 'Prompt', mode: 'fusion' });
+  delete store.data.messages[0].synthesisConfig;
+  runtimes.push({ id: 'antigravity', name: 'Antigravity', enabled: true, installed: true, executablePath: process.execPath });
+  assert.equal((await retry(answer('local:codex'))).status, 200);
+  assert.deepEqual(calls.slice(3).map(call => call.runtime.id), ['codex', 'claude']);
+  assert.deepEqual(store.data.messages[0].comparisonRuntimeIds, ['codex', 'claude']);
+});

@@ -875,11 +875,27 @@ function renderMessages({ preserveScroll = false } = {}) {
         button.onclick = () => promptAction(msg, action);
       }
     }
+    const synthesisPrompt = msg.replyToId && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && item.mode === 'fusion');
+    if (synthesisPrompt && (msg.comparisonId === synthesisPrompt.id || msg.senderId === 'fusion')) {
+      const actions = child(inner, 'div', 'prompt-actions');
+      const button = child(actions, 'button', 'prompt-action', msg.senderId === 'fusion' ? 'Retry synthesis' : 'Retry agent');
+      button.type = 'button';
+      button.title = msg.senderId === 'fusion' ? 'Synthesize the current agent answers again.' : 'Run this agent again, then regenerate the final synthesis using all current answers.';
+      button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+      button.onclick = async () => {
+        const source = room();
+        if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+        setBusy(true, msg.senderId === 'fusion' ? 'Retrying synthesis...' : 'Retrying agent and refreshing synthesis...');
+        renderMessages({ preserveScroll: true });
+        await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${msg.id}/retry-synthesis`, {});
+      };
+    }
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of active) {
     const grouped = comparisonGroups.get(operation.replyToId)?.slots.get(agent.runtimeId);
-    if (!grouped || operation.mode === 'fusion' && items.some(m => m.replyToId === operation.replyToId && m.runtimeId === agent.runtimeId && m.kind === 'comparison')) typingCard(messages, agent);
+    if (grouped && agent.phase === 'comparison') { grouped.replaceChildren(); typingCard(grouped, agent); }
+    else if (!grouped || operation.mode === 'fusion') typingCard(messages, agent);
   }
   messages.scrollTop = preserveScroll && !atBottom ? previousTop : messages.scrollHeight;
 }
