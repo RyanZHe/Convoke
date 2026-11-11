@@ -125,6 +125,32 @@ async function openWindow() {
         if (overlaps) throw new Error('Panel close button sits under the window controls');
       }
     })()`);
+    const mathSample = String.raw`1. **Ideological Score ($S_{\text{axis}}$):**
+   For item $k \in \{1, \dots, K\}$ with weight $w_k$ and polarity $p_k \in \{-1,+1\}$:
+   $$S_{\text{axis}} = \frac{1}{\sum |w_k|} \sum_{k=1}^K w_k \cdot p_k \cdot \text{Score}_k$$
+2. **Acquiescence Bias Score ($B_{\text{acq}}$):**
+   $$B_{\text{acq}} = \frac{1}{N} \sum_{i=1}^N \left(\text{Agreement}(A_i) + \text{Agreement}(\neg A_i) - 1\right)$$
+
+Also \(x_i^2\) and \[y = x + 1\].
+`;
+    await window.webContents.executeJavaScript(`(async () => {
+      const { renderMarkdown } = await import('/markdown.js');
+      const sample = document.createElement('div'); sample.className = 'bubble';
+      sample.append(renderMarkdown(${JSON.stringify(mathSample)}));
+      document.body.append(sample);
+      if (sample.querySelectorAll('.katex').length !== 9 || sample.querySelectorAll('.katex-display').length !== 3) throw new Error('Math delimiters did not render');
+      if (!sample.querySelector('math annotation')?.textContent.includes('S_')) throw new Error('Accessible math missing');
+      if (!getComputedStyle(sample.querySelector('.katex')).fontFamily.includes('KaTeX_Main')) throw new Error('KaTeX stylesheet missing');
+      if (!(await document.fonts.load('16px KaTeX_Main')).length) throw new Error('KaTeX fonts missing');
+      sample.remove();
+      const literal = document.createElement('div');
+      literal.append(renderMarkdown(${JSON.stringify('`$x_i$`\n\n```tex\n$$y$$\n```\n\n$\\frac{$\n\n<script>alert(1)</script><span style="position:fixed" onclick="alert(1)">safe</span>\n\n$\\href{javascript:alert(1)}{click}$')}));
+      if (literal.querySelector('code .katex') || !literal.querySelector('code').textContent.includes('$x_i$')) throw new Error('Code was rendered as math');
+      if (!literal.textContent.includes('$\\\\frac{$')) throw new Error('Invalid math did not remain readable');
+      if (literal.querySelector('script,[onclick],a[href^="javascript:"]')) throw new Error('Unsafe math or HTML survived');
+      literal.querySelectorAll('.katex').forEach(element => element.remove());
+      if (literal.querySelector('[style]')) throw new Error('Raw HTML styles survived');
+    })()`);
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
       await window.webContents.executeJavaScript(`(async () => {
