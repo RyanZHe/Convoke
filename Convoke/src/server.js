@@ -351,11 +351,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const room = storage.data.conversations.find(c => c.id === conversationMatch[1]);
         if (!room) return respond(res, 404, { error: 'Conversation not found' });
         const payload = req.method === 'PATCH' ? await readBody(req) : null;
-        if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving or deleting this conversation.' });
         if (req.method === 'PATCH') {
-          if (typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
-          room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+          const hasTitle = payload && Object.hasOwn(payload, 'title');
+          const hasArchived = payload && Object.hasOwn(payload, 'archived');
+          if (!hasTitle && !hasArchived) return respond(res, 400, { error: 'Provide a title or archived status' });
+          if (hasTitle && (typeof payload.title !== 'string' || !payload.title.trim() || payload.title.trim().length > 80)) return respond(res, 400, { error: 'Provide a title (max 80 characters)' });
+          if (hasArchived && typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
+          if (hasArchived && runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving this conversation.' });
+          if (hasTitle) room.title = payload.title.trim();
+          if (hasArchived) room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
         } else {
+          if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
           await providers.reset(room.id);
           storage.data.conversations = storage.data.conversations.filter(c => c.id !== room.id);
           storage.data.messages = storage.data.messages.filter(m => m.conversationId !== room.id);
