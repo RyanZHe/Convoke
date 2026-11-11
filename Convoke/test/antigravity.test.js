@@ -197,3 +197,26 @@ test('legacy desktop paths are migrated separately from the ACP provider exactly
   store.save();
   assert.equal(new Store(file).data.runtimeSettings.antigravity.executablePath, 'C:/new/agy_acp_server.exe');
 }));
+
+test('ACP permission requests reach the user only for web tools, and only offered answers are sent', async () => fixture(async ({ root, runtime }) => {
+  const asked = [], answers = [];
+  const web = { toolCallId: 'w', kind: 'search', title: 'search_web: convoke', rawInput: { query: 'convoke' } };
+  const options = [{ kind: 'allow_once', optionId: 'yes', name: 'Allow' }, { kind: 'reject_once', optionId: 'no', name: 'Deny' }, { kind: 'bogus', optionId: 'x' }];
+  const service = createAntigravity({ root, openAcpImpl: input => ({ async request(method) {
+    if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
+    if (method === 'session/new') return session;
+    if (method === 'session/prompt') {
+      answers.push(await input.onPermission({ toolCall: web, options }));
+      answers.push(await input.onPermission({ toolCall: web, options }));
+      answers.push(await input.onPermission({ toolCall: { kind: 'execute', title: 'run_command' }, options }));
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } });
+      return { stopReason: 'end_turn' };
+    }
+    return {};
+  }, async close() {} }) });
+  const replies = ['yes', 'forged'];
+  await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onApproval: async request => { asked.push(request); return replies.shift(); } });
+  assert.equal(asked.length, 2, 'the non-web tool never reaches the user');
+  assert.deepEqual(asked[0], { title: 'search_web: convoke', kind: 'search', detail: '{"query":"convoke"}', options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }, { optionId: 'no', kind: 'reject_once', name: 'Deny' }] });
+  assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
+}));

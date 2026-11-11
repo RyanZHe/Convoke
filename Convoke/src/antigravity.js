@@ -13,6 +13,25 @@ export const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key
 export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_ANTIGRAVITY_HOME || path.join(os.homedir(), '.convoke', 'antigravity'));
 const NO_LOCAL_TOOLS = ['run_workflow', 'run_command', 'command_status', 'send_command_input', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'find_by_name', 'grep_search', 'read_file', 'edit_file', 'delete_file', 'browser_subagent', 'invoke_subagent', 'schedule', 'manage_task'];
 const WEB_TOOLS = ['search_web', 'read_url_content', 'view_content_chunk'];
+const PERMISSION_KINDS = ['allow_once', 'allow_always', 'reject_once', 'reject_always'];
+const isWebTool = tool => ['fetch', 'search'].includes(tool.kind) && WEB_TOOLS.some(name => String(tool.title || '').startsWith(name));
+
+// Decides which agent permission requests reach the user: 'ask' shows an approval card, 'deny' cancels silently.
+// Local tools are already disabled for the session and client file/terminal requests are refused in acp.js.
+export function permissionPolicy(tool, { webSearch }) {
+  // TODO(human): decide which requests the user may approve.
+  return webSearch && isWebTool(tool) ? 'ask' : 'deny';
+}
+
+// Only bounded, display-safe fields reach the renderer; the agent's text is untrusted.
+export function approvalRequest(tool, options) {
+  let detail = '';
+  try { detail = tool.rawInput === undefined ? '' : typeof tool.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool.rawInput); } catch {}
+  return {
+    title: String(tool.title || 'Tool').slice(0, 120), kind: typeof tool.kind === 'string' ? tool.kind.slice(0, 30) : 'other', detail: detail.slice(0, 400),
+    options: options.map(option => ({ optionId: option.optionId, kind: option.kind, name: String(option.name || '').slice(0, 60) })),
+  };
+}
 const validId = value => typeof value === 'string' && value.length <= 150 && /^[\w][\w.:/-]*$/.test(value);
 
 export function accountModels(session) {
@@ -72,7 +91,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     if (auth.apiKey) message = message.split(auth.apiKey).join('[redacted]');
     return message.replace(/https?:\/\/\S+/g, '[provider URL]');
   };
-  async function connection(runtime, { signal, interactive = false, onUpdate, webSearch = false, deadline = timeoutMs, directory } = {}) {
+  async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, webSearch = false, deadline = timeoutMs, directory } = {}) {
     await loaded;
     const installed = runtime?.executablePath ? { executablePath: runtime.executablePath } : await installedAntigravity(root);
     if (!installed) throw new Error('Install Antigravity ACP in Settings, or configure its ACP executable path.');
@@ -91,11 +110,14 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           authorization = next;
           status = { ...status, phase: 'waiting', message: 'Open the Google sign-in link to continue.', authorizationUrl: next.authorizationUrl };
         } : undefined,
-        onPermission: params => {
-          const tool = params.toolCall;
-          const isWeb = webSearch && ['fetch', 'search'].includes(tool?.kind) && WEB_TOOLS.some(name => String(tool?.title || '').startsWith(name));
-          const option = isWeb && params.options?.find(option => option.kind === 'allow_once');
-          return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
+        // The user decides each permission request that policy lets through; everything else is cancelled.
+        onPermission: async params => {
+          const cancelled = { outcome: { outcome: 'cancelled' } };
+          const tool = params?.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
+          const options = (Array.isArray(params?.options) ? params.options : []).filter(option => typeof option?.optionId === 'string' && option.optionId && option.optionId.length <= 150 && PERMISSION_KINDS.includes(option.kind)).slice(0, 6);
+          if (!onApproval || !options.length || permissionPolicy(tool, { webSearch }) !== 'ask') return cancelled;
+          const optionId = await onApproval(approvalRequest(tool, options));
+          return options.some(option => option.optionId === optionId) ? { outcome: { outcome: 'selected', optionId } } : cancelled;
         },
       });
       owned = { close: async () => { try { await rpc.close(); } finally { connections.delete(owned); if (!directory) await rm(cwd, { recursive: true, force: true }).catch(() => {}); } } };
@@ -189,7 +211,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       catch (error) { status = { ...status, phase: 'error', models: [], currentModel: null, authorizationUrl: null, message: safeError(error) }; throw new Error(safeError(error)); }
       finally { if (client) await client.close(); }
     },
-    async run({ runtime, messages, signal, onMetadata, onActivity, project, cwd, sessionId: savedId, systemPrompt }) {
+    async run({ runtime, messages, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt }) {
       if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
       if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
       if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
@@ -197,7 +219,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       const activity = { entries: [], changedFiles: [], truncated: false };
       const steps = new Map();
       onActivity?.(activity);
-      const client = await connection(runtime, { signal, directory: cwd, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
+      const client = await connection(runtime, { signal, directory: cwd, onApproval, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
         if (params?.sessionId !== sessionId) return;
         const update = params.update;
         if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate) && update.content?.type === 'text' && typeof update.content.text === 'string') {
