@@ -391,3 +391,28 @@ test('Antigravity routes through Ask, Compare, and Fusion and serves its icon', 
     assert.equal((await fetch(base + '/icons/gemini.svg')).status, 200);
   }, [runtime('codex'), runtime('claude'), runtime('cursor-agent'), { ...runtime('antigravity'), name: 'Antigravity ACP' }]);
 });
+
+test('agent permission requests wait for the user and accept only offered answers', async () => {
+  let decided;
+  const runner = async options => {
+    decided = await options.onApproval({ title: 'search_web: news', kind: 'search', detail: '', options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }] });
+    return { content: 'Local answer', runtimeId: options.runtime.id, runtimeName: options.runtime.name };
+  };
+  await withApi(async ({ send, base }) => {
+    const reply = send({ body: 'news?', mode: 'ask', runtimeId: 'claude' });
+    let pending;
+    for (let attempt = 0; !pending && attempt < 100; attempt++) {
+      const state = await (await fetch(base + '/api/state')).json();
+      pending = state.operations[0]?.agents[0]?.approvals[0];
+      if (!pending) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    const answer = (optionId, roomId = 'test-chat') => fetch(base + `/api/conversations/${roomId}/approvals/${pending.id}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ optionId }) });
+    assert.equal(pending.title, 'search_web: news');
+    assert.equal((await answer('yes', 'test-room')).status, 404, 'another conversation cannot answer');
+    assert.equal((await answer('forged')).status, 400);
+    assert.equal((await answer('yes')).status, 200);
+    assert.equal((await reply).status, 200);
+    assert.equal(decided, 'yes');
+    assert.equal((await answer('yes')).status, 404, 'an answered request is gone');
+  }, undefined, runner);
+});

@@ -291,7 +291,7 @@ function renderWebSearchToggle() {
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
   const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
   toggle.title = !supported.length
-    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex or Claude to use web search.`
+    ? `${skipped || 'This agent'} can't search the web from Convoke. Choose Codex, Claude, or Antigravity to use web search.`
     : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
 }
 $('webSearchToggle').onclick = () => {
@@ -756,8 +756,9 @@ function typingCard(parent, agent, waiting = false) {
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
   if (agent.activity?.entries.some(entry => entry.kind !== 'thinking')) activityList(inner, agent.activity.entries, { live: true });
-  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : 'typing'}`);
-  if (!waiting) child(status, 'span', 'typing-dots', '•••');
+  const asking = agent.approvals?.length > 0;
+  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : 'typing'}`);
+  if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
   return card;
 }
 // Headline above the centered composer in an empty conversation.
@@ -942,7 +943,7 @@ function render() {
   restoreChatRuntime(currentRoomId);
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
-  renderNavigation(); renderPage();
+  renderNavigation(); renderPage(); renderApprovals();
   $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
   $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
@@ -1040,10 +1041,42 @@ let chatPollTask;
 function refreshChatProgress() {
   return chatPollTask ||= pollChatProgress().finally(() => { chatPollTask = null; });
 }
+// Approval cards are rebuilt only when the set of pending requests changes, so polling never replaces a button mid-click.
+const APPROVAL_OPTION_LABELS = { allow_once: 'Allow once', allow_always: 'Allow for this chat', reject_once: 'Deny', reject_always: 'Always deny' };
+let approvalsKey = '';
+function approvalAction(kind) { return kind === 'search' ? 'search the web' : kind === 'fetch' ? 'open a web page' : 'use a tool'; }
+function renderApprovals() {
+  const conversationId = room()?.id;
+  const operation = state?.operations?.find(item => item.conversationId === conversationId);
+  const pending = (operation?.agents || []).flatMap(agent => (agent.approvals || []).map(item => ({ ...item, agent })));
+  const key = `${conversationId}:${pending.map(item => item.id).join(',')}`;
+  if (key === approvalsKey) return;
+  approvalsKey = key;
+  const panel = $('approvals'); panel.replaceChildren(); panel.hidden = !pending.length;
+  for (const item of pending) {
+    const name = chatRuntimeNames[item.agent.runtimeId] || item.agent.runtimeName;
+    const card = child(panel, 'section', 'approval-card');
+    child(card, 'div', 'approval-title', `${name} wants to ${approvalAction(item.kind)}`);
+    child(card, 'div', 'approval-tool', item.title);
+    if (item.detail) child(card, 'pre', 'approval-detail', item.detail);
+    const actions = child(card, 'div', 'approval-actions');
+    const answer = async optionId => {
+      for (const button of actions.querySelectorAll('button')) button.disabled = true;
+      try { await request(`/api/conversations/${conversationId}/approvals/${item.id}`, { method: 'POST', body: JSON.stringify({ optionId }) }); }
+      catch (error) { toast(error.message); }
+      approvalsKey = ''; renderApprovals(); renderMessages({ preserveScroll: true });
+    };
+    for (const option of item.options) {
+      const button = child(actions, 'button', option.kind.startsWith('allow') ? 'approval-allow' : 'approval-deny', option.name || APPROVAL_OPTION_LABELS[option.kind]);
+      button.type = 'button'; button.onclick = () => answer(option.optionId);
+    }
+    const cancel = child(actions, 'button', 'approval-cancel', 'Cancel'); cancel.type = 'button'; cancel.onclick = () => answer(null);
+  }
+}
 async function pollChatProgress() {
   try {
     state = await request('/api/state');
-    renderMessages({ preserveScroll: true });
+    renderMessages({ preserveScroll: true }); renderApprovals();
     const operation = state.operations?.find(item => item.conversationId === room().id);
     $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : 'typing'}`).join(' · ') : 'Preparing response…';
   } catch { /* The submit request reports connection errors. */ }

@@ -3,7 +3,7 @@ export const PROVIDER_CAPABILITIES = Object.freeze({
   codex: { transport: 'app-server', persistentSessions: true, streaming: true, thinking: true, webSearch: true, projectRead: true, projectEdit: true, interactiveApprovals: false },
   claude: { transport: 'agent-sdk', persistentSessions: true, streaming: true, thinking: true, webSearch: true, projectRead: true, projectEdit: true, interactiveApprovals: false },
   'cursor-agent': { transport: 'cursor-sdk', persistentSessions: true, streaming: true, thinking: true, webSearch: false, projectRead: false, projectEdit: false, interactiveApprovals: false },
-  antigravity: { transport: 'acp', persistentSessions: true, streaming: true, thinking: true, webSearch: false, projectRead: false, projectEdit: false, interactiveApprovals: false },
+  antigravity: { transport: 'acp', persistentSessions: true, streaming: true, thinking: true, webSearch: true, projectRead: false, projectEdit: false, interactiveApprovals: true },
 });
 export function providerCapabilities(runtime) {
   const native = PROVIDER_CAPABILITIES[runtime.id];

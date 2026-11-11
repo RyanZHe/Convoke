@@ -49,8 +49,9 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
       }
       if (message.id !== undefined) {
         // Never expose client file or terminal operations to the agent.
+        // A permission answer may wait for the user, so it is resolved asynchronously.
         if (message.method === 'session/request_permission') {
-          try { send({ id: message.id, result: onPermission(message.params) }); } catch (error) { fail(error); }
+          Promise.resolve().then(() => onPermission(message.params)).then(result => send({ id: message.id, result }), fail);
         } else send({ id: message.id, error: { code: -32601, message: 'Client operation unavailable' } });
       }
       return;

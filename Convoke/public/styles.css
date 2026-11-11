@@ -168,6 +168,17 @@ html,body{height:100%;overflow:hidden}
 .operation-state[hidden]{display:none}
 .stop-button{flex-shrink:0;border:1px solid #7a5560;border-radius:6px;background:#3a2a33;color:#f1ccd4;padding:4px 12px;font-size:11px;font-weight:680}
 .stop-button:hover:not(:disabled){background:#523540}
+
+/* Permission requests from a running agent, answered by the user. */
+.approvals{display:grid;gap:8px;margin-bottom:8px}.approvals[hidden]{display:none}
+.approval-card{border:1px solid #6f62b8;border-radius:10px;background:#242238;padding:10px 12px;display:grid;gap:6px}
+.approval-title{font-size:12px;font-weight:680;color:#e4ddff}
+.approval-tool{font-size:11px;color:#b9aaf1;overflow-wrap:anywhere}
+.approval-detail{margin:0;max-height:96px;overflow:auto;padding:6px 8px;border-radius:6px;background:#1b1f29;color:#c7cfdd;font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere}
+.approval-actions{display:flex;flex-wrap:wrap;gap:6px}
+.approval-actions button{border:1px solid #4c5568;border-radius:6px;background:#2a303d;color:#dfe5ef;padding:4px 12px;font-size:11px;font-weight:650}
+.approval-actions .approval-allow{border-color:#6f62b8;background:#3b3466;color:#efeaff}
+.approval-actions button:hover:not(:disabled){filter:brightness(1.15)}.approval-actions button:disabled{opacity:.55}
 .activity-list{display:flex;flex-direction:column;gap:6px;margin:0 0 12px}
 .activity-step{border:1px solid #2c3545;border-radius:8px;background:#151b25;min-width:0}
 .activity-row{display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11px;color:#aeb9cb;min-width:0;list-style:none}
