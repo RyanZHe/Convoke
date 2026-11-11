@@ -866,6 +866,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
       for (const [action, label, title] of [
+        ['edit', 'Edit prompt', 'Edit this prompt and resend using its original agent settings. The current conversation is saved as a separate chat.'],
         ['retry', 'Retry', 'Run this prompt again. The current conversation is saved as a separate chat before retrying. Project changes already made are kept.'],
         ['branch', 'Branch off', 'Open a new chat with the earlier context and this prompt ready to edit.'],
       ]) {
@@ -1184,6 +1185,13 @@ async function runPromptRequest(conversationId, url, payload, working = false) {
 async function promptAction(prompt, action) {
   const source = room();
   if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+  if (action === 'edit') {
+    editingPrompt = { conversationId: source.id, id: prompt.id };
+    $('editPromptBody').value = prompt.body;
+    $('editPromptDialog').showModal();
+    $('editPromptBody').focus();
+    return;
+  }
   const url = `/api/conversations/${source.id}/messages/${prompt.id}/${action}`;
   setBusy(true, action === 'retry' ? 'Retrying prompt...' : 'Creating branch...');
   renderMessages({ preserveScroll: true });
@@ -1205,6 +1213,21 @@ async function promptAction(prompt, action) {
   } catch (error) { toast(error.message); }
   finally { setBusy(false); render(); $('draft').focus(); }
 }
+let editingPrompt = null;
+$('closeEditPrompt').onclick = $('cancelEditPrompt').onclick = () => $('editPromptDialog').close();
+$('editPromptDialog').addEventListener('close', () => { editingPrompt = null; });
+$('editPromptForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const target = editingPrompt;
+  const body = $('editPromptBody').value.trim();
+  if (!target || !body || busy || conversationMutation) return;
+  const source = state.conversations.find(item => item.id === target.conversationId);
+  if (!source || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+  $('editPromptDialog').close();
+  setBusy(true, 'Resending edited prompt...');
+  renderMessages({ preserveScroll: true });
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body }, Boolean(source.project));
+});
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
 $('addRoom').onclick = () => {
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
