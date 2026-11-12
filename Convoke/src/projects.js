@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 // 'read': the agent can read and search the folder. 'edit': it can also change files and run commands there.
-export const PROJECT_ACCESS = Object.freeze(['read', 'edit']);
+const PROJECT_ACCESS = Object.freeze(['read', 'edit']);
 
 // Decides whether an existing folder may be attached to a conversation.
 // `folder` is an absolute, symlink-resolved directory path; `home` is the user's home directory;

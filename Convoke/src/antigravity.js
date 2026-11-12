@@ -9,7 +9,7 @@ import { installAntigravity, installedAntigravity, harnessFilename } from './ant
 import { createAntigravityQuotaReader } from './native-quota.js';
 import { unavailableUsage } from './usage.js';
 
-export const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
+const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
 export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_ANTIGRAVITY_HOME || path.join(os.homedir(), '.convoke', 'antigravity'));
 const NO_LOCAL_TOOLS = ['run_workflow', 'run_command', 'command_status', 'send_command_input', 'write_to_file', 'replace_file_content', 'multi_replace_file_content', 'view_file', 'view_file_outline', 'view_code_item', 'list_dir', 'find_by_name', 'grep_search', 'read_file', 'edit_file', 'delete_file', 'browser_subagent', 'invoke_subagent', 'schedule', 'manage_task'];
 const WEB_TOOLS = ['search_web', 'read_url_content', 'view_content_chunk'];
@@ -24,12 +24,12 @@ const isWebTool = tool => !LOCAL_KINDS.includes(tool.kind) && Boolean(webToolNam
 // records it in the reply's activity. Only web tools can do anything when approved: local tools are disabled for
 // the session and client file/terminal requests are refused in acp.js, so asking about them would be a dead end.
 // Web tools are disabled for the session when Web search is off, so a request for one then is also refused.
-export function permissionPolicy(tool, { webSearch }) {
+function permissionPolicy(tool, { webSearch }) {
   return webSearch && isWebTool(tool) ? 'ask' : 'deny';
 }
 
 // Only bounded, display-safe fields reach the renderer; the agent's text is untrusted.
-export function approvalRequest(tool, options) {
+function approvalRequest(tool, options) {
   let detail = '';
   try { detail = tool.rawInput === undefined ? '' : typeof tool.rawInput === 'string' ? tool.rawInput : JSON.stringify(tool.rawInput); } catch {}
   return {

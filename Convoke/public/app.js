@@ -589,7 +589,7 @@ function renderSpeedTabs(container, variant, disabled, onPick) {
     tab.onclick = () => { if (variant.fast !== fast) onPick(composeCursorModel(variant.base, variant.effort, fast)); };
   }
 }
-// Web search per chat: { [conversationId]: true }. Mirrors WEB_SEARCH_RUNTIME_IDS in src/local-agents.js.
+// Web search per chat: { [conversationId]: true }. Mirrors the webSearch capability in src/provider-capabilities.js.
 let WEB_SEARCH_AGENTS = ['codex', 'claude'];
 let webSearchSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) webSearchSelections = saved; } catch {}
@@ -979,7 +979,6 @@ function room() {
 }
 // Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
 async function createFromDraft(body) {
-  const draft = draftRoom();
   // Show a provisional title immediately; the server replaces it with an agent-generated title after the first reply.
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
@@ -1989,7 +1988,7 @@ $('chatRuntime').onchange = () => {
 };
 async function loadChatRuntimes() {
   try { updateChatRuntimes(await request('/api/settings/runtimes')); }
-  catch (error) { $('chatRuntimeHint').textContent = 'Could not check agents. Open Agent status to retry.'; }
+  catch { $('chatRuntimeHint').textContent = 'Could not check agents. Open Agent status to retry.'; }
 }
 async function refreshAgentStatus() {
   if (statusLoading) return;
@@ -2046,7 +2045,7 @@ function renderRuntimeSettings() {
     const identity = child(heading, 'div', 'agent-settings-identity');
     child(identity, 'strong', '', runtime.name);
     child(identity, 'span', '', runtime.vendor + ' · ' + (runtime.kind === 'acp' ? 'ACP agent' : runtime.kind === 'cli' ? 'Agent CLI' : 'Desktop app'));
-    const badge = child(heading, 'span', 'runtime-status ' + (runtime.installed ? 'installed' : ''), runtime.installed ? 'Detected' : 'Not found');
+    child(heading, 'span', 'runtime-status ' + (runtime.installed ? 'installed' : ''), runtime.installed ? 'Detected' : 'Not found');
     const toggle = child(heading, 'label', 'availability-toggle');
     const enabled = child(toggle, 'input'); enabled.type = 'checkbox'; enabled.name = 'enabled'; enabled.checked = runtime.selected;
     child(toggle, 'span', '', 'Enable');

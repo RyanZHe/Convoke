@@ -84,7 +84,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   store.save();
   return message;
 }
-async function executeMode({ store, env, room, body, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, synthesisRetry, openSubagents }) {
+async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, synthesisRetry, openSubagents }) {
   const roomId = room.id;
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const pickedRuntime = mode !== 'ask' ? null : selectChatRuntime(runtimes, runtimeId);
@@ -751,7 +751,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
         };
         try {
-          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents });
+          await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents });
           operations.delete(room.id);
           await refreshTitle();
           return respond(res, 200, { state: publicState() });

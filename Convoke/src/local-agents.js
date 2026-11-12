@@ -18,9 +18,6 @@ export function selectChatRuntime(runtimes, id = 'auto') {
   return runtime;
 }
 
-// Native providers that can search. CLI compatibility may have fewer capabilities.
-export const WEB_SEARCH_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].webSearch));
-
 // Agents that can work inside a project folder. Cursor's only way to write files (--force) also
 // removes every limit on the commands it runs, so it stays conversational.
 export const PROJECT_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].projectRead));
@@ -95,7 +92,7 @@ export async function readClaudeDefaultModel({ env = process.env, home = os.home
   } catch { return null; }
 }
 
-export function reportedModel(events) {
+function reportedModel(events) {
   const models = [...new Set(events.flatMap(event => [event.model, event.message?.model, event.item?.model, ...Object.keys(event.modelUsage || {})])
     .filter(value => typeof value === 'string' && value.trim() && value !== '<synthetic>'))];
   return models.length ? models.join(', ').slice(0, 300) : null;

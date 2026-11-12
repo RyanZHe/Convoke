@@ -7,9 +7,9 @@ import { createCodexProvider } from './native-codex.js';
 import { createSdkProvider } from './native-sdk.js';
 import { quotaCredentialIdentity } from './native-quota.js';
 
-export const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
+const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
 
-export async function providerIdentity(runtime, env, root, project) {
+async function providerIdentity(runtime, env, root, project) {
   const home = os.homedir();
   const credential = runtime.id === 'codex' && runtime.transport !== 'cli' ? path.join(root, 'codex-home', 'auth.json') : runtime.id === 'codex' ? path.join(env.CODEX_HOME || path.join(home, '.codex'), 'auth.json')
     : runtime.id === 'claude' ? path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), '.credentials.json')
