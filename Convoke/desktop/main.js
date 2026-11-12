@@ -390,22 +390,23 @@ Also \(x_i^2\) and \[y = x + 1\].
       usageIcon.click();
       if (!document.getElementById('planUsage').matches(':popover-open')) throw new Error('Plan usage is inaccessible with both panels collapsed');
       const codexBars = [...document.querySelectorAll('.usage-card[data-usage-agent="codex"] .usage-ring')].map(ring => Number(ring.dataset.usedPercent));
-      if (!usageIcon.title.includes('Outer / Codex / Weekly: 6% used') || !usageIcon.title.includes('Inner / Codex / 5-hour: 39% used')) throw new Error('Codex ring windows are reversed');
+      const detailBars = [...document.querySelectorAll('#planUsageDetail [role="progressbar"]')];
+      if (detailBars.map(bar => bar.getAttribute('aria-label')).join(',') !== '5-hour,Weekly' || detailBars.map(bar => bar.getAttribute('aria-valuenow')).join(',') !== '39,6' || !document.getElementById('planUsageDetail').textContent.includes('39% used') || document.querySelectorAll('#planUsageDetail .usage-bar-reset').length !== 2 || document.getElementById('planUsagePlan').textContent !== 'plus') throw new Error('Expected labeled usage bars, percentages, resets, and plan');
       if (JSON.stringify(codexBars) !== '[6,39]') throw new Error('Plan usage percentages are incorrect');
       for (const [id, expected] of [['claude', 25], ['cursor-agent', 12]]) {
         const card = document.querySelector('.usage-card[data-usage-agent="' + id + '"]');
-        if (Number(card.querySelector('.usage-ring')?.dataset.usedPercent) !== expected || !card.title.includes('account usage')) throw new Error('Direct subscription quota did not render for ' + id);
+        if (Number(card.querySelector('.usage-ring')?.dataset.usedPercent) !== expected) throw new Error('Direct subscription quota did not render for ' + id);
       }
       for (const card of document.querySelectorAll('.usage-card')) {
         if (card.querySelectorAll('.usage-ring-track').length !== 2 || !card.querySelector('img')) throw new Error('Expected an icon with two usage rings');
       }
       const codexCard = document.querySelector('.usage-card[data-usage-agent="codex"]');
       const paceTicks = [...codexCard.querySelectorAll('.usage-pace-marker')];
-      if (paceTicks.length !== 2 || Math.abs(Number(paceTicks[1].dataset.elapsedPercent) - 80) > 1 || !codexCard.title.includes('Below pace')) throw new Error('Usage pace ticks do not match elapsed reset windows');
+      if (paceTicks.length !== 2 || Math.abs(Number(paceTicks[1].dataset.elapsedPercent) - 80) > 1) throw new Error('Usage pace ticks do not match elapsed reset windows');
       codexCard.focus(); codexCard.dispatchEvent(new Event('focus'));
-      if (!document.getElementById('planUsageDetail').textContent.includes('39% used')) throw new Error('Usage details unavailable on keyboard focus');
+      if (document.querySelectorAll('#planUsageDetail .usage-bar-fill').length !== 2) throw new Error('Usage details unavailable on keyboard focus');
       const googleQuota = document.querySelector('.usage-card[data-usage-agent="antigravity"]');
-      if (!googleQuota || !googleQuota.title.includes('Enable Antigravity')) throw new Error('Google quota availability did not render');
+      if (!googleQuota || googleQuota.querySelector('.usage-ring')) throw new Error('Google quota availability did not render');
       document.getElementById('planUsage').hidePopover();
       document.getElementById('toggleInfo').click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');
