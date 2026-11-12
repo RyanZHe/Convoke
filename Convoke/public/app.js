@@ -2,6 +2,7 @@ import { renderMarkdown } from './markdown.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
+import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -867,6 +868,45 @@ function renderHero(show) {
   subtitle.append('or ');
   const attach = child(subtitle, 'button', 'hero-link', 'attach a project folder'); attach.type = 'button'; attach.onclick = openProjectDialog;
 }
+// Agent switches: the strip above the thread and the timeline in the right panel show which agents
+// answered, in order, collapsing runs of prompts answered by the same agents.
+function agentIcons(parent, ids) {
+  const icons = child(parent, 'span', 'agent-switch-icons');
+  for (const id of ids) {
+    const icon = child(icons, 'img', 'company-icon'); icon.alt = '';
+    icon.dataset.company = agentCompany(id) || ''; icon.src = `/icons/${icon.dataset.company}.svg`;
+  }
+  return icons;
+}
+const scrollToPrompt = id => $('messages').querySelector(`[data-message-id="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+const switchTime = at => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+function renderAgentSwitches(segments) {
+  const track = $('agentTrack'); track.replaceChildren();
+  track.hidden = !segments.length;
+  segments.forEach((segment, index) => {
+    if (index) child(track, 'span', 'agent-track-arrow', '→').setAttribute('aria-hidden', 'true');
+    const chip = child(track, 'button', `agent-track-step${segment.running ? ' running' : ''}${segment.failed ? ' failed' : ''}${index === segments.length - 1 ? ' current' : ''}`);
+    chip.type = 'button';
+    agentIcons(chip, segment.agents);
+    child(chip, 'span', 'agent-track-name', segment.label);
+    if (segment.turns.length > 1) child(chip, 'span', 'agent-track-count', `×${segment.turns.length}`);
+    chip.title = `${segment.label} · ${segment.turns.length} prompt${segment.turns.length === 1 ? '' : 's'}${segment.running ? ' · replying now' : segment.failed ? ' · failed' : ''}`;
+    chip.onclick = () => scrollToPrompt(segment.turns[0].id);
+  });
+  track.scrollLeft = track.scrollWidth;
+  const timeline = $('agentTimeline'); timeline.replaceChildren();
+  if (!segments.length) { child(timeline, 'li', 'project-empty', 'No replies yet. Each agent you use in this chat appears here, in order.'); return; }
+  segments.forEach((segment, index) => {
+    const item = child(timeline, 'li', `agent-timeline-item${segment.running ? ' running' : ''}${segment.failed ? ' failed' : ''}`);
+    const button = child(item, 'button', 'agent-timeline-button'); button.type = 'button';
+    button.onclick = () => scrollToPrompt(segment.turns[0].id);
+    agentIcons(button, segment.agents);
+    const text = child(button, 'span', 'agent-timeline-text');
+    child(text, 'span', 'agent-timeline-label', index ? switchLabel(segments[index - 1], segment) : `Started with ${segment.label}`);
+    const times = [switchTime(segment.firstAt), segment.turns.length > 1 ? switchTime(segment.lastAt) : ''].filter(Boolean);
+    child(text, 'span', 'agent-timeline-meta', [`${segment.turns.length} prompt${segment.turns.length === 1 ? '' : 's'}`, [...new Set(times)].join('–'), segment.running ? 'replying now' : segment.failed ? 'failed' : ''].filter(Boolean).join(' · '));
+  });
+}
 function renderMessages({ preserveScroll = false } = {}) {
   const messages = $('messages');
   const previousTop = messages.scrollTop;
@@ -877,6 +917,9 @@ function renderMessages({ preserveScroll = false } = {}) {
   const items = state.messages.filter(m => m.conversationId === room().id);
   const operation = state.operations?.find(item => item.conversationId === room().id);
   const active = operation?.agents || [];
+  const segments = agentSegments(conversationTurns(state.messages, room().id, operation));
+  renderAgentSwitches(segments);
+  const switchBefore = new Map(segments.slice(1).map((segment, index) => [segment.turns[0].id, switchLabel(segments[index], segment)]));
   const comparisonGroups = new Map();
   let legacyGroup = null;
   function comparisonGroup(id, ids = []) {
@@ -903,7 +946,9 @@ function renderMessages({ preserveScroll = false } = {}) {
       if (!slots.has(runtimeId)) slots.set(runtimeId, child(group, 'div', 'comparison-column'));
       parent = slots.get(runtimeId); parent.replaceChildren();
     }
+    if (switchBefore.get(msg.id)) child(messages, 'div', 'agent-switch', switchBefore.get(msg.id)).setAttribute('role', 'separator');
     const wrap = child(parent, 'article', `message ${msg.senderId === 'you' ? 'you' : ''} ${msg.kind || 'message'}`);
+    wrap.dataset.messageId = msg.id;
     wrap.append(createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
