@@ -26,6 +26,12 @@
   --theme-danger-border: #e5b4bf;
 }
 
+:root[data-theme="light"] .hljs {
+  --hl-keyword: #8b2fc9; --hl-string: #1c7a3c; --hl-number: #b35c00; --hl-comment: #6b7487;
+  --hl-title: #2557c7; --hl-type: #9a6700; --hl-attr: #0f7586; --hl-meta: #3a63a8;
+  --hl-deletion: #b4232f; --hl-addition: #1c7a3c;
+}
+
 .appearance-settings { padding-bottom: 0; }
 .appearance-settings .settings-section-title { margin-top: 0; }
 .appearance-settings h2 { font-size: 18px; margin: 0 0 20px; }

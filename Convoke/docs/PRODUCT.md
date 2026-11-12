@@ -11,6 +11,7 @@ A local conversation workspace for Codex, Claude, Cursor, and Antigravity ACP.
 - See which agents answered a conversation, in order: a strip above the thread and an Agent switches timeline in the right panel collapse runs of prompts answered by the same agent, and a divider marks each switch, including into Compare, Synthesize, or Discuss.
 - Organize conversations into sidebar folders. Deleting a folder keeps its conversations and returns them to the ungrouped list. A conversation that works in a Git repository is filed under a folder named after that repository (created if needed) unless you have already put it in a folder; moving it by hand keeps your choice.
 - Keep conversation history, archive and restore chats, or delete local conversations.
+- Read replies comfortably: code blocks are syntax-highlighted with copy and wrap controls; tables sort by column, right-align numbers, and copy into spreadsheets or download as CSV; agent replies can be copied as Markdown, and Ask replies regenerated. HTML and SVG code blocks open in a Preview tab in the right panel, which renders them in a sandbox that can load files from the web but cannot reach Convoke or the computer, with a code view, copy, and download.
 
 Chats have no persistent personas, fixed discussion rounds, or persona task delegation. Discuss participants are provider runtimes chosen per conversation, and mentions use provider names. All chats offer the same modes. Reactions and threaded replies in Discuss are planned, not built. Runtime settings and provider sign-in remain local.
 

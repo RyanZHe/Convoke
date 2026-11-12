@@ -4,6 +4,8 @@ import katex from './vendor/katex.js';
 import { mathExtension } from './math.js';
 import { imageSource } from './images.js';
 
+const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
 export function renderMarkdown(source, options = {}) {
   const equations = [];
   const images = [];
@@ -15,6 +17,10 @@ export function renderMarkdown(source, options = {}) {
   markdown.use({ renderer: { image(token) {
     const index = images.push(token) - 1;
     return `<span data-convoke-image="${marker}-${index}"></span>`;
+  }, code(token) {
+    // Class attributes are not allowed through sanitizing, so the fence language travels as data.
+    const language = String(token.lang || '').match(/^\S*/)[0];
+    return `<pre><code data-language="${escapeHtml(language)}">${escapeHtml(token.text)}</code></pre>\n`;
   } } });
   const fragment = DOMPurify.sanitize(markdown.parse(String(source ?? ''), { gfm: true, breaks: true, async: false }), {
     RETURN_DOM_FRAGMENT: true,
