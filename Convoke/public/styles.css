@@ -100,7 +100,11 @@ html,body{height:100%;overflow:hidden}
 
 .archived-rooms{margin-top:20px;min-height:32px}.archived-rooms summary{cursor:pointer;padding:8px 12px;color:var(--theme-text-secondary,#9ca8be);font-size:12px}.archived-rooms summary span{float:right}.danger-button{color:var(--theme-danger-text,#ffd1d1);background:var(--theme-danger-surface,#65393f)}.danger-button:hover{background:var(--theme-danger-surface,#81454d)}#deleteRoomDialog p,#deleteFolderDialog p{font-size:13px;line-height:1.6;color:var(--theme-info-text,#b8c2d3)}.sidebar{overflow-y:auto}.header-actions{flex-wrap:wrap;gap:7px}@media(max-width:700px){.archived-rooms summary{font-size:10px;padding:8px 0}.header-actions .secondary-button{font-size:10px;padding:7px}.chat-header{flex-wrap:wrap}}
 .side-section-actions{display:flex;align-items:center;gap:2px}
-.conversation-sort-menu{position:fixed;inset:auto;margin:0;min-width:168px;padding:6px;background:var(--theme-surface,#181d27);color:var(--theme-text,#e7eaf1);border:1px solid var(--theme-border,#414454);border-radius:10px;box-shadow:0 12px 40px #0008}
+.conversation-sort-menu,.room-actions-menu{position:fixed;inset:auto;margin:0;min-width:168px;padding:6px;background:var(--theme-surface,#181d27);color:var(--theme-text,#e7eaf1);border:1px solid var(--theme-border,#414454);border-radius:10px;box-shadow:0 12px 40px #0008}
+.room-actions-button{width:34px;height:34px;padding:7px;line-height:0;flex-shrink:0}
+.room-actions-menu button{display:block;width:100%;padding:9px 10px;border:0;border-radius:6px;background:none;color:var(--theme-text,#e7eaf1);font-size:12px;text-align:left}
+.room-actions-menu button:not(:disabled):hover,.room-actions-menu button:focus-visible{background:var(--theme-surface-raised,#242b3a);outline:2px solid var(--theme-accent-border,#a898ec);outline-offset:-2px}
+.room-actions-menu .room-action-danger{color:var(--theme-danger-text,#f0aaa5);border-top:1px solid var(--theme-border,#414454);border-radius:0 0 6px 6px;margin-top:5px;padding-top:12px}
 .conversation-sort-option{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;border-radius:7px;color:var(--theme-info-text,#c7cedc);padding:8px 10px;font-size:12px;font-weight:600;text-align:left}
 .conversation-sort-option:hover,.conversation-sort-option:focus-visible{background:var(--theme-surface-raised,#242b3a);color:var(--theme-text,#fff);outline:none}
 .conversation-sort-option[aria-checked="true"]{background:var(--theme-accent-surface,#2c2745);color:var(--theme-accent-text,#e7e2fb)}
@@ -286,8 +290,7 @@ html.desktop-frame .room-ident,html.desktop-frame .inspector-heading>span{-webki
 html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-heading button{-webkit-app-region:no-drag;app-region:no-drag}
 /* Keep actions clear of the fixed controls even when the right column is already zero-width. */
 html.desktop-frame main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
-html.desktop-frame .inspector{padding-top:0}
-html.desktop-frame .inspector-heading{padding-top:var(--window-controls-height)}
+html.desktop-frame .inspector{padding-top:var(--window-controls-height)}
 
 /* Prompt actions stay visible for pointer, touch, and keyboard users. */
 .read-by{font-size:10px;color:var(--theme-text-muted,#7f8ba0);line-height:1.6;margin-top:6px}
@@ -381,8 +384,8 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .diff-line.meta{color:var(--theme-text-muted,#7d889d);font-style:italic}
 .inspector-tabs{flex:1 1 auto}
 .inspector-tab{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
-/* Desktop frame: keep a blank title-bar strip above the tabs for drag + window controls. */
-html.desktop-frame .inspector-heading{-webkit-app-region:drag;app-region:drag}
+/* Electron drag regions must never overlap the fixed window controls, even at a higher z-index. */
+html.desktop-frame .inspector::before{content:'';position:absolute;top:0;left:0;right:var(--window-controls-width);height:var(--window-controls-height);-webkit-app-region:drag;app-region:drag}
 html.desktop-frame .inspector-tabs{-webkit-app-region:no-drag;app-region:no-drag}
 .token-stat { padding:14px; border:1px solid var(--border, var(--theme-border,#35353d)); border-radius:10px; display:flex; flex-direction:column; gap:8px; overflow-wrap:anywhere; }
 .token-stat span { font-size:12px; opacity:.7; }

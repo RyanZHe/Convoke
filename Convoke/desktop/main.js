@@ -91,6 +91,39 @@ async function openWindow() {
         })()`);
         if (narrow.actionsRight > narrow.left + 1) throw new Error(`Header actions overlap the window controls at ${width}px`);
       }
+      // DOM hit-testing alone misses Electron's native drag regions. Check their geometry too.
+      for (const width of [1440, 1100, 900]) {
+        window.setSize(width, 960);
+        const panelChrome = await window.webContents.executeJavaScript(`(async () => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const shell = document.querySelector('.shell');
+          const panel = document.getElementById('inspector');
+          const shellClass = shell.className, panelClass = panel.className;
+          try {
+            shell.classList.remove('right-collapsed');
+            panel.classList.add('visible');
+            const box = panel.getBoundingClientRect();
+            const drag = getComputedStyle(panel, '::before');
+            const controls = document.getElementById('windowControls').getBoundingClientRect();
+            const heading = document.querySelector('.inspector-heading');
+            return {
+              visible: box.width > 0,
+              headingDrag: getComputedStyle(heading).webkitAppRegion,
+              headingTop: heading.getBoundingClientRect().top,
+              controlsBottom: controls.bottom,
+              dragRight: box.left + panel.clientLeft + parseFloat(drag.left) + parseFloat(drag.width),
+              controlsLeft: controls.left,
+              reachable: ['windowMinimize', 'windowMaximize', 'windowClose'].every(id => {
+                const button = document.getElementById(id), rect = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+              }),
+            };
+          } finally { shell.className = shellClass; panel.className = panelClass; }
+        })()`);
+        if (!panelChrome.visible || !panelChrome.reachable || panelChrome.headingDrag === 'drag' || panelChrome.headingTop < panelChrome.controlsBottom || !Number.isFinite(panelChrome.dragRight) || panelChrome.dragRight > panelChrome.controlsLeft + 1) {
+          throw new Error('Right panel blocks window controls at ' + width + 'px: ' + JSON.stringify(panelChrome));
+        }
+      }
       window.setSize(1440, 960);
       const hoverCss = await window.webContents.executeJavaScript(`(() => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n'))()`);
       const snippet = hoverCss.slice(Math.max(0, hoverCss.indexOf('window-controls')), hoverCss.indexOf('window-controls') + 700);

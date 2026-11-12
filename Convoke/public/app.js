@@ -1002,6 +1002,7 @@ async function createFromDraft(body) {
 // A conversation that was last used as a group chat reopens as one.
 function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
 function setRoom(id) {
+  $('roomActionsMenu').hidePopover();
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   currentRoomId = id;
@@ -1618,7 +1619,9 @@ function render() {
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
   renderNavigation(); renderPage(); renderApprovals(); renderTokenUsage(state, currentRoomId);
-  $('moveRoom').hidden = $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
+  $('roomActionsButton').hidden = !selected || selected.draft;
+  $('roomActionsButton').disabled = conversationMutation;
+  if (!selected || selected.draft || conversationMutation) $('roomActionsMenu').hidePopover();
   $('moveRoom').disabled = $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
@@ -1640,6 +1643,41 @@ function render() {
     $('roomSubtitle').hidden = false;
   }
 }
+function positionRoomActionsMenu() {
+  const menu = $('roomActionsMenu');
+  if (!menu.matches(':popover-open')) return;
+  const trigger = $('roomActionsButton').getBoundingClientRect();
+  menu.style.left = `${Math.max(12, Math.min(trigger.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 12))}px`;
+  menu.style.top = `${Math.max(12, Math.min(trigger.bottom + 6, innerHeight - menu.offsetHeight - 12))}px`;
+}
+$('roomActionsMenu').addEventListener('toggle', event => {
+  const open = event.newState === 'open';
+  $('roomActionsButton').setAttribute('aria-expanded', String(open));
+  if (open) {
+    positionRoomActionsMenu();
+    $('roomActionsMenu').querySelector('button:not(:disabled)')?.focus();
+  }
+});
+$('roomActionsMenu').addEventListener('click', event => {
+  if (!event.target.closest('button:not(:disabled)')) return;
+  $('roomActionsMenu').hidePopover();
+  $('roomActionsButton').focus();
+}, true);
+$('roomActionsMenu').addEventListener('keydown', event => {
+  if (event.key === 'Tab') { $('roomActionsMenu').hidePopover(); return; }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  event.preventDefault();
+  const options = [...$('roomActionsMenu').querySelectorAll('button:not(:disabled)')];
+  const index = options.indexOf(document.activeElement);
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+  options[next]?.focus();
+});
+$('roomActionsButton').addEventListener('keydown', event => {
+  if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+  event.preventDefault();
+  $('roomActionsMenu').showPopover();
+});
+window.addEventListener('resize', positionRoomActionsMenu);
 let pendingRenameId = null;
 $('renameRoom').onclick = () => {
   const selected = room(); if (!selected || selected.draft || conversationMutation) return;

@@ -98,7 +98,7 @@
       <header class="chat-header">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button>
         <div class="room-ident" hidden><h1 id="roomTitle">New chat</h1><span id="roomSubtitle" hidden></span></div>
-        <div class="header-actions"><button id="moveRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Move</button><button id="renameRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Rename</button><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector" hidden>◨</button></div>
+        <div class="header-actions"><button id="roomActionsButton" type="button" class="icon-button room-actions-button" popovertarget="roomActionsMenu" aria-haspopup="menu" aria-controls="roomActionsMenu" aria-expanded="false" aria-label="Conversation actions" title="Conversation actions" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector" hidden>◨</button></div>
       </header>
       <nav class="agent-track" id="agentTrack" aria-label="Agents in this conversation" hidden></nav>
       <div class="thread" id="messages" aria-live="polite"></div>
@@ -174,6 +174,12 @@
 <dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. </p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close">&#215;</button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="10000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
+  <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
+    <button id="moveRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move</button>
+    <button id="renameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
+    <button id="archiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
+    <button id="deleteRoom" type="button" role="menuitem" tabindex="-1" class="room-action-danger" aria-haspopup="dialog">Delete</button>
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 </body>
 </html>
