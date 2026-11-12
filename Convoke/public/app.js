@@ -1788,8 +1788,6 @@ $('toggleInfo').onclick = () => {
   if (inDraftView()) { draftPanels.right = !visible; return renderPanels(); }
   layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
 };
-$('closeInfo').onclick = () => {
-  if (inDraftView()) { draftPanels.right = false; return renderPanels(); } layoutPrefs.rightCollapsed = true; rightOverlayOpen = false; saveLayout(); };
 function renderPage() {
   const settings = location.hash === '#settings';
   const status = location.hash === '#status';
