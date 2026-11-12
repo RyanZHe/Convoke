@@ -120,9 +120,9 @@ async function openWindow() {
       document.getElementById('chatPage').classList.remove('is-empty');
       if (document.documentElement.classList.contains('desktop-frame')) {
         const controls = document.getElementById('windowControls').getBoundingClientRect();
-        const closeInfo = document.getElementById('closeInfo').getBoundingClientRect();
-        const overlaps = closeInfo.width && closeInfo.right > controls.left + 1 && closeInfo.left < controls.right && closeInfo.bottom > controls.top && closeInfo.top < controls.bottom;
-        if (overlaps) throw new Error('Panel close button sits under the window controls');
+        const tabs = document.querySelector('.inspector-tabs').getBoundingClientRect();
+        const overlaps = tabs.width && tabs.right > controls.left + 1 && tabs.left < controls.right && tabs.bottom > controls.top && tabs.top < controls.bottom;
+        if (overlaps) throw new Error('Inspector tabs sit under the window controls');
       }
     })()`);
     const mathSample = String.raw`1. **Ideological Score ($S_{\text{axis}}$):**
@@ -397,8 +397,8 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.getElementById('toggleUsage').click();
       document.getElementById('toggleInfo').click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');
-      document.getElementById('closeInfo').click(); await frame();
-      if (getComputedStyle(document.getElementById('inspector')).display !== 'none') throw new Error('Right panel close button failed');
+      document.getElementById('toggleInfo').click(); await frame();
+      if (getComputedStyle(document.getElementById('inspector')).display !== 'none') throw new Error('Right panel toggle failed to hide');
       document.getElementById('toggleInfo').click();
       document.querySelector('#chatPage [data-toggle-sidebar]').click(); await frame();
       if (Math.abs(width() - originalWidth) > 1) throw new Error('Panels did not restore original layout');
@@ -413,7 +413,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (button.getAttribute('aria-expanded') !== 'false') throw new Error('Compact details panel did not default to hidden');
       button.click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Compact details panel could not open');
-      document.getElementById('closeInfo').click(); await frame();
+      button.click(); await frame();
       const header = document.querySelector('#chatPage .chat-header').getBoundingClientRect();
       const composer = document.querySelector('.compose-area').getBoundingClientRect();
       if (header.top < 0 || composer.bottom > innerHeight || document.documentElement.scrollWidth > innerWidth) throw new Error('Panel controls broke the compact layout: ' + JSON.stringify({ header: header.toJSON(), composer: composer.toJSON(), viewport: [innerWidth, innerHeight], scrollWidth: document.documentElement.scrollWidth }));

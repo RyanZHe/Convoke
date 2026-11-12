@@ -81,7 +81,7 @@ html,body{height:100%;overflow:hidden}
 .shell.right-collapsed{--right-width:0px}.shell.right-collapsed>.inspector{display:none}
 .panel-toggle{flex-shrink:0;font-size:22px;padding:5px}
 .room-ident{min-width:0}.room-ident h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.inspector-heading{align-items:center}.inspector-heading .icon-button{font-size:20px;padding:0 4px;line-height:1}
+.inspector-heading{align-items:center}
 .usage-button{display:flex;align-items:center;gap:8px;white-space:nowrap;background:#222436;border:1px solid #3e3b57;border-radius:8px;padding:8px 10px;color:#d5c8fb;font-size:11px}
 .usage-button span{font-size:10px;color:#9fabc0}
 .usage-popover{inset:80px 20px auto auto;margin:0;width:min(390px,calc(100vw - 32px));max-height:calc(100dvh - 100px);overflow:auto;padding:20px;border:1px solid #49425f;border-radius:14px;background:#191f2b;color:#e7eaf1;box-shadow:0 18px 70px #0009}
@@ -271,7 +271,7 @@ html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-head
 /* Keep actions clear of the fixed controls even when the right column is already zero-width. */
 html.desktop-frame main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
 html.desktop-frame .inspector{padding-top:0}
-html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);padding-right:104px}
+html.desktop-frame .inspector-heading{padding-top:var(--window-controls-height)}
 
 /* Prompt actions stay visible for pointer, touch, and keyboard users. */
 .read-by{font-size:10px;color:#7f8ba0;line-height:1.6;margin-top:6px}
@@ -363,10 +363,8 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .diff-line.del{background:#3a1d2066;color:#f1c0bc;box-shadow:inset 3px 0 #b85a55}
 .diff-line.hunk{color:#8f86c9;background:#191b2c;padding-top:3px;padding-bottom:3px}
 .diff-line.meta{color:#7d889d;font-style:italic}
-/* Tabs shrink instead of spilling under the close button. */
 .inspector-tabs{flex:1 1 auto}
 .inspector-tab{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
-/* Desktop frame: the heading's first row is title bar (× beside the window controls); tabs get their own row. */
-html.desktop-frame .inspector-heading{flex-wrap:wrap;justify-content:flex-end;row-gap:0;-webkit-app-region:drag;app-region:drag}
-html.desktop-frame .inspector-heading>#closeInfo{order:1;height:var(--window-controls-height)}
-html.desktop-frame .inspector-tabs{order:2;flex:1 1 calc(100% + 104px);margin:4px -104px 0 0;-webkit-app-region:no-drag;app-region:no-drag}
+/* Desktop frame: keep a blank title-bar strip above the tabs for drag + window controls. */
+html.desktop-frame .inspector-heading{-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .inspector-tabs{-webkit-app-region:no-drag;app-region:no-drag}
