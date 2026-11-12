@@ -49,6 +49,8 @@ allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
 for (const name of ['openai', 'claude', 'cursor', 'gemini']) {
   allowedAssets.set(`/icons/${name}.svg`, [`icons/${name}.svg`, 'image/svg+xml']);
 }
+allowedAssets.set('/rich-content.js', ['rich-content.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/highlight.js', ['../node_modules/@highlightjs/cdn-assets/es/highlight.min.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/purify.js', ['../node_modules/dompurify/dist/purify.es.mjs', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/katex.js', ['../node_modules/katex/dist/katex.mjs', 'text/javascript; charset=utf-8']);
@@ -57,6 +59,11 @@ for (const font of readdirSync(path.join(__dirname, '../node_modules/katex/dist/
   const mime = { '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' }[path.extname(font)];
   if (mime) allowedAssets.set(`/vendor/katex/fonts/${font}`, [`../node_modules/katex/dist/fonts/${font}`, mime]);
 }
+
+// HTML and SVG previews run in an opaque-origin sandbox. The page arrives by postMessage from the app,
+// may load scripts, styles and data from HTTPS, and cannot reach this server or the app window.
+const ARTIFACT_FRAME_CSP = "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src https:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+const ARTIFACT_FRAME = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>addEventListener("message",function(event){if(event.source!==parent||!event.data||typeof event.data.html!=="string")return;document.open();document.write(event.data.html);document.close();},{once:true});parent.postMessage({convokeArtifactReady:true},"*");</script></body></html>';
 
 function respond(res, code, data, headers = {}) {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers });
@@ -415,6 +422,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (origin && req.method !== 'GET') {
         const host = req.headers.host;
         if (new URL(origin).host !== host || !origin.startsWith('http://')) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
+      }
+      if (req.method === 'GET' && pathname === '/artifact-frame') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': ARTIFACT_FRAME_CSP, 'Referrer-Policy': 'no-referrer' });
+        return res.end(ARTIFACT_FRAME);
       }
       if (req.method === 'GET' && allowedAssets.has(pathname)) {
         const [file, mime] = allowedAssets.get(pathname);

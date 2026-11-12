@@ -210,6 +210,77 @@ Also \(x_i^2\) and \[y = x + 1\].
       literal.querySelectorAll('.katex').forEach(element => element.remove());
       if (literal.querySelector('[style]')) throw new Error('Raw HTML styles survived');
     })()`);
+    await window.webContents.executeJavaScript(`(async () => {
+      const { renderMarkdown } = await import('/markdown.js');
+      const { enhanceRichContent, whenHighlighterReady } = await import('/rich-content.js');
+      await whenHighlighterReady();
+      const previews = [];
+      const sample = document.createElement('div'); sample.className = 'bubble';
+      sample.append(enhanceRichContent(renderMarkdown('~~~python\\ndef f(): return "<b>"\\n~~~\\n\\n~~~html\\n<h1>Hi</h1>\\n~~~\\n\\n| Name | Score |\\n| --- | --- |\\n| b | 10 |\\n| a | 9 |\\n| c | 100 |'), { key: 'smoke', onPreview: item => previews.push(item) }));
+      document.getElementById('messages').append(sample);
+      const [python, html] = sample.querySelectorAll('.code-block');
+      if (!python?.querySelector('.hljs-keyword') || python.querySelector('.code-language').textContent !== 'Python') throw new Error('Code was not highlighted');
+      if (!python.querySelector('code').textContent.includes('"<b>"') || python.querySelector('code b')) throw new Error('Highlighted code was not escaped');
+      if (python.querySelector('.preview-action') || !html.querySelector('.preview-action')) throw new Error('Preview offered for the wrong blocks');
+      html.querySelector('.preview-action').click();
+      if (previews[0]?.kind !== 'html' || previews[0].code !== '<h1>Hi</h1>') throw new Error('Preview did not receive the code');
+      python.querySelector('[aria-label="Wrap"]').click();
+      if (!python.classList.contains('wrapped')) throw new Error('Wrap toggle failed');
+      const scores = () => [...sample.querySelectorAll('tbody tr td:last-child')].map(cell => cell.textContent).join(',');
+      if (!sample.querySelector('td.numeric')) throw new Error('Numeric column not detected');
+      const sort = sample.querySelectorAll('.table-sort')[1];
+      sort.click(); if (scores() !== '9,10,100') throw new Error('Ascending sort failed: ' + scores());
+      sort.click(); if (scores() !== '100,10,9') throw new Error('Descending sort failed: ' + scores());
+      sort.click(); if (scores() !== '10,9,100') throw new Error('Sort reset failed: ' + scores());
+      sample.remove();
+      // The preview frame runs scripts but cannot reach Convoke.
+      const frame = document.createElement('iframe');
+      frame.setAttribute('sandbox', 'allow-scripts allow-modals');
+      frame.src = '/artifact-frame';
+      const result = new Promise((resolve, reject) => {
+        setTimeout(() => reject(new Error('Preview frame did not run')), 8000);
+        addEventListener('message', function listen(event) {
+          if (event.source !== frame.contentWindow) return;
+          if (event.data?.convokeArtifactReady) return frame.contentWindow.postMessage({ html: '<title>T</title><script>fetch("${baseUrl}/api/state").then(() => "reached", () => "blocked").then(api => parent.postMessage({ ran: true, api, origin: String(window.origin) }, "*"))<\\/script>' }, '*');
+          if (event.data?.ran) { removeEventListener('message', listen); resolve(event.data); }
+        });
+      });
+      document.body.append(frame);
+      const outcome = await result;
+      frame.remove();
+      if (outcome.api !== 'blocked' || outcome.origin !== 'null') throw new Error('Preview frame is not isolated: ' + JSON.stringify(outcome));
+    })()`);
+    await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const previous = localStorage.getItem('teammates-room');
+      document.querySelector('[data-room-id="smoke-artifacts"]').click();
+      await frame();
+      const reply = document.querySelector('[data-message-id="smoke-artifact-reply"]');
+      const actions = [...reply.querySelectorAll('.reply-actions button')].map(button => button.textContent.trim());
+      if (actions.join(',') !== 'Copy,Regenerate') throw new Error('Unexpected reply actions: ' + actions);
+      if (document.querySelector('[data-message-id="smoke-artifact-prompt"] .reply-actions')) throw new Error('Prompt got reply actions');
+      reply.querySelector('.preview-action').click();
+      await frame();
+      const tab = document.getElementById('inspectorTabPreview');
+      if (tab.hidden || tab.getAttribute('aria-selected') !== 'true' || document.getElementById('inspectorPreview').hidden) throw new Error('Preview tab did not open');
+      if (document.querySelector('.shell').classList.contains('right-collapsed')) throw new Error('Right panel stayed closed for the preview');
+      const panelWidth = () => parseInt(document.querySelector('.shell').style.getPropertyValue('--right-panel-width'));
+      if (innerWidth >= 1300 && panelWidth() < 560) throw new Error('Preview did not widen the right panel: ' + panelWidth());
+      if (document.getElementById('previewTitle').textContent !== 'Smoke page') throw new Error('Preview title not read from the page');
+      const iframe = document.querySelector('#previewBody iframe');
+      if (iframe?.getAttribute('sandbox') !== 'allow-scripts allow-modals') throw new Error('Preview frame is not sandboxed');
+      document.getElementById('previewShowCode').click();
+      if (!document.querySelector('#previewBody pre')?.textContent.includes('<h1>Hello</h1>')) throw new Error('Code view missing');
+      document.getElementById('previewClose').click();
+      if (!tab.hidden || tab.getAttribute('aria-selected') === 'true') throw new Error('Preview tab did not close');
+      if (innerWidth >= 1300 && panelWidth() >= 560) throw new Error('Right panel stayed widened after closing the preview');
+      // Later checks expect only the two original conversations; the next state update drops this one.
+      const removed = await fetch('/api/conversations/smoke-artifacts', { method: 'DELETE' });
+      if (!removed.ok) throw new Error('Could not remove the preview conversation');
+      (document.querySelector('[data-room-id="' + previous + '"]') || document.getElementById('newChat')).click();
+      await frame();
+    })()`);
+    console.log('Code highlighting, table sorting and sandboxed preview checks passed');
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
       await window.webContents.executeJavaScript(`(async () => {
@@ -671,6 +742,11 @@ if (!app.requestSingleInstanceLock()) {
       fixture.data.conversations = [
         { id: 'smoke-room', type: 'chat', title: 'Smoke room' },
         { id: 'smoke-chat', type: 'chat', title: 'Chat' },
+        { id: 'smoke-artifacts', type: 'chat', title: 'Artifacts', createdAt: '2020-01-01T00:00:00.000Z', updatedAt: '2020-01-01T00:00:00.000Z' },
+      ];
+      fixture.data.messages = [
+        { id: 'smoke-artifact-prompt', conversationId: 'smoke-artifacts', senderId: 'you', body: 'Make a page', mode: 'ask', createdAt: '2020-01-01T00:00:00.000Z' },
+        { id: 'smoke-artifact-reply', conversationId: 'smoke-artifacts', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'smoke-artifact-prompt', body: 'Here:\n\n```html\n<title>Smoke page</title><h1>Hello</h1>\n```', createdAt: '2020-01-01T00:00:01.000Z' },
       ];
       for (let day = 0; day < 30; day++) {
         if (![1, 2, 9, 10, 18, 24, 25, 27, 29].includes(day)) continue;

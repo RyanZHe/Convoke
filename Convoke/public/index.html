@@ -145,7 +145,7 @@
     </main>
     <aside class="inspector" id="inspector">
       <div class="inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-controls="inspector" aria-label="Resize right panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
-      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button></div></div>
+      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
         <section class="inspector-section"><h2>Tokens &amp; cost &middot; all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div></section>
         <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
@@ -156,6 +156,15 @@
       <div class="inspector-view diff-view" id="inspectorDiff" role="tabpanel" aria-labelledby="inspectorTabDiff" hidden>
         <div class="diff-toolbar"><div class="diff-summary" id="diffSummary" aria-live="polite"></div><button type="button" id="refreshDiff" class="secondary-button">Refresh ↻</button></div>
         <div class="diff-body" id="diffBody"></div>
+      </div>
+      <div class="inspector-view preview-view" id="inspectorPreview" role="tabpanel" aria-labelledby="inspectorTabPreview" hidden>
+        <div class="preview-toolbar">
+          <span class="preview-title" id="previewTitle">Preview</span>
+          <div class="preview-mode speed-tabs" role="group" aria-label="Preview view"><button type="button" class="speed-tab" id="previewShowRender" aria-pressed="true">Preview</button><button type="button" class="speed-tab" id="previewShowCode" aria-pressed="false">Code</button></div>
+          <div class="preview-actions"><button type="button" id="previewReload" class="icon-button" title="Reload preview" aria-label="Reload preview">&#8635;</button><button type="button" id="previewCopy" class="icon-button" title="Copy code" aria-label="Copy code"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button><button type="button" id="previewDownload" class="icon-button" title="Download file" aria-label="Download file"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></svg></button><button type="button" id="previewClose" class="icon-button" title="Close preview" aria-label="Close preview">&#215;</button></div>
+        </div>
+        <div class="preview-body" id="previewBody"></div>
+        <p class="preview-note">Runs in a sandbox. It can load files from the web but cannot reach Convoke or your computer.</p>
       </div>
     </aside>
   </div>

@@ -1,6 +1,7 @@
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
+import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
@@ -95,7 +96,10 @@ function maxRightWidth() {
 }
 function clampRightWidth(width) { return Math.round(Math.min(maxRightWidth(), Math.max(MIN_RIGHT_WIDTH, Number(width) || DEFAULT_RIGHT_WIDTH))); }
 // Applies a width for display only; the saved preference keeps the user's choice when the window narrows.
-function applyRightWidth(width = layoutPrefs.rightWidth) {
+// Opening a preview widens the panel until it closes or is resized, without changing the saved width.
+const PREVIEW_WIDTH = 560;
+let previewWiden = false;
+function applyRightWidth(width = previewWiden ? Math.max(layoutPrefs.rightWidth, PREVIEW_WIDTH) : layoutPrefs.rightWidth) {
   const clamped = clampRightWidth(width);
   document.querySelector('.shell').style.setProperty('--right-panel-width', `${clamped}px`);
   const resizer = $('inspectorResizer');
@@ -105,6 +109,7 @@ function applyRightWidth(width = layoutPrefs.rightWidth) {
   return clamped;
 }
 function setRightWidth(width, save = true) {
+  previewWiden = false;
   layoutPrefs.rightWidth = applyRightWidth(width);
   if (save) saveLayout();
 }
@@ -120,6 +125,7 @@ function installInspectorResizer() {
   });
   resizer.addEventListener('pointermove', event => {
     if (dragging?.pointerId !== event.pointerId) return;
+    previewWiden = false;
     layoutPrefs.rightWidth = applyRightWidth(dragging.right - event.clientX);
   });
   const finish = event => {
@@ -158,10 +164,14 @@ let diffKey = '';
 let diffGeneration = 0;
 let diffPoll = null;
 const DIFF_POLL_MS = 5000;
+// The Preview tab exists only while an HTML or SVG code block is open in it.
+const INSPECTOR_TABS = { workspace: ['inspectorTabWorkspace', 'inspectorWorkspace'], diff: ['inspectorTabDiff', 'inspectorDiff'], preview: ['inspectorTabPreview', 'inspectorPreview'] };
+const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
 function setInspectorTab(tab) {
-  inspectorTab = tab === 'diff' ? 'diff' : 'workspace';
-  localStorage.setItem('convoke-inspector-tab', inspectorTab);
-  for (const [id, view, active] of [['inspectorTabWorkspace', 'inspectorWorkspace', inspectorTab === 'workspace'], ['inspectorTabDiff', 'inspectorDiff', inspectorTab === 'diff']]) {
+  inspectorTab = inspectorTabs().includes(tab) ? tab : 'workspace';
+  if (inspectorTab !== 'preview') localStorage.setItem('convoke-inspector-tab', inspectorTab);
+  for (const [name, [id, view]] of Object.entries(INSPECTOR_TABS)) {
+    const active = inspectorTab === name;
     $(id).setAttribute('aria-selected', String(active));
     $(id).tabIndex = active ? 0 : -1;
     $(view).hidden = !active;
@@ -169,14 +179,80 @@ function setInspectorTab(tab) {
   diffKey = '';
   syncDiff();
 }
-$('inspectorTabWorkspace').onclick = () => setInspectorTab('workspace');
-$('inspectorTabDiff').onclick = () => setInspectorTab('diff');
-for (const id of ['inspectorTabWorkspace', 'inspectorTabDiff']) $(id).addEventListener('keydown', event => {
-  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
-  event.preventDefault();
-  setInspectorTab(inspectorTab === 'diff' ? 'workspace' : 'diff');
-  $(inspectorTab === 'diff' ? 'inspectorTabDiff' : 'inspectorTabWorkspace').focus();
+for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
+  $(id).onclick = () => setInspectorTab(name);
+  $(id).addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+    event.preventDefault();
+    const tabs = inspectorTabs();
+    const next = tabs[(tabs.indexOf(inspectorTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+    setInspectorTab(next);
+    $(INSPECTOR_TABS[next][0]).focus();
+  });
+}
+// Artifact preview: a sandboxed frame on its own route renders the page sent to it by postMessage.
+let artifact = null;
+let artifactFrame = null;
+const ARTIFACT_EXTENSIONS = { html: 'html', svg: 'svg' };
+function artifactTitle(code, kind) {
+  const title = kind === 'html' && code.match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1]?.trim();
+  return title || (kind === 'svg' ? 'SVG image' : 'HTML page');
+}
+function renderArtifact() {
+  const body = $('previewBody');
+  body.replaceChildren();
+  artifactFrame = null;
+  if (!artifact) return;
+  $('previewTitle').textContent = artifact.title;
+  $('previewShowRender').setAttribute('aria-pressed', String(!artifact.showCode));
+  $('previewShowCode').setAttribute('aria-pressed', String(artifact.showCode));
+  $('previewReload').hidden = artifact.showCode;
+  if (artifact.showCode) {
+    const pre = child(body, 'pre', 'preview-code');
+    child(pre, 'code', '', artifact.code);
+    return;
+  }
+  const frame = child(body, 'iframe', 'preview-frame');
+  frame.title = artifact.title;
+  frame.setAttribute('sandbox', 'allow-scripts allow-modals');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.src = '/artifact-frame';
+  artifactFrame = frame;
+}
+window.addEventListener('message', event => {
+  if (!artifact || !artifactFrame || event.source !== artifactFrame.contentWindow || !event.data?.convokeArtifactReady) return;
+  // The frame has an opaque origin, so '*' is the only target that reaches it.
+  artifactFrame.contentWindow.postMessage({ html: artifactDocument(artifact.kind, artifact.code) }, '*');
 });
+function openArtifact({ kind, code }) {
+  artifact = { kind, code, title: artifactTitle(code, kind), showCode: false };
+  previewWiden = true;
+  $('inspectorTabPreview').hidden = false;
+  setInspectorTab('preview');
+  renderArtifact();
+  if (inDraftView()) { draftPanels.right = true; renderPanels(); }
+  else if (layoutPrefs.rightCollapsed) { layoutPrefs.rightCollapsed = false; rightOverlayOpen = true; saveLayout(); }
+  else { rightOverlayOpen = true; renderPanels(); }
+  $('toggleInfo').hidden = false;
+}
+function closeArtifact() {
+  artifact = null;
+  renderArtifact();
+  $('inspectorTabPreview').hidden = true;
+  if (inspectorTab === 'preview') setInspectorTab(localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace');
+  previewWiden = false;
+  applyRightWidth();
+}
+$('previewShowRender').onclick = () => { if (artifact) { artifact.showCode = false; renderArtifact(); } };
+$('previewShowCode').onclick = () => { if (artifact) { artifact.showCode = true; renderArtifact(); } };
+$('previewReload').onclick = () => renderArtifact();
+$('previewClose').onclick = closeArtifact;
+$('previewCopy').onclick = async () => { if (artifact) toast(await copyText(artifact.code) ? 'Code copied.' : 'Could not copy the code.'); };
+$('previewDownload').onclick = () => {
+  if (!artifact) return;
+  const name = artifact.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'preview';
+  downloadText(`${name}.${ARTIFACT_EXTENSIONS[artifact.kind]}`, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : 'text/html');
+};
 $('refreshDiff').onclick = () => loadDiff();
 function diffVisible() {
   return Boolean(state) && inspectorTab === 'diff' && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !['#settings', '#status', '#usage'].includes(location.hash);
@@ -1006,6 +1082,7 @@ function setRoom(id) {
   $('roomActionsMenu').hidePopover();
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
+  if (id !== currentRoomId && artifact) closeArtifact();
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
@@ -1460,7 +1537,7 @@ function renderMessages({ preserveScroll = false } = {}) {
       }
     }
     const bubble = child(inner, 'div', 'bubble');
-    bubble.append(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }));
+    bubble.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }), { key: msg.id, onPreview: openArtifact }));
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
@@ -1475,9 +1552,26 @@ function renderMessages({ preserveScroll = false } = {}) {
         button.onclick = () => promptAction(msg, action);
       }
     }
+    const replyActions = msg.senderId !== 'you' && msg.senderId !== 'system' && msg.body ? child(inner, 'div', 'prompt-actions reply-actions') : null;
+    if (replyActions) {
+      const copy = iconButton('copy', 'Copy', 'prompt-action');
+      copy.title = 'Copy this reply as Markdown';
+      copy.onclick = async () => flashCopied(copy, await copyText(msg.body));
+      replyActions.append(copy);
+      // Ask replies can be regenerated; comparisons, syntheses and discussions have their own retries.
+      const askPrompt = msg.replyToId && !msg.comparisonId && !msg.discussion && msg.senderId !== 'fusion'
+        && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && (item.mode || 'ask') === 'ask');
+      if (askPrompt) {
+        const regenerate = child(replyActions, 'button', 'prompt-action', 'Regenerate');
+        regenerate.type = 'button';
+        regenerate.title = 'Run the prompt again with its original agent settings. The current conversation is saved as a separate chat first. Project changes already made are kept.';
+        regenerate.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+        regenerate.onclick = () => promptAction(askPrompt, 'retry');
+      }
+    }
     const synthesisPrompt = msg.replyToId && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && item.mode === 'fusion');
     if (synthesisPrompt && (msg.comparisonId === synthesisPrompt.id || msg.senderId === 'fusion')) {
-      const actions = child(inner, 'div', 'prompt-actions');
+      const actions = replyActions || child(inner, 'div', 'prompt-actions');
       const button = child(actions, 'button', 'prompt-action', msg.senderId === 'fusion' ? 'Retry synthesis' : 'Retry agent');
       button.type = 'button';
       button.title = msg.senderId === 'fusion' ? 'Synthesize the current agent answers again.' : 'Run this agent again, then regenerate the final synthesis using all current answers.';
@@ -1499,6 +1593,8 @@ function renderMessages({ preserveScroll = false } = {}) {
   }
   messages.scrollTop = preserveScroll && !atBottom ? previousTop : messages.scrollHeight;
 }
+// Code renders plain until the highlighter arrives, then the thread is drawn again once.
+whenHighlighterReady().then(() => { if (state && room()) renderMessages({ preserveScroll: true }); });
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
   const comparing = multiAgent();
