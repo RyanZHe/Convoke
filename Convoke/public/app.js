@@ -6,6 +6,7 @@ import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
 import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
+import { filterConversations } from './conversation-search.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -46,6 +47,8 @@ try {
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) folderOpenState = saved;
 } catch {}
 let conversationSort = normalizeConversationSort(localStorage.getItem('convoke-conversation-sort'));
+let conversationSearch = '';
+let archiveOpenBeforeSearch = false;
 let timer;
 const savedLegacyRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
 const legacyChatRuntimeId = savedLegacyRuntimeId === 'gemini' ? 'antigravity' : savedLegacyRuntimeId;
@@ -1073,10 +1076,10 @@ function folderBadgeHue(name) {
 // Polling refreshes navigation often while an agent works. Rebuilding the whole list
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
 let navStructureKey = '';
-function navigationStructureKey() {
+function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch)) {
   const times = conversationActivityTimes();
-  const active = sortConversations(state.conversations.filter(c => !c.archivedAt), conversationSort, times);
-  const archived = sortConversations(state.conversations.filter(c => c.archivedAt), conversationSort, times);
+  const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
+  const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
   // Titles are patched in place; including them here forced a full rebuild when auto-title landed.
   // Sorted ids are part of the key so Recent reorders when activity moves a chat.
   return JSON.stringify({
@@ -1084,6 +1087,7 @@ function navigationStructureKey() {
     rooms: active.map(c => [c.id, c.folderId || '']),
     archived: archived.map(c => c.id),
     sort: conversationSort,
+    search: conversationSearch,
     current: currentRoomId,
     draftActive: onDraftScreen() && !auxiliaryHash(),
     agents: chatRuntimes.filter(r => r.enabled).length,
@@ -1103,25 +1107,30 @@ function syncConversationNavStatus(button, c, times) {
 // Progress polls only need running/title patches. Never tear down the list unless rows are missing.
 function syncNavigationProgress() {
   if (!state) return;
-  // Order can change under Recent when a chat gets new activity; reuse the full render path.
-  if (navigationStructureKey() !== navStructureKey) {
-    renderNavigation();
-    return;
-  }
-  $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
-  const active = state.conversations.filter(c => !c.archivedAt);
-  const times = conversationActivityTimes();
-  let intact = document.querySelectorAll('#roomList .nav-item[data-room-id]').length === active.length;
-  if (intact) {
-    for (const c of active) {
-      const button = conversationNavNode(c);
-      if (!button) { intact = false; break; }
-      syncConversationNavStatus(button, c, times);
-    }
-  }
-  if (intact) return;
   renderNavigation();
 }
+function updateConversationSearch() {
+  const wasSearching = Boolean(conversationSearch.trim());
+  conversationSearch = $('conversationSearch').value;
+  const searching = Boolean(conversationSearch.trim());
+  if (!wasSearching && searching) archiveOpenBeforeSearch = $('archivedRooms').open;
+  if (wasSearching && !searching) $('archivedRooms').open = archiveOpenBeforeSearch;
+  $('clearConversationSearch').hidden = !conversationSearch;
+  if (state) renderNavigation();
+}
+$('conversationSearch').addEventListener('input', updateConversationSearch);
+$('conversationSearch').addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || !event.currentTarget.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.currentTarget.value = '';
+  updateConversationSearch();
+});
+$('clearConversationSearch').onclick = () => {
+  $('conversationSearch').value = '';
+  updateConversationSearch();
+  $('conversationSearch').focus();
+};
 function syncConversationSortControl() {
   const button = $('conversationSortButton');
   const label = conversationSortLabel(conversationSort);
@@ -1150,14 +1159,27 @@ function renderNavigation() {
   $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
   syncConversationSortControl();
   const times = conversationActivityTimes();
-  const active = sortConversations(state.conversations.filter(c => !c.archivedAt), conversationSort, times);
-  const key = navigationStructureKey();
+  const conversations = filterConversations(state.conversations, state.messages, conversationSearch);
+  const searching = Boolean(conversationSearch.trim());
+  const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
+  const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
+  const key = navigationStructureKey(conversations);
+  const searchStatus = $('conversationSearchStatus');
+  searchStatus.hidden = !searching;
+  const statusText = conversations.length ? `${conversations.length} conversation${conversations.length === 1 ? '' : 's'} found` : 'No conversations found';
+  if (searchStatus.textContent !== statusText) searchStatus.textContent = statusText;
   if (key === navStructureKey) {
-    let intact = true;
+    let intact = document.querySelectorAll('#roomList .nav-item[data-room-id]').length === active.length;
     for (const c of active) {
       const button = conversationNavNode(c);
       if (!button) { intact = false; break; }
       syncConversationNavStatus(button, c, times);
+    }
+    for (const c of archived) {
+      const button = document.querySelector(`#archiveList .nav-item[data-room-id="${CSS.escape(c.id)}"]`);
+      if (!button) { intact = false; break; }
+      syncConversationNavStatus(button, c, times);
+      button.title = c.title;
     }
     if (intact) return;
   }
@@ -1165,9 +1187,12 @@ function renderNavigation() {
   const rooms = $('roomList'); rooms.replaceChildren();
   const folderIds = new Set((state.folders || []).map(folder => folder.id));
   for (const folder of state.folders || []) {
+    const members = active.filter(c => c.folderId === folder.id);
+    if (searching && !members.length) continue;
     const group = child(rooms, 'details', 'nav-folder');
-    group.open = folderOpenState[folder.id] !== false;
+    group.open = searching || folderOpenState[folder.id] !== false;
     group.addEventListener('toggle', () => {
+      if (searching || !group.isConnected) return;
       folderOpenState[folder.id] = group.open;
       localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
     });
@@ -1196,13 +1221,12 @@ function renderNavigation() {
       openDeleteFolder(folder);
     };
     const nested = child(group, 'div', 'nav-folder-list');
-    const members = active.filter(c => c.folderId === folder.id);
     if (!members.length) child(nested, 'p', 'nav-folder-empty', 'No conversations yet');
     for (const c of members) nested.append(conversationNavButton(c, times));
   }
   for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c, times));
-  const archived = sortConversations(state.conversations.filter(c => c.archivedAt), conversationSort, times);
   $('archiveCount').textContent = archived.length;
+  if (searching) $('archivedRooms').open = archived.length > 0;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
   for (const c of archived) {
     const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : ''));

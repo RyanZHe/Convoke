@@ -500,6 +500,13 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .sidebar-tool.active{background:var(--theme-surface-raised,#292a41);color:var(--theme-text,#fff)}
 @media(max-width:700px){.sidebar-bottom{display:block}.sidebar-tools{flex-direction:column;margin:0}}
 .sidebar-tools{margin-left:0}
+.conversation-search{display:flex;align-items:center;gap:2px;min-width:0;margin:0 0 10px;border:1px solid var(--theme-border,#343b4b);border-radius:8px;background:var(--theme-surface,#1b212b)}
+.conversation-search:focus-within{outline:2px solid var(--theme-accent-border,#a898ec);outline-offset:2px}
+.conversation-search input{width:100%;min-width:0;border:0;outline:none;background:transparent;color:var(--theme-text,#e4e7ef);padding:9px 10px;font:inherit;font-size:12px}
+.conversation-search input::placeholder{color:var(--theme-text-muted,#8591a5)}
+.conversation-search input::-webkit-search-cancel-button{display:none}
+.conversation-search .icon-button{flex-shrink:0;margin-right:3px;padding:4px 7px}
+.conversation-search-status{margin:0 4px 10px;color:var(--theme-text-muted,#8591a5);font-size:11px;line-height:1.5}
 #openStatus{width:auto;padding:0 8px;display:flex;align-items:center;gap:7px}
 .agent-availability{display:flex;align-items:center;gap:4px}
 .sidebar-tool .agent-logo{width:13px;height:13px;pointer-events:none}

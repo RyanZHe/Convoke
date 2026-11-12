@@ -38,6 +38,7 @@ allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/
 allowedAssets.set('/cursor-settings.js', ['cursor-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/agent-switches.js', ['agent-switches.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/conversation-sort.js', ['conversation-sort.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/conversation-search.js', ['conversation-search.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/theme.js', ['theme.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/themes.css', ['themes.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
