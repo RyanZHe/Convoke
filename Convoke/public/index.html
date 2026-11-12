@@ -139,8 +139,7 @@
             <div id="attachmentTray" class="attachment-tray" role="list" aria-label="Attached files" hidden></div>
             <label class="sr-only" for="draft">Your message</label>
             <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="200000"></textarea>
-            <input id="attachInput" type="file" multiple hidden />
-            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
+            <input id="attachInput" type="file" multiple hidden />            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
           </form>
         </div>
         <p class="footnote">Chat uses your selected provider account. Messages are sent only when you submit.</p>
@@ -154,7 +153,13 @@
         <section class="inspector-section"><h2>Starred messages</h2><div id="starredMessages"></div></section><section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
         <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
         <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
-        <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
+        <dl class="inspector-bottom shortcut-list" aria-label="Keyboard shortcuts">
+          <dt><span class="kbd"><span data-mod-key>Ctrl</span> K</span></dt><dd>Search chats</dd>
+          <dt><span class="kbd"><span data-mod-key>Ctrl</span> N</span></dt><dd>New chat</dd>
+          <dt><span class="kbd">Esc</span></dt><dd>Stop agent</dd>
+          <dt class="shortcut-divider"><span class="kbd">↵</span></dt><dd class="shortcut-divider">Send</dd>
+          <dt><span class="kbd">⇧ ↵</span></dt><dd>New line</dd>
+        </dl>
       </div>
       <div class="inspector-view diff-view" id="inspectorDiff" role="tabpanel" aria-labelledby="inspectorTabDiff" hidden>
         <div class="diff-toolbar"><div class="diff-summary" id="diffSummary" aria-live="polite"></div><button type="button" id="refreshDiff" class="secondary-button">Refresh ↻</button></div>

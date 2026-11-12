@@ -1604,9 +1604,9 @@ function renderMessages({ preserveScroll = true } = {}) {
     const synthesisPrompt = msg.replyToId && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && item.mode === 'fusion');
     if (synthesisPrompt && (msg.comparisonId === synthesisPrompt.id || msg.senderId === 'fusion')) {
       const actions = replyActions || child(inner, 'div', 'prompt-actions');
-      const button = child(actions, 'button', 'prompt-action', msg.senderId === 'fusion' ? 'Retry synthesis' : 'Retry agent');
-      button.type = 'button';
-      button.title = msg.senderId === 'fusion' ? 'Synthesize the current agent answers again.' : 'Run this agent again, then regenerate the final synthesis using all current answers.';
+      const button = iconButton('retry', msg.senderId === 'fusion' ? 'Retry synthesis' : 'Retry agent', 'prompt-action', { iconOnly: true });
+      actions.append(button);
+      button.title = msg.senderId === 'fusion' ? 'Retry synthesis: Synthesize the current agent answers again.' : 'Retry agent: Run this agent again, then regenerate the final synthesis using all current answers.';
       button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
       button.onclick = async () => {
         const source = room();
@@ -2620,6 +2620,8 @@ function updateJumpButton() {
 }
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
+// Shortcut hints name the modifier the keydown handler below actually accepts on this platform.
+if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.repeat) return;
   if ((event.ctrlKey || event.metaKey) && !event.altKey && ['k', 'n'].includes(event.key.toLowerCase())) {

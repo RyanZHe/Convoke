@@ -7,10 +7,12 @@ try { stars = new Set(JSON.parse(localStorage.getItem('convoke-stars') || '[]'))
 const button = (label, action) => { const node = document.createElement('button'); node.type = 'button'; node.className = 'prompt-action'; node.textContent = label; node.onclick = action; return node; };
 export function foldContent(content, key, long) {
   if (!long) return;
-  const toggle = button('', () => { expanded.has(key) ? expanded.delete(key) : expanded.add(key); sync(); });
+  const toggle = iconButton('expand', 'Show more', 'prompt-action fold-toggle', { iconOnly: true });
+  toggle.onclick = () => { expanded.has(key) ? expanded.delete(key) : expanded.add(key); sync(); };
   function sync() {
-    const open = expanded.has(key); content.classList.toggle('content-folded', !open);
-    toggle.textContent = open ? 'Show less' : 'Show more'; toggle.setAttribute('aria-expanded', String(open));
+    const open = expanded.has(key), label = open ? 'Show less' : 'Show more';
+    content.classList.toggle('content-folded', !open);
+    toggle.title = label; toggle.setAttribute('aria-label', label); toggle.setAttribute('aria-expanded', String(open));
   }
   content.after(toggle); sync();
 }
