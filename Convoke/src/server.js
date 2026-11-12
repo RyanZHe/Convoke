@@ -37,6 +37,7 @@ allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; ch
 allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/cursor-settings.js', ['cursor-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/agent-switches.js', ['agent-switches.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/conversation-sort.js', ['conversation-sort.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
 allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
 for (const name of ['openai', 'claude', 'cursor', 'gemini']) {
