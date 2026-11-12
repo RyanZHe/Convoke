@@ -4,14 +4,14 @@ import { readFile } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, VALID_MODES, newConversation, newFolder, setConversationFolder, deleteFolder, addMessage, branchConversation } from './core.js';
+import { Store, VALID_MODES, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
 import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
-import { cloneGitProject, projectsRoot } from './git-projects.js';
+import { cloneGitProject, projectsRoot, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
@@ -233,7 +233,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, antigravityImpl, providerHubImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, antigravityImpl, providerHubImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
@@ -271,6 +271,21 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     },
     cancel(agent) { for (const entry of [...pendingApprovals.values()]) if (entry.agent === agent) entry.settle(null); },
   };
+  // Existing conversations with a repository attached are filed once; later placements are the user's.
+  const unfiledProjects = storage.data.repoFoldersBackfilled ? [] : storage.data.conversations.filter(item => item.project?.path && !item.folderId);
+  // Nothing to file: record that in memory and let the next ordinary save persist it.
+  if (!unfiledProjects.length) storage.data.repoFoldersBackfilled = true;
+  else {
+    (async () => {
+      for (const room of unfiledProjects) {
+        const name = await repoNameImpl(room.project.path).catch(() => null);
+        // The conversation may have been moved, re-pointed, or deleted while Git ran.
+        if (name && storage.data.conversations.includes(room) && !room.folderId) fileUnderRepoFolder(storage.data, room, name);
+      }
+      storage.data.repoFoldersBackfilled = true;
+      storage.save();
+    })().catch(() => {});
+  }
   const publicState = () => responseState(storage, env, { folderPicker: Boolean(pickFolderImpl) });
   const getState = () => ({ ...publicState(), operations: [...operations.values()] });
   async function discoverModels(runtimes, { synthesis = false } = {}) {
@@ -558,6 +573,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (runningRooms.has(conversation.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before changing the project folder.' });
         const validated = validateProject(project === undefined ? null : project);
         if (validated) conversation.project = validated; else delete conversation.project;
+        if (validated) {
+          const repoName = await repoNameImpl(validated.path).catch(() => null);
+          if (conversation.project?.path === validated.path) fileUnderRepoFolder(storage.data, conversation, repoName);
+        }
         storage.save();
         return respond(res, 200, { project: validated, state: getState() });
       }
