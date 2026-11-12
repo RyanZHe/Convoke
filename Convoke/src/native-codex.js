@@ -131,7 +131,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
         threadId = started.thread?.id;
         if (!threadId || options.sessionId && threadId !== options.sessionId) throw new Error('Codex did not resume the expected thread. Reset agent memory to start again.');
         model = started.model || model; options.onMetadata?.({ model });
-        const startedTurn = await rpc.request('turn/start', { threadId, cwd: options.cwd, approvalPolicy: 'never', sandboxPolicy: edit ? { type: 'workspaceWrite', writableRoots: [options.cwd], networkAccess: true } : { type: 'readOnly' }, input: [{ type: 'text', text: options.prompt }], ...(model ? { model } : {}), ...(options.runtime.effort ? { effort: options.runtime.effort } : {}) });
+        const startedTurn = await rpc.request('turn/start', { threadId, cwd: options.cwd, approvalPolicy: 'never', sandboxPolicy: edit ? { type: 'workspaceWrite', writableRoots: [options.cwd], networkAccess: true } : { type: 'readOnly' }, input: [...(options.images || []).map(image => ({ type: 'localImage', path: image.path })), { type: 'text', text: options.prompt }], ...(model ? { model } : {}), ...(options.runtime.effort ? { effort: options.runtime.effort } : {}) });
         turnId = startedTurn.turn?.id;
         await completion;
         content ||= [...items].filter(([key]) => !key.startsWith('thinking:')).at(-1)?.[1] || '';

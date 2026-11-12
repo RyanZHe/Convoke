@@ -1,7 +1,8 @@
+import { transcriptLine } from './attachments.js';
 
 export function conversationContext(data, id, max = 16) {
   return data.messages.filter(m => m.conversationId === id && !['info', 'error'].includes(m.kind)).slice(-max)
-    .map(m => `${m.senderId}: ${m.body}`).join('\n\n');
+    .map(transcriptLine).join('\n\n');
 }
 // A turn that runs inside the conversation's project folder. Unlike a chat turn, the agent has
 // tools here, so the prompt states what it may do instead of saying it cannot act.

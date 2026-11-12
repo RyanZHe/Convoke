@@ -217,7 +217,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       catch (error) { status = { ...status, phase: 'error', models: [], currentModel: null, authorizationUrl: null, message: safeError(error) }; throw new Error(safeError(error)); }
       finally { if (client) await client.close(); }
     },
-    async run({ runtime, messages, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt, timeoutMs: turnTimeoutMs }) {
+    async run({ runtime, messages, images, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt, timeoutMs: turnTimeoutMs }) {
       if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
       if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
       if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
@@ -262,7 +262,10 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           model = runtime.model;
         }
         onMetadata?.({ model });
-        const result = await client.rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: messages.map(message => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n') }] });
+        // ACP carries images as content blocks, only to agents that declare image prompts.
+        if (images?.length && client.initialized.agentCapabilities?.promptCapabilities?.image !== true) throw new Error('This Antigravity runtime does not accept images. Update it in Settings, or choose another agent for images.');
+        const imageBlocks = await Promise.all((images || []).map(async image => ({ type: 'image', mimeType: image.type, data: (await readFile(image.path)).toString('base64') })));
+        const result = await client.rpc.request('session/prompt', { sessionId, prompt: [...imageBlocks, { type: 'text', text: messages.map(message => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n') }] });
         if (result.usage) usage = result.usage;
         if (result.stopReason !== 'end_turn' || !content.trim()) throw new Error(`Antigravity did not complete its answer (${result.stopReason || 'unknown reason'}).`);
         return { content: content.length > 10000 ? content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : content, usage, model, sessionId, requestedModel: runtime.model || null, runtimeId: 'antigravity', runtimeName: 'Antigravity', activity: finalizeActivity(activity) };

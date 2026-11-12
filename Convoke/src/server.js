@@ -14,6 +14,7 @@ import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
+import { createAttachmentStore, referencedAttachmentIds, MAX_ATTACHMENT_BYTES } from './attachments.js';
 import { cloneGitProject, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -31,6 +32,7 @@ const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/images.js', ['images.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-chart.js', ['usage-chart.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/token-usage.js', ['token-usage.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-pacing.js', ['usage-pacing.js', 'text/javascript; charset=utf-8']);
@@ -76,6 +78,17 @@ async function readBody(req) {
     if (raw.length > 65536) throw new Error('Request exceeds 64 KB');
   }
   try { return JSON.parse(raw || '{}'); } catch { throw new Error('Invalid JSON'); }
+}
+async function readRawBody(req, limit) {
+  if (Number(req.headers['content-length']) > limit) throw Object.assign(new Error('Files must be 10 MB or smaller.'), { status: 413 });
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw Object.assign(new Error('Files must be 10 MB or smaller.'), { status: 413 });
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }
 function responseState(store, env, { folderPicker = false } = {}) {
   return {
@@ -260,14 +273,17 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   migrateTokenUsage(storage.data);
   storage.save();
   const refreshModelPrices = createPricingRefresh({ store: storage, fetchImpl });
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
-  const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity });
+  const attachmentStore = createAttachmentStore(attachmentsRoot || env.CONVOKE_ATTACHMENTS_DIR || path.join(path.dirname(storage.filename || env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json')), 'attachments'));
+  // Uploads that never reached a message are removed after a day.
+  void attachmentStore.collect(referencedAttachmentIds(storage.data)).catch(() => {});
+  const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity, attachmentStore });
   const accountSetups = Object.fromEntries(['codex', 'cursor'].map(id => [id, { state: { phase: 'idle', authorizationUrl: null, message: id === 'codex' ? 'Native Codex uses a private Convoke sign-in.' : 'Cursor SDK uses a separate sign-in, or CURSOR_API_KEY.' } }]));
   const runAgent = options => {
     const account = options.runtime.id === 'cursor-agent' ? 'cursor' : options.runtime.id;
@@ -434,6 +450,25 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return;
       }
       if (req.method === 'GET' && pathname === '/api/state') return respond(res, 200, getState());
+      // Composer files upload one at a time as raw bytes; the message then refers to them by id.
+      if (req.method === 'POST' && pathname === '/api/attachments') {
+        let body;
+        try { body = await readRawBody(req, MAX_ATTACHMENT_BYTES); }
+        catch (error) { return respond(res, error.status || 400, { error: error.message }); }
+        let name = 'file';
+        try { name = decodeURIComponent(String(req.headers['x-attachment-name'] || 'file')); } catch {}
+        return respond(res, 201, { attachment: await attachmentStore.save({ name, body }) });
+      }
+      const attachmentMatch = pathname.match(/^\/api\/attachments\/([\w-]+)$/);
+      if (req.method === 'GET' && attachmentMatch) {
+        try {
+          const { attachment, body } = await attachmentStore.read(attachmentMatch[1]);
+          // Text is always served as a download, so a file can never render as a page.
+          res.writeHead(200, { 'Content-Type': attachment.kind === 'image' ? attachment.type : 'text/plain; charset=utf-8', 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin', 'Content-Security-Policy': "default-src 'none'; sandbox",
+            ...(attachment.kind === 'image' ? {} : { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(attachment.name)}` }) });
+          return res.end(body);
+        } catch { return respond(res, 404, { error: 'Attachment unavailable' }); }
+      }
       const imageMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/image$/);
       if (req.method === 'GET' && imageMatch) {
         const conversation = storage.data.conversations.find(room => room.id === decodeURIComponent(imageMatch[1]));
@@ -610,7 +645,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
           await providers.reset(room.id);
           storage.data.conversations = storage.data.conversations.filter(c => c.id !== room.id);
+          const removedFiles = storage.data.messages.filter(m => m.conversationId === room.id).flatMap(m => (m.attachments || []).map(item => item.id));
           storage.data.messages = storage.data.messages.filter(m => m.conversationId !== room.id);
+          // Branches share files with their source; only files no remaining message uses are deleted.
+          const stillUsed = referencedAttachmentIds(storage.data);
+          await attachmentStore.discard(removedFiles.filter(id => !stillUsed.has(id))).catch(() => {});
           // Preserve historical task records outside the deleted conversation.
           storage.data.tasks = storage.data.tasks.filter(t => t.conversationId !== room.id);
         }
@@ -718,7 +757,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const editingPrompt = promptAction?.[3] === 'edit';
         const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts } = retryPrompt ? { ...retryOptions, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
         // Validate before resetting memory or preserving/replacing the original conversation.
-        if (editingPrompt && (typeof body !== 'string' || !body.trim() || body.trim().length > 10000)) throw new Error('Message must contain 1–10,000 characters');
+        // A retried or edited prompt keeps its files; a new message brings its own.
+        const attachments = retryPrompt ? retryPrompt.attachments || [] : synthesisRetry ? [] : await attachmentStore.resolve(payload.attachments);
+        if (editingPrompt && (typeof body !== 'string' || (!body.trim() && !attachments.length) || body.trim().length > 10000)) throw new Error('Message must contain 1–10,000 characters');
+        const files = attachments.length ? { attachments } : {};
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
@@ -735,7 +777,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           // with the participants and models the discussion started with.
           const running = operations.get(room.id);
           if (mode !== 'discuss' || !match || !running?.accepting) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
-          const message = addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions: running.requestOptions });
+          const message = addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions: running.requestOptions, ...files });
           storage.save();
           return respond(res, 202, { message, state: getState() });
         }
@@ -752,7 +794,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           storage.data.messages = storage.data.messages.filter(message => !removed.has(message.id));
         }
         const requestOptions = { mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
-        const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions, ...(retryPrompt ? { retryOfId: retryPrompt.id } : {}), ...(mode === 'compare' ? { compareModels } : {}) });
+        const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions, ...files, ...(retryPrompt ? { retryOfId: retryPrompt.id } : {}), ...(mode === 'compare' ? { compareModels } : {}) });
         storage.save();
         const controller = new AbortController();
         const cancel = () => { if (!res.writableEnded) controller.abort(); };
@@ -766,7 +808,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             await generateConversationTitle({
               store: storage,
               roomId: room.id,
-              body,
+              body: String(body || '').trim() || `Files: ${attachments.map(item => item.name).join(', ')}`,
               runtimeId: multiAgent ? 'auto' : runtimeId,
               detectRuntimesImpl,
               runLocalAgent: trackedRun,

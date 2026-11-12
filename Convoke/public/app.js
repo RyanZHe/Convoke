@@ -9,6 +9,7 @@ import { conversationTurns, agentSegments, switchLabel } from './agent-switches.
 import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
 import { filterConversations } from './conversation-search.js';
 import { installConversationDragDrop } from './conversation-drag.js';
+import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles } from './attachments.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -1536,8 +1537,9 @@ function renderMessages({ preserveScroll = false } = {}) {
         for (const file of work.changedFiles) child(list, 'li', '', file);
       }
     }
-    const bubble = child(inner, 'div', 'bubble');
-    bubble.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }), { key: msg.id, onPreview: openArtifact }));
+    if (msg.attachments?.length) renderMessageAttachments(inner, msg.attachments);
+    const bubble = msg.body || !msg.attachments?.length ? child(inner, 'div', 'bubble') : null;
+    bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }), { key: msg.id, onPreview: openArtifact }));
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
@@ -1954,14 +1956,109 @@ async function pollChatProgress() {
 // Stopping closes the request; the server ends the agent process when its client disconnects.
 let runAbort;
 $('stopRun').onclick = () => { $('stopRun').disabled = true; $('operationText').textContent = 'Stopping…'; runAbort?.abort(); };
+// Files waiting in the composer. Each uploads as soon as it is added; the message sends their ids.
+let composerFiles = [];
+let composerFileKey = 0;
+function renderAttachmentTray() {
+  const tray = $('attachmentTray');
+  tray.replaceChildren();
+  tray.hidden = !composerFiles.length;
+  for (const item of composerFiles) {
+    const chip = child(tray, 'div', `attachment-chip ${item.status}`);
+    chip.setAttribute('role', 'listitem');
+    if (item.attachment?.kind === 'image') {
+      const image = child(chip, 'img');
+      image.src = attachmentUrl(item.attachment.id); image.alt = '';
+    } else child(chip, 'span', 'attachment-icon', item.status === 'uploading' ? '…' : '📄').setAttribute('aria-hidden', 'true');
+    const meta = child(chip, 'span', 'attachment-meta');
+    child(meta, 'span', 'attachment-name', item.name).title = item.name;
+    child(meta, 'span', 'attachment-size', item.status === 'uploading' ? 'Uploading…' : formatBytes(item.size));
+    const remove = child(chip, 'button', 'attachment-remove', '×');
+    remove.type = 'button'; remove.title = 'Remove'; remove.setAttribute('aria-label', `Remove ${item.name}`);
+    remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
+  }
+}
+function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); }
+async function uploadComposerFile(item, file) {
+  try {
+    const response = await fetch('/api/attachments', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(item.name) }, body: file });
+    const json = await response.json().catch(() => ({}));
+    if (!response.ok || !json.attachment) throw new Error(json.error || 'Could not attach the file.');
+    Object.assign(item, { status: 'ready', attachment: json.attachment, size: json.attachment.size });
+  } catch (error) {
+    // A refused file leaves the composer; the toast says why.
+    composerFiles = composerFiles.filter(file => file !== item);
+    toast(error.message);
+  }
+  renderAttachmentTray();
+}
+function addComposerFiles(files) {
+  if (!files.length) return;
+  if (!room() || room().archivedAt) { toast('Restore this conversation before attaching files.'); return; }
+  const { accepted, rejected } = acceptFiles(files, composerFiles.length);
+  if (rejected.length) toast(rejected[0].reason);
+  const now = new Date();
+  for (const file of accepted) {
+    const item = { key: ++composerFileKey, name: attachmentFileName(file, now), size: file.size, status: 'uploading' };
+    composerFiles.push(item);
+    uploadComposerFile(item, file);
+  }
+  renderAttachmentTray();
+}
+$('attachButton').onclick = () => $('attachInput').click();
+$('attachInput').addEventListener('change', () => { addComposerFiles([...$('attachInput').files]); $('attachInput').value = ''; $('draft').focus(); });
+$('draft').addEventListener('paste', event => {
+  const files = pastedFiles(event.clipboardData);
+  if (!files.length) return;
+  event.preventDefault();
+  addComposerFiles(files);
+});
+{
+  // Files dropped anywhere on the chat attach to the message; elsewhere they are ignored rather than opened.
+  const panel = $('chatPage');
+  let depth = 0;
+  const leave = () => { depth = 0; panel.classList.remove('dropping'); };
+  panel.addEventListener('dragenter', event => { if (!draggingFiles(event.dataTransfer)) return; event.preventDefault(); depth++; panel.classList.add('dropping'); });
+  panel.addEventListener('dragover', event => { if (!draggingFiles(event.dataTransfer)) return; event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; });
+  panel.addEventListener('dragleave', event => { if (!draggingFiles(event.dataTransfer)) return; if (--depth <= 0) leave(); });
+  panel.addEventListener('drop', event => { if (!draggingFiles(event.dataTransfer)) return; event.preventDefault(); leave(); addComposerFiles([...event.dataTransfer.files]); $('draft').focus(); });
+  for (const type of ['dragover', 'drop']) document.addEventListener(type, event => { if (draggingFiles(event.dataTransfer) && !panel.contains(event.target)) event.preventDefault(); });
+}
+function renderMessageAttachments(parent, attachments) {
+  const list = child(parent, 'div', 'message-attachments');
+  for (const item of attachments) {
+    if (item.kind === 'image') {
+      const button = child(list, 'button', 'attachment-thumb');
+      button.type = 'button'; button.title = item.name; button.setAttribute('aria-label', `Open ${item.name}`);
+      const image = child(button, 'img');
+      image.src = attachmentUrl(item.id); image.alt = item.name; image.loading = 'lazy';
+      button.onclick = () => {
+        $('imageViewerImage').src = attachmentUrl(item.id); $('imageViewerImage').alt = item.name;
+        $('imageViewerName').textContent = item.name;
+        $('imageViewer').showModal();
+      };
+    } else {
+      const link = child(list, 'a', 'attachment-file');
+      link.href = attachmentUrl(item.id); link.download = item.name; link.title = `Download ${item.name}`;
+      child(link, 'span', '', `📄 ${item.name}`);
+      child(link, 'small', '', formatBytes(item.size));
+    }
+  }
+}
+$('closeImageViewer').onclick = () => $('imageViewer').close();
+$('imageViewer').addEventListener('click', event => { if (event.target === $('imageViewer')) $('imageViewer').close(); });
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
-  const body = $('draft').value.trim(); if (!body || !room() || room().archivedAt) return;
+  if (composerFiles.some(item => item.status === 'uploading')) { toast('Wait for the files to finish attaching.'); return; }
+  const body = $('draft').value.trim();
+  const sentFiles = composerFiles.filter(item => item.status === 'ready');
+  const attachments = sentFiles.length ? sentFiles.map(item => item.attachment.id) : undefined;
+  if ((!body && !attachments) || !room() || room().archivedAt) return;
   if (busy) {
     if (!canInterject()) return;
-    $('draft').value = '';
-    try { await request(`/api/conversations/${room().id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss' }) }); renderMessages(); }
-    catch (error) { if (!$('draft').value) $('draft').value = body; toast(error.message); }
+    $('draft').value = ''; setComposerFiles([]);
+    try { await request(`/api/conversations/${room().id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss', attachments }) }); renderMessages(); }
+    catch (error) { if (!$('draft').value) $('draft').value = body; if (!composerFiles.length) setComposerFiles(sentFiles); toast(error.message); }
     return;
   }
   if (multiAgent()) {
@@ -1970,7 +2067,7 @@ $('composerForm').addEventListener('submit', async event => {
     }
   }
   if (room().draft) {
-    try { await createFromDraft(body); render(); }
+    try { await createFromDraft(body || sentFiles[0].name); render(); }
     catch (error) { toast(error.message); return; }
   }
   const conversationId = room().id;
@@ -1994,8 +2091,8 @@ $('composerForm').addEventListener('submit', async event => {
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
   setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : mode === 'discuss' ? 'Starting the discussion…' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
-  $('draft').value = '';
-  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts }, working);
+  $('draft').value = ''; setComposerFiles([]);
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments }, working);
 });
 async function runPromptRequest(conversationId, url, payload, working = false) {
   // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
@@ -2017,8 +2114,11 @@ async function promptAction(prompt, action) {
   const source = room();
   if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
   if (action === 'edit') {
-    editingPrompt = { conversationId: source.id, id: prompt.id };
+    // Attached files stay with the prompt, so a prompt that has them may be left without text.
+    const hasFiles = Boolean(prompt.attachments?.length);
+    editingPrompt = { conversationId: source.id, id: prompt.id, hasFiles };
     $('editPromptBody').value = prompt.body;
+    $('editPromptBody').required = !hasFiles;
     $('editPromptDialog').showModal();
     $('editPromptBody').focus();
     return;
@@ -2040,6 +2140,7 @@ async function promptAction(prompt, action) {
     setRoom(branch.id);
     currentMode = prompt.mode || 'ask';
     $('draft').value = prompt.body;
+    setComposerFiles((prompt.attachments || []).map(attachment => ({ key: ++composerFileKey, name: attachment.name, size: attachment.size, status: 'ready', attachment })));
     toast('Branch created. Edit the prompt or send it to continue.');
   } catch (error) { toast(error.message); }
   finally { setBusy(false); render(); $('draft').focus(); }
@@ -2051,7 +2152,7 @@ $('editPromptForm').addEventListener('submit', async event => {
   event.preventDefault();
   const target = editingPrompt;
   const body = $('editPromptBody').value.trim();
-  if (!target || !body || busy || conversationMutation) return;
+  if (!target || (!body && !target.hasFiles) || busy || conversationMutation) return;
   const source = state.conversations.find(item => item.id === target.conversationId);
   if (!source || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
   $('editPromptDialog').close();
