@@ -69,17 +69,17 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         } else temporary = await mkdtemp(path.join(os.tmpdir(), 'convoke-native-'));
         const prompt = persistent && options.history ? sessionPrompt(options.history, previous, runtime.id) : options.messages.slice(1).map(message => message.content).join('\n\n');
         if (!prompt.trim()) throw new Error('There is no new message to send to the provider.');
-        const result = await native[runtime.id].sendTurn({ runtime, cwd: project?.path || (persistent ? record.directory : temporary), stateDirectory: persistent ? record.directory : temporary, profileDirectory: path.join(root, 'codex-home'), sessionId: previous?.id, persistent, prompt, systemPrompt: options.messages[0]?.content || '', messages: [{ role: 'system', content: options.messages[0]?.content || '' }, { role: 'user', content: prompt }], authPath: path.join(root, 'cursor-auth.json'), env, project, signal: options.signal, onActivity: options.onActivity, onMetadata: options.onMetadata, onApproval: options.onApproval, ...(options.subagents ? { subagents: options.subagents } : {}), ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+        const result = await native[runtime.id].sendTurn({ runtime, cwd: project?.path || (persistent ? record.directory : temporary), stateDirectory: persistent ? record.directory : temporary, profileDirectory: path.join(root, 'codex-home'), sessionId: previous?.id, usageSnapshot: previous?.usageSnapshot, persistent, prompt, systemPrompt: options.messages[0]?.content || '', messages: [{ role: 'system', content: options.messages[0]?.content || '' }, { role: 'user', content: prompt }], authPath: path.join(root, 'cursor-auth.json'), env, project, signal: options.signal, onActivity: options.onActivity, onMetadata: options.onMetadata, onApproval: options.onApproval, ...(options.subagents ? { subagents: options.subagents } : {}), ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
         if (persistent) {
           if (!result.sessionId) throw new Error('The provider did not return a resumable session. Reset agent memory before retrying.');
           const currentIdentity = await providerIdentity(runtime, env, root, project);
           // A credential changed while work was running. It may be a renewal or a new
           // account; never attach the old session to an account we have not verified.
           if (currentIdentity !== identity) delete store.data.providerSessions[conversationId][runtime.id];
-          else { Object.assign(record, { id: result.sessionId, lastTurnId: turnId, identity }); delete record.inFlight; }
+          else { Object.assign(record, { ...(result.usageSnapshot ? { usageSnapshot: result.usageSnapshot } : {}), id: result.sessionId, lastTurnId: turnId, identity }); delete record.inFlight; }
           store.save();
         }
-        const { sessionId, ...publicResult } = result;
+        const { sessionId, usageSnapshot, ...publicResult } = result;
         const content = result.content.length > 10000 ? result.content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : result.content;
         return { ...publicResult, content, runtimeId: runtime.id, runtimeName: runtime.name, sessionMode: persistent ? previous ? 'resumed' : 'started' : 'independent' };
       } catch (error) {

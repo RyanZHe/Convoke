@@ -1,27 +1,32 @@
+import { drawUsageChart } from './usage-chart.js';
 const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
-const money = value => new Intl.NumberFormat(undefined, { style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(value || 0);
+const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
+const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(value || 0) < 0.01 ? 5 : 2 }).format(value || 0);
+const providerInfo = id => ({ codex: { name: 'Codex', color: '#e8e8e8', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' } })[id] || { name: id || 'Unknown provider', color: '#aaa' };
+const tokenText = total => total?.records && total.unknownTokens === total.records ? 'Unavailable' : compact(total?.totalTokens) + (total?.unknownTokens ? ' + unknown' : '');
+const shortDate = date => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function node(parent, tag, text, className = '') {
   const element = document.createElement(tag); element.textContent = text; element.className = className; parent.append(element); return element;
 }
 function costText(total) {
-  if (!total?.calls) return '—';
-  if (total.unknownCosts === total.calls) return 'Unavailable';
+  if (!total?.calls) return '\u2014';
+  if (total.unknownCosts === (total.records ?? total.calls)) return 'Unpriced';
   return `${money(total.costUsd)}${total.estimatedCosts ? ' est.' : ''}${total.unknownCosts ? ' + unpriced' : ''}`;
 }
+function stat(parent, label, value) { const item = node(parent, 'div', '', 'token-stat'); node(item, 'span', label); node(item, 'strong', value); }
 function summary(parent, total) {
   parent.replaceChildren();
-  for (const [label, value] of [['Total tokens', count(total?.totalTokens)], ['Input / output', `${count(total?.inputTokens)} / ${count(total?.outputTokens)}`], ['Cost (USD)', costText(total)], ['Agent calls', count(total?.calls)]]) {
-    const card = node(parent, 'div', '', 'token-stat'); node(card, 'span', label); node(card, 'strong', value);
-  }
-  if (total?.unknownTokens || total?.unknownCosts) node(parent, 'p', `${count(total.unknownTokens)} calls without token counts · ${count(total.unknownCosts)} calls without cost. Totals include available reports and estimates.`, 'settings-help token-coverage');
+  for (const [label, value] of [['Total tokens', total?.records && total.unknownTokens === total.records ? 'Unavailable' : count(total?.totalTokens)], ['Input / output', `${count(total?.inputTokens)} / ${count(total?.outputTokens)}`], ['Cost (USD)', costText(total)], ['Agent calls', count(total?.calls)]]) stat(parent, label, value);
+  if (total?.unknownTokens || total?.unknownCosts) node(parent, 'p', `${count(total.unknownTokens)} records without token counts / ${count(total.unknownCosts)} without cost.`, 'settings-help token-coverage');
 }
 let latest, onOpen, request, refreshPending;
+let metric = 'tokens', breakdown = 'model', pricingLoaded = false;
 async function refreshUsage(force = false) {
   if (refreshPending) return refreshPending;
   $('refreshTokenUsage').disabled = true;
   refreshPending = (async () => {
-    try { latest.tokenAnalytics = await request('/api/usage/tokens' + (force ? '?refresh=1' : '')); renderDashboard(); $('tokenUsageStatus').textContent = 'Usage refreshed.'; }
+    try { latest.tokenAnalytics = await request('/api/usage/tokens' + (force ? '?refresh=1' : '')); renderDashboard(); $('tokenUsageStatus').textContent = 'API-equivalent estimates, not your subscription bill. Usage refreshed.'; }
     catch (error) { $('tokenUsageStatus').textContent = error.message; }
     finally { refreshPending = null; $('refreshTokenUsage').disabled = false; }
   })();
@@ -29,7 +34,13 @@ async function refreshUsage(force = false) {
 }
 export function installTokenUsage(api, openConversation) {
   request = api; onOpen = openConversation;
-  $('tokenPeriod').onchange = renderDashboard;
+  for (const [value, label] of [['1', 'Past 24h'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['all', 'All time']]) {
+    const button = node($('usagePeriodTabs'), 'button', label); button.type = 'button'; button.dataset.period = value;
+    button.onclick = () => { $('tokenPeriod').value = value; renderDashboard(); };
+  }
+  $('tokenPeriod').onchange = renderDashboard; $('usageProvider').onchange = renderDashboard;
+  for (const button of $('usageMetricTabs').querySelectorAll('[data-metric]')) button.onclick = () => { metric = button.dataset.metric; renderDashboard(); };
+  for (const button of $('usageBreakdownTabs').querySelectorAll('button')) button.onclick = () => { breakdown = button.dataset.breakdown; renderDashboard(); };
   $('refreshTokenUsage').onclick = () => refreshUsage(true);
   $('addTokenPrice').onclick = () => priceRow({});
   $('tokenPricingForm').onsubmit = async event => {
@@ -52,31 +63,83 @@ function priceRow(price) {
   }
   const remove = node(row, 'button', 'Remove', 'secondary-button'); remove.type = 'button'; remove.onclick = () => row.remove();
 }
+function selectButtons(container, key, value) {
+  for (const button of $(container).querySelectorAll(`[data-${key}]`)) { const selected = button.dataset[key] === value; button.classList.toggle('selected', selected); button.setAttribute('aria-pressed', String(selected)); }
+}
+function providerName(parent, id) {
+  const info = providerInfo(id); const dot = node(parent, 'span', '', 'usage-dot'); dot.style.background = info.color;
+  if (info.icon) { const icon = node(parent, 'img', ''); icon.src = `/icons/${info.icon}.svg`; icon.alt = ''; icon.width = icon.height = 17; }
+  node(parent, 'span', info.name);
+}
 function renderDashboard() {
-  if (!latest) return;
-  const analytics = latest.tokenAnalytics;
-  const automatic = analytics?.automaticPricing;
-  if (automatic) $('automaticPricingStatus').textContent = `${automatic.models} automatic model prices - ${automatic.status === 'current' ? 'Updated' : automatic.status === 'stale' ? 'Refresh failed; using saved prices from' : 'Bundled snapshot from'} ${new Date(automatic.fetchedAt || automatic.bundledAt).toLocaleDateString()}.`;
-
-  summary($('tokenTotals'), analytics?.periods[$('tokenPeriod').value]);
-  const models = $('tokenModelRows'); models.replaceChildren();
-  for (const row of analytics?.periods[$('tokenPeriod').value]?.models || []) {
-    const tr = node(models, 'tr', '');
-    for (const value of [row.runtimeId || 'Unknown', row.model || 'Not reported', count(row.calls), count(row.inputTokens), count(row.outputTokens), count(row.cachedInputTokens), costText(row), (row.priceSources || []).map(source => ({ automatic: 'Default rates', custom: 'Custom rates', reported: 'Provider report', unavailable: 'Unpriced' })[source]).join(', ')]) node(tr, 'td', value);
-    const action = node(tr, 'td', ''); const edit = node(action, 'button', 'Set price', 'secondary-button'); edit.onclick = () => { $('tokenPricingDetails').open = true; priceRow({ ...row.defaultPrice, runtimeId: row.runtimeId || '', model: row.model || '' }); };
+  const analytics = latest?.tokenAnalytics; if (!analytics) return;
+  const selectedProvider = $('usageProvider').value;
+  const available = analytics.periods.all?.providers || [];
+  const key = available.map(provider => provider.runtimeId).join('|');
+  if ($('usageProvider').dataset.key !== key) {
+    $('usageProvider').replaceChildren(); const all = node($('usageProvider'), 'option', 'All providers'); all.value = 'all';
+    for (const provider of available) { const option = node($('usageProvider'), 'option', providerInfo(provider.runtimeId).name); option.value = provider.runtimeId; }
+    $('usageProvider').value = available.some(provider => provider.runtimeId === selectedProvider) ? selectedProvider : 'all'; $('usageProvider').dataset.key = key;
   }
+  const full = analytics.periods[$('tokenPeriod').value];
+  const filtered = $('usageProvider').value !== 'all';
+  const period = filtered ? full.providers.find(provider => provider.runtimeId === $('usageProvider').value) || { calls: 0, days: [], models: [] } : full;
+  const series = filtered ? (period.calls ? [period] : []) : full.providers || [];
+  selectButtons('usagePeriodTabs', 'period', $('tokenPeriod').value); selectButtons('usageMetricTabs', 'metric', metric); selectButtons('usageBreakdownTabs', 'breakdown', breakdown);
+  const automatic = analytics.automaticPricing;
+  if (automatic) $('automaticPricingStatus').textContent = `${automatic.models} automatic model prices - ${automatic.status === 'current' ? 'Updated' : automatic.status === 'stale' ? 'Refresh failed; using saved prices from' : 'Bundled snapshot from'} ${new Date(automatic.fetchedAt || automatic.bundledAt).toLocaleDateString()}.`;
+  const headline = $('usageHeadline'); headline.replaceChildren(); node(headline, 'strong', metric === 'tokens' ? tokenText(period) : costText(period), 'usage-headline-number'); node(headline, 'p', `${count(period.sessions)} conversations / ${count(period.calls)} calls`);
+  const providerList = $('usageProviders'); providerList.replaceChildren();
+  const metricTotal = metric === 'tokens' ? period.totalTokens : period.costUsd;
+  for (const provider of [...series].sort((a, b) => metric === 'tokens' ? b.totalTokens - a.totalTokens : b.costUsd - a.costUsd)) {
+    const row = node(providerList, 'button', '', 'usage-provider-row'); row.type = 'button'; row.onclick = () => { $('usageProvider').value = filtered ? 'all' : provider.runtimeId; renderDashboard(); };
+    const heading = node(row, 'span', '', 'usage-provider-heading'); providerName(heading, provider.runtimeId); node(heading, 'strong', metric === 'tokens' ? tokenText(provider) : costText(provider));
+    node(row, 'small', `${metricTotal ? ((metric === 'tokens' ? provider.totalTokens : provider.costUsd) / metricTotal * 100).toFixed(1) : '0.0'}% of ${metric === 'tokens' ? 'tokens' : 'known cost'} / ${count(provider.sessions)} conversations / ${metric === 'tokens' ? costText(provider) : compact(provider.totalTokens) + ' tokens'}`);
+  }
+  drawUsageChart({ period, series, now: analytics.generatedAt, selectedPeriod: $('tokenPeriod').value, metric, providerInfo, compact, money, count, costText, shortDate });
+  const totals = $('tokenTotals'); totals.replaceChildren();
+  stat(totals, metric === 'tokens' ? 'Processed tokens' : 'Known cost (USD)', metric === 'tokens' ? tokenText(period) : costText(period));
+  stat(totals, 'Cached input', compact(period.cachedInputTokens)); stat(totals, 'Uncached input', compact(period.uncachedInputTokens)); stat(totals, 'Output', compact(period.outputTokens)); stat(totals, 'Cache savings (est.)', money(period.cacheSavingsUsd) + (period.unknownSavings ? ' + unknown' : ''));
+  renderTokenTypes(period); renderBreakdown(period, metricTotal);
+  $('usageCoverage').textContent = period.unknownCosts || period.unknownTokens ? `${count(period.unknownCosts)} usage records unpriced / ${count(period.unknownTokens)} without token counts. Totals include available reports and estimates; missing data is not treated as free usage.` : 'All recorded usage in this selection has token counts and cost coverage.';
   const conversations = $('tokenConversationRows'); conversations.replaceChildren();
   for (const room of latest.conversations) {
-    const total = analytics?.conversations[room.id]; if (!total?.calls) continue;
+    const total = analytics.conversations[room.id]; if (!total?.calls) continue;
     const tr = node(conversations, 'tr', ''); const name = node(tr, 'td', '');
-    const button = node(name, 'button', room.title + (room.archivedAt ? ' (archived)' : ''), 'secondary-button'); button.onclick = () => onOpen(room.id);
-    for (const value of [count(total.calls), count(total.totalTokens), costText(total)]) node(tr, 'td', value);
+    const button = node(name, 'button', room.title + (room.archivedAt ? ' (archived)' : ''), 'usage-text-button'); button.onclick = () => onOpen(room.id);
+    for (const value of [count(total.calls), compact(total.totalTokens), costText(total)]) node(tr, 'td', value);
   }
 }
-let pricingLoaded = false;
+function renderTokenTypes(period) {
+  const bar = $('usageTokenBar'), legend = $('usageTokenLegend'); bar.replaceChildren(); legend.replaceChildren();
+  const types = [['Input', period.uncachedInputTokens || 0, '#8b8b8e'], ['Cache read', period.cachedInputTokens || 0, '#434346'], ['Cache write', period.cacheWriteTokens || 0, '#b3b3b6'], ['Output', period.outputTokens || 0, '#f0f0f0']];
+  const typeTotal = types.reduce((sum, [, value]) => sum + value, 0);
+  for (const [label, value, color] of types) {
+    if (value > 0) { const part = node(bar, 'span', ''); part.style.width = `${value / typeTotal * 100}%`; part.style.background = color; part.title = `${label}: ${count(value)}`; }
+    const item = node(legend, 'span', ''); const dot = node(item, 'i', ''); dot.style.background = color; node(item, 'span', label); node(item, 'strong', compact(value));
+  }
+  bar.setAttribute('aria-label', types.map(([label, value]) => `${label}: ${count(value)}`).join(', '));
+}
+function renderBreakdown(period, metricTotal) {
+  const rows = $('tokenModelRows'); rows.replaceChildren(); $('usageBreakdownLabel').textContent = breakdown === 'model' ? 'Model' : 'Day (UTC)';
+  const sorted = [...(breakdown === 'model' ? period.models || [] : period.days || [])].sort((a, b) => breakdown === 'day' ? b.date.localeCompare(a.date) : metric === 'tokens' ? b.totalTokens - a.totalTokens : b.costUsd - a.costUsd);
+  sorted.forEach((row, index) => {
+    const tr = node(rows, 'tr', ''); node(tr, 'td', String(index + 1), 'usage-rank'); const name = node(tr, 'td', '', 'usage-model-name');
+    const identity = node(name, 'div', '', 'usage-model-identity'); const info = providerInfo(row.runtimeId);
+    if (breakdown === 'model' && info.icon) { const icon = node(identity, 'img', ''); icon.src = `/icons/${info.icon}.svg`; icon.width = icon.height = 16; icon.alt = info.name; }
+    node(identity, 'strong', breakdown === 'day' ? shortDate(row.date) : row.model || 'Model not recorded');
+    const share = metricTotal ? (metric === 'tokens' ? row.totalTokens : row.costUsd) / metricTotal * 100 : 0;
+    const shareBar = node(name, 'div', '', 'usage-model-share'); shareBar.style.width = `${Math.max(0, Math.min(100, share))}%`; shareBar.style.background = info.color;
+    if (row.unpricedReasons?.length) { const detail = node(name, 'details', '', 'usage-unpriced-detail'); node(detail, 'summary', 'Why unpriced?'); for (const reason of row.unpricedReasons) node(detail, 'p', reason); }
+    const cost = node(tr, 'td', costText(row), row.unknownCosts === row.records ? 'usage-muted' : ''); cost.title = (row.priceSources || []).join(', ');
+    node(tr, 'td', `${share.toFixed(1)}%`, 'usage-muted'); node(tr, 'td', tokenText(row), 'usage-muted');
+    const action = node(tr, 'td', '', 'usage-row-action');
+    if (breakdown === 'model') { const edit = node(action, 'button', 'Set price', 'usage-text-button'); edit.type = 'button'; edit.onclick = () => { $('tokenPricingDetails').open = true; priceRow({ ...row.defaultPrice, runtimeId: row.runtimeId || '', model: row.model || '' }); $('tokenPricingDetails').scrollIntoView({ block: 'nearest' }); }; }
+  });
+  if (!sorted.length) { const row = node(rows, 'tr', ''); const empty = node(row, 'td', 'No recorded usage for this selection.', 'usage-muted'); empty.colSpan = 6; }
+}
 export function renderTokenUsage(state, roomId) {
-  latest = state;
-  summary($('conversationTokenUsage'), state.tokenAnalytics?.conversations[roomId]);
+  latest = state; summary($('conversationTokenUsage'), state.tokenAnalytics?.conversations[roomId]);
   if (location.hash === '#usage') {
     renderDashboard();
     if (!pricingLoaded) { $('tokenPriceRows').replaceChildren(); for (const price of state.tokenAnalytics?.pricing || []) priceRow(price); pricingLoaded = true; refreshUsage(); }

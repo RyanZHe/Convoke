@@ -117,7 +117,7 @@ export function parseAgentOutput(id, stdout) {
   try { result = JSON.parse(stdout); } catch { result = events.findLast(e => e.type === 'result'); }
   if (result?.is_error || (result?.subtype && result.subtype !== 'success')) throw new Error(String(result.result || result.errors?.join('; ') || 'Agent request failed').slice(0, 500));
   if (typeof result?.result !== 'string' || !result.result.trim()) throw new Error('Agent returned no readable answer. Check the CLI version and sign-in.');
-  return { content: result.result, usage: result.usage || null, costUsd: result.total_cost_usd ?? null, model: reportedModel([...events, result]), rateLimitEvents: id === 'claude' ? events.filter(event => event.type === 'rate_limit_event') : [] };
+  return { content: result.result, usage: result.usage || null, costUsd: result.total_cost_usd ?? null, modelUsage: result.modelUsage || null, model: reportedModel([...events, result]), rateLimitEvents: id === 'claude' ? events.filter(event => event.type === 'rate_limit_event') : [] };
 }
 
 // Prompts always travel through stdin, never through a shell command or argv.

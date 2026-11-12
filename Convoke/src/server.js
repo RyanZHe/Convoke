@@ -29,6 +29,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/usage-chart.js', ['usage-chart.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/token-usage.js', ['token-usage.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/math.js', ['math.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);

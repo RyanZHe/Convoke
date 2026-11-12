@@ -263,6 +263,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         }
         onMetadata?.({ model });
         const result = await client.rpc.request('session/prompt', { sessionId, prompt: [{ type: 'text', text: messages.map(message => `${message.role.toUpperCase()}:\n${message.content}`).join('\n\n') }] });
+        if (result.usage) usage = result.usage;
         if (result.stopReason !== 'end_turn' || !content.trim()) throw new Error(`Antigravity did not complete its answer (${result.stopReason || 'unknown reason'}).`);
         return { content: content.length > 10000 ? content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : content, usage, model, sessionId, requestedModel: runtime.model || null, runtimeId: 'antigravity', runtimeName: 'Antigravity', activity: finalizeActivity(activity) };
       } catch (error) { const safe = new Error(safeError(error)); safe.activity = activity; throw safe; }
