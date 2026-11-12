@@ -7,6 +7,7 @@ import { renderProviderAccount } from './cursor-settings.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
 import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
 import { filterConversations } from './conversation-search.js';
+import { installConversationDragDrop } from './conversation-drag.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -1054,6 +1055,8 @@ function syncNavTime(node, c, running, times) {
 function conversationNavButton(c, times = conversationActivityTimes()) {
   const button = elem('button', 'nav-item');
   button.dataset.roomId = c.id;
+  button.draggable = true;
+  button.title = 'Drag to a folder';
   if (c.id === currentRoomId) button.classList.add('active');
   const running = state.operations?.some(operation => operation.conversationId === c.id);
   const metadata = child(button, 'div', 'item-meta');
@@ -1190,6 +1193,7 @@ function renderNavigation() {
     const members = active.filter(c => c.folderId === folder.id);
     if (searching && !members.length) continue;
     const group = child(rooms, 'details', 'nav-folder');
+    group.dataset.folderId = folder.id;
     group.open = searching || folderOpenState[folder.id] !== false;
     group.addEventListener('toggle', () => {
       if (searching || !group.isConnected) return;
@@ -1987,18 +1991,23 @@ $('moveRoom').onclick = () => {
   select.focus();
 };
 $('closeMoveRoom').onclick = $('cancelMoveRoom').onclick = () => $('moveRoomDialog').close();
-$('moveRoomForm').onsubmit = async event => {
-  event.preventDefault();
-  if (!pendingMoveRoomId || conversationMutation) return;
-  const folderId = $('moveRoomFolder').value || null;
+installConversationDragDrop($('roomList'), {
+  getConversation: id => state?.conversations.find(c => c.id === id),
+  canMove: () => !conversationMutation,
+  move: moveConversationToFolder,
+});
+async function moveConversationToFolder(id, folderId) {
+  if (conversationMutation) return;
   conversationMutation = true;
   $('saveMoveRoom').disabled = true;
   render();
   try {
-    await request('/api/conversations/' + pendingMoveRoomId, { method: 'PATCH', body: JSON.stringify({ folderId }) });
+    await request('/api/conversations/' + id, { method: 'PATCH', body: JSON.stringify({ folderId }) });
     if (folderId) {
       folderOpenState[folderId] = true;
       localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+      const group = [...$('roomList').querySelectorAll('.nav-folder')].find(node => node.dataset.folderId === folderId);
+      if (group) group.open = true;
     }
     $('moveRoomDialog').close();
     toast(folderId ? 'Moved to folder' : 'Removed from folder');
@@ -2008,6 +2017,12 @@ $('moveRoomForm').onsubmit = async event => {
     $('saveMoveRoom').disabled = false;
     render();
   }
+}
+$('moveRoomForm').onsubmit = async event => {
+  event.preventDefault();
+  if (!pendingMoveRoomId || conversationMutation) return;
+  const folderId = $('moveRoomFolder').value || null;
+  await moveConversationToFolder(pendingMoveRoomId, folderId);
 };
 $('roomForm').addEventListener('submit', async event => {
   event.preventDefault();
