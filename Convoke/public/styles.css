@@ -50,6 +50,9 @@ html,body{height:100%;overflow:hidden}
 .prompt-action.content-action.icon-only{justify-content:center;width:28px;height:28px;padding:0}
 .prompt-action.content-action.icon-only svg{width:14px;height:14px}
 .star-action[aria-pressed=true] svg{fill:currentColor}
+.fold-toggle{display:flex;margin-top:6px}
+.fold-toggle svg{transition:transform .15s}
+.fold-toggle[aria-expanded=true] svg{transform:rotate(180deg)}
 
 /* Syntax colours; light overrides live in themes.css. */
 .hljs{--hl-keyword:#c792ea;--hl-string:#a5d6a7;--hl-number:#f9ae58;--hl-comment:#6f7b91;--hl-title:#82aaff;--hl-type:#ffcb6b;--hl-attr:#7fdbca;--hl-meta:#89ddff;--hl-deletion:#ff8a80;--hl-addition:#a5d6a7;color:var(--theme-text,#e2e6ee)}
@@ -597,6 +600,10 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .attach-button:hover{background:var(--theme-surface-hover,#34384a);color:var(--theme-text,#fff)}
 .attach-button:focus-visible,.attachment-remove:focus-visible,.attachment-thumb:focus-visible,.attachment-file:focus-visible{outline:2px solid var(--theme-accent-text,#ac98fa);outline-offset:2px}
 .attachment-tray{display:flex;flex-wrap:wrap;gap:8px;padding:14px 15px 0}
+.shortcut-list{display:grid;grid-template-columns:max-content max-content;justify-content:center;align-items:center;gap:12px 10px;margin-bottom:0;text-align:left}
+.shortcut-list dt{justify-self:end}
+.shortcut-list dd{margin:0}
+.shortcut-list .shortcut-divider{margin-top:8px}
 .quote-tray{display:flex;flex-direction:column;gap:6px;padding:12px 15px 0}
 .quote-tray[hidden]{display:none}
 .quote-card{position:relative;padding:6px 30px 6px 11px;border-left:3px solid var(--theme-accent-border,#9d89db);border-radius:0 8px 8px 0;background:var(--theme-surface-raised,#252b3a);color:var(--theme-text-secondary,#aab6c9);font-size:12px;line-height:1.5}
