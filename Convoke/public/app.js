@@ -1460,7 +1460,7 @@ function renderMessages({ preserveScroll = false } = {}) {
       }
     }
     const bubble = child(inner, 'div', 'bubble');
-    bubble.append(renderMarkdown(msg.body));
+    bubble.append(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }));
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');

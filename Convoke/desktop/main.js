@@ -159,6 +159,31 @@ async function openWindow() {
         if (overlaps) throw new Error('Inspector tabs sit under the window controls');
       }
     })()`);
+    await window.webContents.executeJavaScript(`(async () => {
+      const { renderMarkdown } = await import('/markdown.js');
+      const sample = document.createElement('div'); sample.className = 'bubble';
+      sample.style.width = '240px';
+      const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+      sample.append(renderMarkdown('![Preview](' + png + ' "Image title")'));
+      document.body.append(sample);
+      const image = sample.querySelector('img');
+      image.loading = 'eager';
+      await image.decode();
+      if (!image.naturalWidth || image.alt !== 'Preview' || image.title !== 'Image title' || image.referrerPolicy !== 'no-referrer') throw new Error('Inline image did not load');
+      if (getComputedStyle(image).maxWidth !== '100%') throw new Error('Image is not responsive');
+      const local = document.createElement('div');
+      local.append(renderMarkdown('![Local](<C:/project/a b.png>)', { conversationId: 'smoke-chat', project: { path: 'C:/project' } }));
+      if (!local.querySelector('img')?.getAttribute('src').includes('/api/conversations/smoke-chat/image?path=')) throw new Error('Local image was stripped');
+      const unsafe = document.createElement('div');
+      unsafe.append(renderMarkdown('![Unsafe](javascript:alert%281%29) <img src="x" onerror="alert(1)" style="position:fixed"> ![SVG](data:image/svg+xml;base64,PHN2Zz4=)'));
+      if (unsafe.querySelector('img, [onerror], [style]') || unsafe.querySelectorAll('.image-fallback').length !== 3) throw new Error('Unsafe image survived');
+      image.dispatchEvent(new Event('error'));
+      if (sample.querySelector('img') || !sample.textContent.includes('Image unavailable: Preview')) throw new Error('Broken image has no fallback');
+      const code = document.createElement('div');
+      code.append(renderMarkdown('\\x60![Literal](https://example.com/a.png)\\x60'));
+      if (code.querySelector('img') || !code.querySelector('code')) throw new Error('Image in code was rendered');
+      sample.remove();
+    })()`);
     const mathSample = String.raw`1. **Ideological Score ($S_{\text{axis}}$):**
    For item $k \in \{1, \dots, K\}$ with weight $w_k$ and polarity $p_k \in \{-1,+1\}$:
    $$S_{\text{axis}} = \frac{1}{\sum |w_k|} \sum_{k=1}^K w_k \cdot p_k \cdot \text{Score}_k$$
