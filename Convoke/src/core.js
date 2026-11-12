@@ -91,7 +91,7 @@ export function addMessage(data, conversationId, senderId, body, kind = 'message
   if (!data.conversations.some(c => c.id === conversationId)) throw new Error('Conversation not found');
   const text = String(body || '').trim();
   // A message may be only attachments, such as a pasted screenshot.
-  if ((!text && !meta.attachments?.length) || text.length > 10000) throw new Error('Message must contain 1–10,000 characters');
+  if ((!text && !meta.attachments?.length) || text.length > 200000) throw new Error('Message must contain 1–10,000 characters');
   const message = { id: randomUUID(), conversationId, senderId, body: text, kind, createdAt: new Date().toISOString(), ...meta };
   data.messages.push(message);
   return message;

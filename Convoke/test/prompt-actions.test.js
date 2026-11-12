@@ -91,7 +91,7 @@ test('invalid edits leave messages, conversations and provider memory untouched'
   const { store, calls, resets, post } = await fixture(t);
   await post('messages', { body: 'Original', runtimeId: 'codex' });
   const original = structuredClone(store.data);
-  for (const body of [undefined, null, 42, {}, '', '   ', 'x'.repeat(10001)]) {
+  for (const body of [undefined, null, 42, {}, '', '   ', 'x'.repeat(200001)]) {
     assert.equal((await post(`messages/${store.data.messages[0].id}/edit`, { body })).status, 400);
     assert.deepEqual(store.data, original);
   }

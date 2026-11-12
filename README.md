@@ -131,3 +131,15 @@ updates. Repository branch protection can require the test and desktop checks.
 Product design and build plan: [Convoke/docs/PRODUCT.md](Convoke/docs/PRODUCT.md).
 
 Native interface references: [Codex app-server](https://learn.chatgpt.com/docs/app-server), [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript), and [Cursor SDK](https://cursor.com/docs/sdk/typescript).
+
+## Message tools
+
+Long messages and code blocks have Show more / Show less controls. Select text in an agent reply to reveal Quote selection. Star any message to list it in the right panel's Workspace tab; stars are saved in this browser's local storage.
+
+Fenced `mermaid` blocks render diagrams inline using a locally installed Mermaid library ([rendering API](https://mermaid.js.org/config/usage)). Fenced `chart` blocks accept JSON for simple bar or line charts:
+
+```chart
+{"type":"bar","title":"Requests","labels":["Mon","Tue","Wed"],"values":[12,18,9]}
+```
+
+Charts support up to 100 numeric points, including negative values. The original source remains available under View source; invalid diagrams and charts keep their source visible.
