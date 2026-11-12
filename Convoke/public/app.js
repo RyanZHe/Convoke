@@ -1002,6 +1002,7 @@ async function createFromDraft(body) {
 // A conversation that was last used as a group chat reopens as one.
 function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
 function setRoom(id) {
+  $('conversationContextMenu').hidePopover();
   $('roomActionsMenu').hidePopover();
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
@@ -1627,6 +1628,7 @@ function render() {
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = state.operations?.some(operation => operation.conversationId === selected?.id);
   $('archiveRoom').disabled = $('deleteRoom').disabled = busy || conversationMutation || running;
+  syncConversationContextMenu();
   if (!selected) {
     renderHero(false);
     $('roomTitle').textContent = 'No conversation selected';
@@ -1663,30 +1665,85 @@ $('roomActionsMenu').addEventListener('click', event => {
   $('roomActionsMenu').hidePopover();
   $('roomActionsButton').focus();
 }, true);
-$('roomActionsMenu').addEventListener('keydown', event => {
-  if (event.key === 'Tab') { $('roomActionsMenu').hidePopover(); return; }
+function navigateActionMenu(event, menu) {
+  if (event.key === 'Tab') { menu.hidePopover(); return; }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const options = [...$('roomActionsMenu').querySelectorAll('button:not(:disabled)')];
+  const options = [...menu.querySelectorAll('button:not(:disabled)')];
   const index = options.indexOf(document.activeElement);
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
   options[next]?.focus();
-});
+}
+$('roomActionsMenu').addEventListener('keydown', event => navigateActionMenu(event, $('roomActionsMenu')));
 $('roomActionsButton').addEventListener('keydown', event => {
   if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
   event.preventDefault();
   $('roomActionsMenu').showPopover();
 });
 window.addEventListener('resize', positionRoomActionsMenu);
+let contextConversationId = null;
+let contextConversationSource = null;
+function contextConversation() {
+  return state?.conversations.find(conversation => conversation.id === contextConversationId);
+}
+function conversationArchiveBlocked(conversation) {
+  return conversationMutation || (busy && conversation.id === currentRoomId) || state.operations?.some(operation => operation.conversationId === conversation.id);
+}
+function syncConversationContextMenu() {
+  const menu = $('conversationContextMenu');
+  if (!menu.matches(':popover-open')) return;
+  const selected = contextConversation();
+  if (!selected || conversationMutation) { menu.hidePopover(); return; }
+  $('contextRenameRoom').disabled = conversationMutation;
+  $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
+  $('contextArchiveRoom').disabled = Boolean(conversationArchiveBlocked(selected));
+}
+document.addEventListener('contextmenu', event => {
+  const source = event.target.closest('#roomList .nav-item[data-room-id], #archiveList .nav-item[data-room-id], #roomTitle');
+  if (!source) return;
+  const id = source.dataset.roomId || currentRoomId;
+  const selected = state?.conversations.find(conversation => conversation.id === id);
+  if (!selected || selected.draft) return;
+  event.preventDefault();
+  if (conversationMutation) return;
+  contextConversationId = id;
+  contextConversationSource = source;
+  const menu = $('conversationContextMenu');
+  menu.showPopover();
+  syncConversationContextMenu();
+  const rect = source.getBoundingClientRect();
+  const x = event.clientX || rect.left;
+  const y = event.clientY || rect.bottom;
+  menu.style.left = `${Math.max(12, Math.min(x, innerWidth - menu.offsetWidth - 12))}px`;
+  menu.style.top = `${Math.max(12, Math.min(y, innerHeight - menu.offsetHeight - 12))}px`;
+  $('contextRenameRoom').focus();
+});
+$('conversationContextMenu').addEventListener('keydown', event => navigateActionMenu(event, $('conversationContextMenu')));
+function closeConversationContextMenu() {
+  $('conversationContextMenu').hidePopover();
+  if (contextConversationSource?.isConnected) contextConversationSource.focus();
+}
+$('contextRenameRoom').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  openRenameConversation(selected);
+};
+$('contextArchiveRoom').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  archiveConversation(selected);
+};
+window.addEventListener('resize', () => $('conversationContextMenu').hidePopover());
 let pendingRenameId = null;
-$('renameRoom').onclick = () => {
-  const selected = room(); if (!selected || selected.draft || conversationMutation) return;
+function openRenameConversation(selected) {
+  if (!selected || selected.draft || conversationMutation) return;
   pendingRenameId = selected.id;
   $('renameRoomName').value = selected.title;
   $('renameRoomName').setCustomValidity('');
   $('renameRoomDialog').showModal();
   $('renameRoomName').focus(); $('renameRoomName').select();
-};
+}
+$('renameRoom').onclick = () => openRenameConversation(room());
 $('closeRenameRoom').onclick = $('cancelRenameRoom').onclick = () => $('renameRoomDialog').close();
 $('renameRoomName').oninput = () => $('renameRoomName').setCustomValidity('');
 $('renameRoomForm').onsubmit = async event => {
@@ -1703,17 +1760,21 @@ $('renameRoomForm').onsubmit = async event => {
   } catch (error) { toast(error.message); }
   finally { conversationMutation = false; $('saveRenameRoom').disabled = false; render(); }
 };
-$('archiveRoom').onclick = async () => {
-  const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
+async function archiveConversation(selected) {
+  if (!selected || selected.draft || conversationArchiveBlocked(selected)) return;
   const archived = !selected.archivedAt;
   conversationMutation = true; render();
   try {
     await request('/api/conversations/' + selected.id, { method: 'PATCH', body: JSON.stringify({ archived }) });
-    if (archived) { currentRoomId = null; $('archivedRooms').open = true; }
+    if (archived) {
+      if (currentRoomId === selected.id) currentRoomId = null;
+      $('archivedRooms').open = true;
+    }
     toast(archived ? 'Conversation archived' : 'Conversation restored');
   } catch (error) { toast(error.message); }
   finally { conversationMutation = false; render(); }
-};
+}
+$('archiveRoom').onclick = () => archiveConversation(room());
 $('deleteRoom').onclick = () => {
   const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
   pendingDeleteId = selected.id;
