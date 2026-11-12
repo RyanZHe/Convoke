@@ -1,3 +1,4 @@
+import { enhanceMessage, renderStarred } from './message-features.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
@@ -1073,6 +1074,7 @@ async function createFromDraft(body) {
   }
   if (draftProject) await request(`/api/conversations/${created.id}/project`, { method: 'PUT', body: JSON.stringify({ project: draftProject }) });
   draftProject = null;
+  localStorage.removeItem(`convoke-draft:${DRAFT_ID}`);
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
   return created.id;
 }
@@ -1084,7 +1086,9 @@ function setRoom(id) {
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   if (id !== currentRoomId && artifact) closeArtifact();
+  saveDraft();
   currentRoomId = id;
+  restoreDraft();
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
   render();
@@ -1467,13 +1471,28 @@ function renderAgentSwitches(segments) {
     child(text, 'span', 'agent-timeline-meta', [`${segment.turns.length} prompt${segment.turns.length === 1 ? '' : 's'}`, [...new Set(times)].join('–'), segment.running ? 'replying now' : segment.failed ? 'failed' : ''].filter(Boolean).join(' · '));
   });
 }
-function renderMessages({ preserveScroll = false } = {}) {
-  const messages = $('messages');
-  const previousTop = messages.scrollTop;
-  const atBottom = messages.scrollHeight - messages.clientHeight - previousTop < 70;
-  for (const trace of messages.querySelectorAll('[data-thinking-key]')) thinkingTraceOpen.set(trace.dataset.thinkingKey, trace.open);
-  messages.replaceChildren();
+let messageCache = new Map();
+let renderedRoom = null;
+let highlightRevision = 0;
+function reconcileThread(target, source) {
+  let cursor = target.firstChild;
+  for (const candidate of [...source.childNodes]) {
+    const node = candidate.reusedNode || candidate;
+    if (node !== cursor) target.insertBefore(node, cursor);
+    else cursor = cursor.nextSibling;
+  }
+  while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
+}
+function renderMessages({ preserveScroll = true } = {}) {
+  const liveMessages = $('messages');
+  const messages = document.createElement('div');
+  const previousTop = liveMessages.scrollTop;
+  const atBottom = liveMessages.scrollHeight - liveMessages.clientHeight - previousTop < 70;
+  for (const trace of liveMessages.querySelectorAll('[data-thinking-key]')) thinkingTraceOpen.set(trace.dataset.thinkingKey, trace.open);
+  const roomChanged = renderedRoom !== room()?.id;
+  if (roomChanged) { messageCache.clear(); liveMessages.replaceChildren(); renderedRoom = room()?.id; }
   if (!room()) return;
+  const nextCache = new Map();
   const items = state.messages.filter(m => m.conversationId === room().id);
   const operation = state.operations?.find(item => item.conversationId === room().id);
   const active = operation?.agents || [];
@@ -1507,8 +1526,17 @@ function renderMessages({ preserveScroll = false } = {}) {
       parent = slots.get(runtimeId); parent.replaceChildren();
     }
     if (switchBefore.get(msg.id)) child(messages, 'div', 'agent-switch', switchBefore.get(msg.id)).setAttribute('role', 'separator');
+    const signature = JSON.stringify([msg, highlightRevision]);
+    const cached = messageCache.get(msg.id);
+    if (cached?.signature === signature) {
+      const placeholder = child(parent, 'span', ''); placeholder.reusedNode = cached.node;
+      nextCache.set(msg.id, cached);
+      if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
+      continue;
+    }
     const wrap = child(parent, 'article', `message ${msg.senderId === 'you' ? 'you' : ''} ${msg.kind || 'message'}`);
     wrap.dataset.messageId = msg.id;
+    nextCache.set(msg.id, { signature, node: wrap });
     wrap.append(createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
@@ -1540,6 +1568,7 @@ function renderMessages({ preserveScroll = false } = {}) {
     if (msg.attachments?.length) renderMessageAttachments(inner, msg.attachments);
     const bubble = msg.body || !msg.attachments?.length ? child(inner, 'div', 'bubble') : null;
     bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }), { key: msg.id, onPreview: openArtifact }));
+    if (msg.webSearch && bubble) decorateSources(bubble);
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
@@ -1586,6 +1615,7 @@ function renderMessages({ preserveScroll = false } = {}) {
         await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${msg.id}/retry-synthesis`, {});
       };
     }
+    enhanceMessage(wrap, msg, { quote: quoteToComposer, refreshStars: renderCurrentStars, notify: toast });
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of active) {
@@ -1593,10 +1623,27 @@ function renderMessages({ preserveScroll = false } = {}) {
     if (grouped && agent.phase === 'comparison') { grouped.replaceChildren(); typingCard(grouped, agent); }
     else if (!grouped || operation.mode === 'fusion') typingCard(messages, agent);
   }
-  messages.scrollTop = preserveScroll && !atBottom ? previousTop : messages.scrollHeight;
+  // Comparison containers are stable too; reconcile their columns before the root.
+  for (const group of messages.querySelectorAll('.comparison-grid')) {
+    const key = [...comparisonGroups].find(([, value]) => value.group === group)?.[0];
+    group.dataset.comparisonKey = key;
+    const old = [...liveMessages.children].find(node => node.dataset.comparisonKey === key);
+    if (old) {
+      [...group.children].forEach((column, index) => { if (old.children[index]) { reconcileThread(old.children[index], column); column.reusedNode = old.children[index]; } });
+      reconcileThread(old, group); group.reusedNode = old;
+    } else {
+      for (const placeholder of group.querySelectorAll('span')) if (placeholder.reusedNode) placeholder.replaceWith(placeholder.reusedNode);
+    }
+  }
+  reconcileThread(liveMessages, messages);
+  for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not([title="Copy this reply as Markdown"])')) button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+  messageCache = nextCache;
+  liveMessages.scrollTop = preserveScroll && !atBottom && !roomChanged ? previousTop : liveMessages.scrollHeight;
+  updateJumpButton();
+  renderCurrentStars();
 }
 // Code renders plain until the highlighter arrives, then the thread is drawn again once.
-whenHighlighterReady().then(() => { if (state && room()) renderMessages({ preserveScroll: true }); });
+whenHighlighterReady().then(() => { highlightRevision++; if (state && room()) renderMessages({ preserveScroll: true }); });
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
   const comparing = multiAgent();
@@ -2033,9 +2080,9 @@ function renderMessageAttachments(parent, attachments) {
       const image = child(button, 'img');
       image.src = attachmentUrl(item.id); image.alt = item.name; image.loading = 'lazy';
       button.onclick = () => {
-        $('imageViewerImage').src = attachmentUrl(item.id); $('imageViewerImage').alt = item.name;
-        $('imageViewerName').textContent = item.name;
-        $('imageViewer').showModal();
+        $('lightboxImage').src = attachmentUrl(item.id); $('lightboxImage').alt = item.name;
+        $('saveLightbox').href = attachmentUrl(item.id);
+        $('imageLightbox').showModal();
       };
     } else {
       const link = child(list, 'a', 'attachment-file');
@@ -2143,7 +2190,7 @@ async function promptAction(prompt, action) {
     setComposerFiles((prompt.attachments || []).map(attachment => ({ key: ++composerFileKey, name: attachment.name, size: attachment.size, status: 'ready', attachment })));
     toast('Branch created. Edit the prompt or send it to continue.');
   } catch (error) { toast(error.message); }
-  finally { setBusy(false); render(); $('draft').focus(); }
+  finally { saveDraft(); growComposer(); setBusy(false); render(); $('draft').focus(); }
 }
 let editingPrompt = null;
 $('closeEditPrompt').onclick = $('cancelEditPrompt').onclick = () => $('editPromptDialog').close();
@@ -2521,3 +2568,99 @@ try {
   if (location.hash === '#settings') scanRuntimes();
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
+
+// Composer drafts are local to each conversation and survive reloads.
+function saveDraft() {
+  try { localStorage.setItem(`convoke-draft:${currentRoomId}`, $('draft').value); } catch { /* storage may be full */ }
+}
+function growComposer() {
+  const input = $('draft'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 320)}px`;
+}
+function restoreDraft() {
+  $('draft').value = localStorage.getItem(`convoke-draft:${currentRoomId}`) || ''; growComposer();
+}
+$('draft').addEventListener('input', () => { saveDraft(); growComposer(); });
+$('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); }, 0));
+restoreDraft();
+window.addEventListener('beforeunload', saveDraft);
+function updateJumpButton() {
+  const thread = $('messages');
+  $('jumpLatest').hidden = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 70;
+}
+$('messages').addEventListener('scroll', updateJumpButton, { passive: true });
+$('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
+document.addEventListener('keydown', event => {
+  if (event.isComposing || event.repeat) return;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && ['k', 'n'].includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    if (event.key.toLowerCase() === 'n') $('newChat').click();
+    else { if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click(); $('conversationSearch').focus(); $('conversationSearch').select(); }
+  }
+  if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !$('stopRun').hidden && busy) $('stopRun').click();
+});
+function decorateSources(bubble) {
+  const urls = new Map();
+  for (const link of bubble.querySelectorAll('a[href]')) {
+    let url; try { url = new URL(link.href); } catch { continue; }
+    if (!['http:', 'https:'].includes(url.protocol) || link.querySelector('img')) continue;
+    if (!urls.has(url.href)) urls.set(url.href, urls.size + 1);
+    const title = link.title || (link.textContent.trim() !== url.href ? link.textContent.trim() : url.hostname);
+    const number = urls.get(url.href);
+    link.classList.add('source-chip');
+    link.title = `${title} (${url.hostname})\n${url.href}`;
+    link.setAttribute('aria-label', `Source ${number}: ${title} (${url.hostname})`);
+    link.replaceChildren();
+    const badge = child(link, 'span', 'source-number', String(number));
+    badge.setAttribute('aria-hidden', 'true');
+    const site = child(link, 'span', 'source-site');
+    site.setAttribute('aria-hidden', 'true');
+    const fallback = child(site, 'span', 'source-fallback', url.hostname.replace(/^www\./, '').slice(0, 1).toUpperCase());
+    const icon = child(site, 'img');
+    icon.alt = ''; icon.referrerPolicy = 'no-referrer'; icon.loading = 'lazy';
+    icon.onload = () => { fallback.hidden = true; };
+    icon.onerror = () => icon.remove();
+    icon.src = `${url.origin}/favicon.ico`;
+    child(link, 'span', 'source-title', title || url.hostname);
+  }
+}
+$('messages').addEventListener('click', event => {
+  const image = event.target.closest('img.chat-image, .attachment-image img');
+  if (!image) return;
+  event.preventDefault();
+  const preview = $('lightboxImage'); preview.src = image.src; preview.alt = image.alt;
+  $('saveLightbox').href = image.src;
+  $('imageLightbox').showModal();
+});
+$('closeLightbox').onclick = () => $('imageLightbox').close();
+$('copyLightbox').onclick = async () => {
+  try {
+    const response = await fetch($('lightboxImage').src);
+    const bitmap = await createImageBitmap(await response.blob());
+    const canvas = document.createElement('canvas'); canvas.width = bitmap.width; canvas.height = bitmap.height;
+    canvas.getContext('2d').drawImage(bitmap, 0, 0); bitmap.close();
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast('Image copied');
+  } catch { toast('Unable to copy this image. Try saving it instead.'); }
+};
+$('exportMarkdown').onclick = () => {
+  const content = state.messages.filter(m => m.conversationId === room().id).map(m => `## ${m.senderId === 'you' ? 'You' : m.runtimeName || m.senderId}\n\n${m.body || ''}` + (m.attachments || []).map(a => `\n\n[${a.name || "Attachment"}](${attachmentUrl(a.id)})`).join('')).join('\n\n---\n\n');
+  downloadText('conversation.md', `# ${room().title}\n\n${content}`, 'text/markdown'); $('roomActionsMenu').hidePopover();
+};
+$('exportPdf').onclick = () => { $('roomActionsMenu').hidePopover(); window.print(); };
+
+$('imageLightbox').addEventListener('click', event => { if (event.target === $('imageLightbox')) $('imageLightbox').close(); });
+$('lightboxImage').onclick = () => $('lightboxImage').classList.toggle('actual-size');
+
+function quoteToComposer(text) {
+  const input = $('draft');
+  const quoted = text.split('\n').map(line => `> ${line}`).join('\n');
+  if (input.value.length + quoted.length + 4 > input.maxLength) return toast('The quote exceeds the composer limit');
+  input.value += (input.value ? '\n\n' : '') + quoted + '\n\n';
+  input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+}
+function renderCurrentStars() {
+  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), id => {
+    const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id);
+    message?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+}

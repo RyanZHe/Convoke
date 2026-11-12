@@ -1,3 +1,5 @@
+import { foldContent } from './message-features.js';
+import { renderInlineVisual } from './inline-visuals.js';
 // Interactive extras for rendered Markdown: highlighted code blocks with copy, wrap and preview,
 // and tables that sort, copy and download. Pure helpers are exported for tests.
 let hljs = null;
@@ -191,6 +193,8 @@ function enhanceCode(pre, key, onPreview) {
   header.append(label, actions);
   pre.replaceWith(block);
   block.append(header, pre);
+  foldContent(pre, key, source.split("\n").length > 24 || source.length > 3000);
+  renderInlineVisual(block, language, source);
 }
 
 const cellText = cell => cell.textContent.replace(/\s+/g, ' ').trim();

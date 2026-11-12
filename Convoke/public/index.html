@@ -101,7 +101,7 @@
         <div class="header-actions"><button id="roomActionsButton" type="button" class="icon-button room-actions-button" popovertarget="roomActionsMenu" aria-haspopup="menu" aria-controls="roomActionsMenu" aria-expanded="false" aria-label="Conversation actions" title="Conversation actions" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector" hidden>◨</button></div>
       </header>
       <nav class="agent-track" id="agentTrack" aria-label="Agents in this conversation" hidden></nav>
-      <div class="thread" id="messages" aria-live="polite"></div>
+      <div class="thread" id="messages" aria-live="polite"></div><button id="jumpLatest" type="button" hidden><span aria-hidden="true">&#8595;</span> Jump to latest</button>
       <div class="compose-area">
         <div class="chat-hero" id="chatHero" hidden><h2 id="heroTitle"></h2><p id="heroSubtitle"></p></div>
         <div id="approvals" class="approvals" role="region" aria-label="Requests waiting for your approval" aria-live="assertive" hidden></div>
@@ -137,7 +137,7 @@
           <form id="composerForm">
             <div id="attachmentTray" class="attachment-tray" role="list" aria-label="Attached files" hidden></div>
             <label class="sr-only" for="draft">Your message</label>
-            <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="10000"></textarea>
+            <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="200000"></textarea>
             <input id="attachInput" type="file" multiple hidden />
             <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true">▾</span></button><button type="submit" id="sendButton" class="send-button">Send <span>↗</span></button></div></div>
           </form>
@@ -150,7 +150,7 @@
       <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
         <section class="inspector-section"><h2>Tokens &amp; cost &middot; all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div></section>
-        <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
+        <section class="inspector-section"><h2>Starred messages</h2><div id="starredMessages"></div></section><section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
         <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
         <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
         <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
@@ -184,9 +184,10 @@
 <dialog id="renameRoomDialog" aria-labelledby="renameRoomTitle"><form id="renameRoomForm" class="room-form"><div class="dialog-header"><h2 id="renameRoomTitle">Rename conversation</h2><button id="closeRenameRoom" type="button" class="icon-button" aria-label="Close">&#215;</button></div><label class="form-label" for="renameRoomName">Name</label><input id="renameRoomName" name="name" maxlength="80" required/><div class="dialog-actions"><button id="cancelRenameRoom" type="button" class="secondary-button">Cancel</button><button id="saveRenameRoom" type="submit" class="send-button">Save</button></div></form></dialog>
 <dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. </p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerName"><div class="image-viewer-body"><div class="image-viewer-bar"><span id="imageViewerName"></span><button id="closeImageViewer" type="button" class="icon-button" aria-label="Close">&#215;</button></div><img id="imageViewerImage" alt="" /></div></dialog>
-  <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close">&#215;</button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="10000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
+  <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close">&#215;</button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="200000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
+    <button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
     <button id="moveRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move</button>
     <button id="renameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
     <button id="archiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
@@ -197,5 +198,6 @@
     <button id="contextArchiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<dialog id="imageLightbox" aria-label="Image preview"><div><button id="closeLightbox" type="button" class="secondary-button">Close</button><button id="copyLightbox" type="button" class="secondary-button">Copy image</button><a id="saveLightbox" class="secondary-button" download="image.png">Save image</a></div><img id="lightboxImage" alt="" /></dialog>
 </body>
 </html>

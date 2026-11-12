@@ -30,6 +30,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
+allowedAssets.set('/message-features.js', ['message-features.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/inline-visuals.js', ['inline-visuals.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/mermaid.js', ['../node_modules/mermaid/dist/mermaid.min.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/images.js', ['images.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/attachments.js', ['attachments.js', 'text/javascript; charset=utf-8']);
@@ -759,7 +762,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         // Validate before resetting memory or preserving/replacing the original conversation.
         // A retried or edited prompt keeps its files; a new message brings its own.
         const attachments = retryPrompt ? retryPrompt.attachments || [] : synthesisRetry ? [] : await attachmentStore.resolve(payload.attachments);
-        if (editingPrompt && (typeof body !== 'string' || (!body.trim() && !attachments.length) || body.trim().length > 10000)) throw new Error('Message must contain 1–10,000 characters');
+        if (editingPrompt && (typeof body !== 'string' || (!body.trim() && !attachments.length) || body.trim().length > 200000)) throw new Error('Message must contain 1–10,000 characters');
         const files = attachments.length ? { attachments } : {};
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
