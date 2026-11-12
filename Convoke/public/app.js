@@ -49,7 +49,9 @@ let chatRuntimeId = legacyChatRuntimeId;
 let chatRuntimeSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-runtimes-by-chat')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatRuntimeSelections = saved; } catch {}
 let chatRuntimes = [];
-let layoutPrefs = { leftCollapsed: false, rightCollapsed: false };
+const DEFAULT_RIGHT_WIDTH = 272;
+const MIN_RIGHT_WIDTH = 240;
+let layoutPrefs = { leftCollapsed: false, rightCollapsed: false, rightWidth: DEFAULT_RIGHT_WIDTH };
 let rightOverlayOpen = false;
 // The new-chat screen starts with both side panels hidden. Toggling them there is temporary and leaves the saved layout alone.
 let draftPanels = { left: false, right: false };
@@ -72,7 +74,65 @@ function renderPanels() {
   $('toggleInfo').setAttribute('aria-expanded', String(rightVisible));
   $('toggleInfo').setAttribute('aria-label', rightVisible ? 'Hide right panel' : 'Show right panel');
   $('toggleInfo').title = $('toggleInfo').getAttribute('aria-label');
+  applyRightWidth();
+  syncDiff();
 }
+// The conversation keeps at least this much room when the right panel is widened.
+const MIN_CHAT_WIDTH = 380;
+function maxRightWidth() {
+  const left = wideLayout.matches && !leftCollapsed() ? $('sidebar').getBoundingClientRect().width : 0;
+  const limit = wideLayout.matches ? window.innerWidth - left - MIN_CHAT_WIDTH : window.innerWidth - 40;
+  return Math.max(MIN_RIGHT_WIDTH, Math.min(1600, Math.floor(limit)));
+}
+function clampRightWidth(width) { return Math.round(Math.min(maxRightWidth(), Math.max(MIN_RIGHT_WIDTH, Number(width) || DEFAULT_RIGHT_WIDTH))); }
+// Applies a width for display only; the saved preference keeps the user's choice when the window narrows.
+function applyRightWidth(width = layoutPrefs.rightWidth) {
+  const clamped = clampRightWidth(width);
+  document.querySelector('.shell').style.setProperty('--right-panel-width', `${clamped}px`);
+  const resizer = $('inspectorResizer');
+  resizer.setAttribute('aria-valuenow', String(clamped));
+  resizer.setAttribute('aria-valuemin', String(MIN_RIGHT_WIDTH));
+  resizer.setAttribute('aria-valuemax', String(maxRightWidth()));
+  return clamped;
+}
+function setRightWidth(width, save = true) {
+  layoutPrefs.rightWidth = applyRightWidth(width);
+  if (save) saveLayout();
+}
+function installInspectorResizer() {
+  const resizer = $('inspectorResizer');
+  let dragging = null;
+  resizer.addEventListener('pointerdown', event => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    resizer.setPointerCapture(event.pointerId);
+    dragging = { pointerId: event.pointerId, right: $('inspector').getBoundingClientRect().right };
+    document.documentElement.classList.add('resizing-panel');
+  });
+  resizer.addEventListener('pointermove', event => {
+    if (dragging?.pointerId !== event.pointerId) return;
+    layoutPrefs.rightWidth = applyRightWidth(dragging.right - event.clientX);
+  });
+  const finish = event => {
+    if (dragging?.pointerId !== event.pointerId) return;
+    dragging = null;
+    document.documentElement.classList.remove('resizing-panel');
+    setRightWidth(layoutPrefs.rightWidth);
+  };
+  resizer.addEventListener('pointerup', finish);
+  resizer.addEventListener('pointercancel', finish);
+  resizer.addEventListener('dblclick', () => setRightWidth(DEFAULT_RIGHT_WIDTH));
+  resizer.addEventListener('keydown', event => {
+    const step = event.shiftKey ? 64 : 16;
+    const current = clampRightWidth(layoutPrefs.rightWidth);
+    const next = { ArrowLeft: current + step, ArrowRight: current - step, Home: maxRightWidth(), End: MIN_RIGHT_WIDTH }[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    setRightWidth(next);
+  });
+  window.addEventListener('resize', () => applyRightWidth());
+}
+installInspectorResizer();
 function saveLayout() {
   const settings = { ...layoutPrefs }; if (state) state.uiSettings = settings;
   layoutSave = layoutSave.then(() => request('/api/settings/layout', { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save panel layout: ' + error.message));
@@ -83,6 +143,157 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
   layoutPrefs.leftCollapsed = !layoutPrefs.leftCollapsed; saveLayout();
 };
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
+// Right panel views: the workspace summary, or the project folder's uncommitted Git changes.
+let inspectorTab = localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace';
+let diffKey = '';
+let diffGeneration = 0;
+let diffPoll = null;
+const DIFF_POLL_MS = 5000;
+function setInspectorTab(tab) {
+  inspectorTab = tab === 'diff' ? 'diff' : 'workspace';
+  localStorage.setItem('convoke-inspector-tab', inspectorTab);
+  for (const [id, view, active] of [['inspectorTabWorkspace', 'inspectorWorkspace', inspectorTab === 'workspace'], ['inspectorTabDiff', 'inspectorDiff', inspectorTab === 'diff']]) {
+    $(id).setAttribute('aria-selected', String(active));
+    $(id).tabIndex = active ? 0 : -1;
+    $(view).hidden = !active;
+  }
+  diffKey = '';
+  syncDiff();
+}
+$('inspectorTabWorkspace').onclick = () => setInspectorTab('workspace');
+$('inspectorTabDiff').onclick = () => setInspectorTab('diff');
+for (const id of ['inspectorTabWorkspace', 'inspectorTabDiff']) $(id).addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+  event.preventDefault();
+  setInspectorTab(inspectorTab === 'diff' ? 'workspace' : 'diff');
+  $(inspectorTab === 'diff' ? 'inspectorTabDiff' : 'inspectorTabWorkspace').focus();
+});
+$('refreshDiff').onclick = () => loadDiff();
+function diffVisible() {
+  return Boolean(state) && inspectorTab === 'diff' && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !['#settings', '#status'].includes(location.hash);
+}
+// Reloads when the conversation, its folder, or its running state changes, and polls while agents work.
+function syncDiff() {
+  const visible = diffVisible();
+  const selected = visible ? room() : null;
+  const running = Boolean(selected && state.operations?.some(operation => operation.conversationId === selected.id));
+  if (running && !diffPoll) diffPoll = setInterval(() => { if (diffVisible()) loadDiff({ quiet: true }); }, DIFF_POLL_MS);
+  if (!running && diffPoll) { clearInterval(diffPoll); diffPoll = null; }
+  if (!visible) { diffKey = ''; return; }
+  const key = JSON.stringify([selected?.id, selected?.draft ? draftProject?.path : selected?.project?.path, running]);
+  if (key === diffKey) return;
+  diffKey = key;
+  loadDiff();
+}
+function diffMessage(text) {
+  $('diffSummary').textContent = '';
+  const body = $('diffBody'); body.replaceChildren();
+  child(body, 'p', 'project-empty diff-empty', text);
+}
+async function loadDiff({ quiet = false } = {}) {
+  const selected = room();
+  const generation = ++diffGeneration;
+  $('refreshDiff').disabled = false;
+  if (!selected) return diffMessage('No conversation selected.');
+  if (selected.draft) return diffMessage(draftProject ? 'Send the first message to see changes in this folder.' : 'Attach a Git project folder to see its uncommitted changes.');
+  if (!selected.project) return diffMessage('Attach a Git project folder to see its uncommitted changes.');
+  if (!quiet) {
+    $('refreshDiff').disabled = true;
+    if (diffShownFor !== selected.id) { diffShownFor = null; diffMessage('Reading changes…'); }
+  }
+  try {
+    const result = await request(`/api/conversations/${encodeURIComponent(selected.id)}/diff`);
+    if (generation !== diffGeneration || room()?.id !== selected.id) return;
+    renderDiff(result);
+    diffShownFor = selected.id;
+  } catch (error) {
+    if (generation === diffGeneration) { diffShownFor = null; diffMessage(error.message); }
+  } finally {
+    if (generation === diffGeneration) $('refreshDiff').disabled = false;
+  }
+}
+let diffShownFor = null;
+function fileStatus(file) {
+  if (file.index === '?') return ['U', 'untracked', 'Untracked'];
+  const code = file.worktree !== ' ' ? file.worktree : file.index;
+  return {
+    M: ['M', 'modified', 'Modified'], A: ['A', 'added', 'Added'], D: ['D', 'deleted', 'Deleted'],
+    R: ['R', 'renamed', 'Renamed'], C: ['C', 'added', 'Copied'], U: ['!', 'conflict', 'Conflict'], T: ['T', 'modified', 'Type changed'],
+  }[code] || [code, 'modified', 'Changed'];
+}
+// Splits a unified diff into per-file chunks keyed by the file's current path.
+function splitDiff(text) {
+  const chunks = [];
+  for (const part of String(text || '').split(/^(?=diff --git )/m)) {
+    if (!part.startsWith('diff --git ')) continue;
+    const lines = part.replace(/\n$/, '').split('\n');
+    const plus = lines.find(line => line.startsWith('+++ '));
+    const minus = lines.find(line => line.startsWith('--- '));
+    const header = lines[0].match(/^diff --git a\/(.*) b\/(.*)$/);
+    let file = header?.[2] || lines[0].slice(11);
+    if (plus && plus !== '+++ /dev/null') file = plus.slice(4).replace(/^b\//, '');
+    else if (plus === '+++ /dev/null' && minus) file = minus.slice(4).replace(/^a\//, '');
+    let added = 0, removed = 0;
+    for (const line of lines) {
+      if (line.startsWith('+') && !line.startsWith('+++ ')) added++;
+      else if (line.startsWith('-') && !line.startsWith('--- ')) removed++;
+    }
+    chunks.push({ file: file.replace(/\t$/, ''), lines, added, removed });
+  }
+  return chunks;
+}
+const DIFF_OPEN_LINE_LIMIT = 1500;
+const DIFF_META = /^(diff --git|index |--- |\+\+\+ |similarity index|dissimilarity index|rename (from|to) |copy (from|to) |new file mode|deleted file mode|old mode|new mode)/;
+function renderDiff(result) {
+  const body = $('diffBody');
+  if (!result.repo) return diffMessage('This project folder is not a Git repository.');
+  const summary = $('diffSummary'); summary.replaceChildren();
+  if (result.branch) child(summary, 'span', 'diff-branch', result.branch).title = result.root || '';
+  if (!result.files.length) {
+    body.replaceChildren(); child(body, 'p', 'project-empty diff-empty', 'No uncommitted changes.');
+    return;
+  }
+  const chunks = splitDiff(result.diff);
+  const byFile = new Map(chunks.map(chunk => [chunk.file, chunk]));
+  const totals = chunks.reduce((sum, chunk) => [sum[0] + chunk.added, sum[1] + chunk.removed], [0, 0]);
+  child(summary, 'span', 'diff-count', `${result.files.length} file${result.files.length === 1 ? '' : 's'}`);
+  child(summary, 'span', 'diff-added', `+${totals[0]}`);
+  child(summary, 'span', 'diff-removed', `−${totals[1]}`);
+  // Keep open/closed state across refreshes so polling does not undo the user's choices.
+  const openState = new Map([...body.querySelectorAll('details.diff-file')].map(node => [node.dataset.file, node.open]));
+  const scroll = body.scrollTop;
+  body.replaceChildren();
+  for (const file of result.files) {
+    const chunk = byFile.get(file.path);
+    const [letter, kind, label] = fileStatus(file);
+    const details = child(body, 'details', 'diff-file'); details.dataset.file = file.path;
+    const lineCount = chunk?.lines.length || 0;
+    details.open = openState.has(file.path) ? openState.get(file.path) : lineCount > 0 && lineCount <= DIFF_OPEN_LINE_LIMIT;
+    const head = child(details, 'summary', 'diff-file-head');
+    const badge = child(head, 'span', `diff-status ${kind}`, letter); badge.title = label;
+    const name = child(head, 'span', 'diff-file-name');
+    const slash = file.path.lastIndexOf('/');
+    child(name, 'span', 'diff-file-base', file.path.slice(slash + 1));
+    if (slash >= 0) child(name, 'span', 'diff-file-dir', file.path.slice(0, slash));
+    name.title = file.from ? `${file.from} → ${file.path}` : file.path;
+    if (chunk) { child(head, 'span', 'diff-added', `+${chunk.added}`); child(head, 'span', 'diff-removed', `−${chunk.removed}`); }
+    const content = child(details, 'div', 'diff-lines');
+    if (!chunk) { child(content, 'div', 'diff-line meta', file.index === '?' ? 'Preview not available.' : 'No text changes.'); continue; }
+    const fill = () => {
+      if (content.childElementCount) return;
+      const fragment = document.createDocumentFragment();
+      for (const line of chunk.lines) {
+        if (DIFF_META.test(line)) continue;
+        const cls = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith(' ') ? 'context' : 'meta';
+        fragment.append(elem('div', `diff-line ${cls}`, line || ' '));
+      }
+      content.append(fragment);
+    };
+    if (details.open) fill(); else details.addEventListener('toggle', fill, { once: true });
+  }
+  if (result.truncated) child(body, 'p', 'project-empty diff-empty', 'The diff is large, so only part of it is shown.');
+  body.scrollTop = scroll;
+}
 let planUsage = [];
 let usageTask;
 let usageRefreshPending = false;
@@ -1753,6 +1964,7 @@ window.addEventListener('hashchange', () => { render(); if (location.hash === '#
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
+  setInspectorTab(inspectorTab);
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   render();
