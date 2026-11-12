@@ -1168,19 +1168,26 @@ function heroTitle(selected) {
   return `What should we work on in ${selected.title}?`;
 }
 // An empty conversation shows the hero: headline, then the composer centered in the panel.
-// The left-panel toggle stays off the hero; it only appears once you are in a conversation thread.
+// Panel toggles stay off the hero / new-chat screen; they only appear in conversation threads.
 function renderHero(show) {
   const selected = room();
   $('chatPage').classList.toggle('is-empty', show);
   $('chatHero').hidden = !show;
-  const leftToggle = $('chatPage').querySelector('[data-toggle-sidebar]');
-  if (leftToggle) leftToggle.hidden = show;
+  syncChatPanelToggles();
   if (!show || !selected) return;
   $('heroTitle').textContent = heroTitle(selected);
   const subtitle = $('heroSubtitle'); subtitle.replaceChildren();
   if (selected.project) { subtitle.textContent = `Working in ${projectName(selected.project)} · ${accessLabel(selected.project)}`; return; }
   subtitle.append('or ');
   const attach = child(subtitle, 'button', 'hero-link', 'attach a project folder'); attach.type = 'button'; attach.onclick = openProjectDialog;
+}
+function syncChatPanelToggles() {
+  const selected = state && room();
+  // Hide on the new-chat draft and on the empty hero; show once you are in a conversation.
+  const hide = !selected || selected.draft || $('chatPage').classList.contains('is-empty');
+  const leftToggle = $('chatPage').querySelector('[data-toggle-sidebar]');
+  if (leftToggle) leftToggle.hidden = hide;
+  $('toggleInfo').hidden = hide;
 }
 // Agent switches: the strip above the thread and the timeline in the right panel show which agents
 // answered, in order, collapsing runs of prompts answered by the same agents.
@@ -1349,6 +1356,7 @@ function renderModes() {
   $('roomSubtitle').textContent = '';
   $('roomSubtitle').hidden = true;
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
+  syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
   $('draft').placeholder = currentMode === 'discuss' ? 'Message the group… @mention an agent to require a reply' : 'Message your agent…';
