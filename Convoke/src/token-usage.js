@@ -1,3 +1,4 @@
+import { defaultModelPrice, pricingInfo } from './model-pricing.js';
 import { randomUUID } from 'node:crypto';
 
 const number = (...values) => values.find(value => typeof value === 'number' && Number.isFinite(value) && value >= 0) ?? null;
@@ -54,11 +55,12 @@ export function validatePricing(pricing) {
   });
 }
 
-function priceEntry(entry, pricing) {
-  if (entry.costUsd !== null) return { costUsd: entry.costUsd, estimated: false };
-  const rate = pricing.find(row => row.runtimeId === entry.runtimeId && row.model === entry.model);
-  if (!rate || entry.inputTokens === null || entry.outputTokens === null) return { costUsd: null, estimated: false };
-  return { estimated: true, costUsd: (Math.max(0, entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteTokens) * rate.input + entry.cachedInputTokens * rate.cachedInput + entry.cacheWriteTokens * rate.cacheWrite + entry.outputTokens * rate.output) / 1e6 };
+function priceEntry(entry, pricing, catalog) {
+  if (entry.costUsd !== null) return { costUsd: entry.costUsd, estimated: false, priceSource: 'reported' };
+  const override = pricing.find(row => row.runtimeId === entry.runtimeId && row.model === entry.model);
+  const rate = override || defaultModelPrice(entry, catalog);
+  if (!rate || entry.inputTokens === null || entry.outputTokens === null || (entry.cachedInputTokens > 0 && rate.cachedInput === null) || (entry.cacheWriteTokens > 0 && rate.cacheWrite === null)) return { costUsd: null, estimated: false, priceSource: 'unavailable' };
+  return { estimated: true, priceSource: override ? 'custom' : 'automatic', costUsd: (Math.max(0, entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteTokens) * rate.input + entry.cachedInputTokens * rate.cachedInput + entry.cacheWriteTokens * rate.cacheWrite + entry.outputTokens * rate.output) / 1e6 };
 }
 
 function totals(entries) {
@@ -67,11 +69,12 @@ function totals(entries) {
 }
 
 export function tokenAnalytics(data, now = new Date()) {
-  const entries = (data.tokenUsage || []).map(entry => ({ ...entry, ...priceEntry(entry, data.tokenPricing || []) }));
-  const aggregate = list => ({ ...totals(list), models: [...new Set(list.map(entry => JSON.stringify([entry.runtimeId, entry.model])))].map(key => { const [runtimeId, model] = JSON.parse(key); return { runtimeId, model, ...totals(list.filter(entry => entry.runtimeId === runtimeId && entry.model === model)) }; }) });
+  const entries = (data.tokenUsage || []).map(entry => ({ ...entry, ...priceEntry(entry, data.tokenPricing || [], data.modelPricing?.prices) }));
+  const aggregate = list => ({ ...totals(list), models: [...new Set(list.map(entry => JSON.stringify([entry.runtimeId, entry.model])))].map(key => { const [runtimeId, model] = JSON.parse(key); const modelEntries = list.filter(entry => entry.runtimeId === runtimeId && entry.model === model); return { runtimeId, model, priceSources: [...new Set(modelEntries.map(entry => entry.priceSource))], defaultPrice: defaultModelPrice({ runtimeId, model, inputTokens: 0 }, data.modelPricing?.prices), ...totals(modelEntries) }; }) });
   return {
     periods: Object.fromEntries([7, 30, 90, 365, 'all'].map(days => [days, aggregate(entries.filter(entry => days === 'all' || (Date.parse(entry.createdAt) >= now.getTime() - days * 86400000 && Date.parse(entry.createdAt) <= now.getTime())))])),
     conversations: Object.fromEntries((data.conversations || []).map(room => [room.id, aggregate(entries.filter(entry => entry.conversationId === room.id))])),
     pricing: data.tokenPricing || [],
+    automaticPricing: pricingInfo(data),
   };
 }
