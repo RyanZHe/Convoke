@@ -78,7 +78,7 @@
       <header class="chat-header">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button>
         <div class="room-ident"><h1 id="roomTitle">New chat</h1><span id="roomSubtitle" hidden></span></div>
-        <div class="header-actions"><button id="moveRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Move</button><button id="renameRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Rename</button><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
+        <div class="header-actions"><button id="moveRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Move</button><button id="renameRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Rename</button><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
       </header>
       <nav class="agent-track" id="agentTrack" aria-label="Agents in this conversation" hidden></nav>
       <div class="thread" id="messages" aria-live="polite"></div>
@@ -141,8 +141,7 @@
   </div>
   <div id="planUsage" class="usage-popover" popover="auto" aria-labelledby="planUsageTitle">
     <div class="usage-popover-heading"><h2 id="planUsageTitle">Plan usage</h2><button type="button" id="refreshPlanUsage" class="secondary-button">Refresh ↻</button></div>
-    <p class="usage-explainer">Subscription limits reported by your signed-in agents.</p>
-    <div id="planUsageCards" aria-live="polite"></div>
+    <p id="planUsageDetail" class="usage-detail" role="status"></p>
     <p id="planUsageUpdated" class="usage-updated" role="status">Checking plan usage…</p>
   </div>
   <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close">×</button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room →</button></div></form></dialog>

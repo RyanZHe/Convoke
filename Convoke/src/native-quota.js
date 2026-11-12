@@ -49,7 +49,7 @@ export function normalizeCursorSdkQuota(data, now = new Date()) {
   // Use dashboard percentages, including bonus usage; spend/limit is not equivalent.
   const windows = [['totalPercentUsed', 'Monthly included'], ['autoPercentUsed', 'Monthly Auto'], ['apiPercentUsed', 'Monthly API models']].flatMap(([id, label]) => {
     const usedPercent = percent(data?.planUsage?.[id]);
-    return usedPercent === null ? [] : [{ id, label, bucket: 'Cursor', usedPercent, resetsAt }];
+    return usedPercent === null ? [] : [{ id, label, bucket: 'Cursor', usedPercent, resetsAt, startsAt: iso(data?.billingCycleStart) }];
   });
   return { runtimeId: 'cursor-agent', status: windows.length ? 'available' : 'unavailable', windows, updatedAt: now.toISOString(), source: 'Connected Cursor account quota',
     ...(windows.length ? {} : { reason: 'Cursor did not report subscription quota percentages for this account.' }) };

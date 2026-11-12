@@ -1,3 +1,4 @@
+import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
@@ -308,34 +309,80 @@ function refreshAccountUsage(runtimeId) {
 function renderPlanUsage() {
   const cards = $('planUsageCards'); cards.replaceChildren();
   for (const agent of planUsage) {
-    const card = child(cards, 'section', 'usage-card'); card.dataset.usageAgent = agent.runtimeId;
-    const heading = child(card, 'div', 'usage-card-heading');
-    child(heading, 'strong', '', chatRuntimeNames[agent.runtimeId]);
-    if (agent.plan) child(heading, 'span', 'usage-plan', agent.plan);
-    if (!agent.windows.length) child(card, 'p', 'usage-unavailable', agent.reason || 'Usage unavailable.');
-    for (const window of agent.windows) {
-      const row = child(card, 'div', 'usage-window');
-      const label = child(row, 'div', 'usage-window-label');
-      child(label, 'span', '', `${window.bucket} · ${window.label}`);
-      child(label, 'strong', '', window.usedPercent === null ? window.limitStatus === 'rejected' ? 'Limit reached' : 'Percentage unavailable' : `${Math.round(window.usedPercent)}% used`);
-      if (window.usedPercent !== null) {
-        const bar = child(row, 'progress', window.usedPercent >= 90 ? 'usage-high' : ''); bar.max = 100; bar.value = window.usedPercent;
-        bar.setAttribute('aria-label', `${chatRuntimeNames[agent.runtimeId]} ${window.label} usage`);
+    const name = chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
+    const card = child(cards, 'button', 'usage-card');
+    card.type = 'button'; card.dataset.usageAgent = agent.runtimeId;
+    card.setAttribute('popovertarget', 'planUsage');
+    const fixedWindows = ['codex', 'claude'].includes(agent.runtimeId);
+    const weekly = fixedWindows && agent.windows.find(window => window.windowDurationMins === 10080 || /^weekly$/i.test(window.label));
+    const fiveHour = fixedWindows && agent.windows.find(window => window.windowDurationMins === 300 || /^5-hour$/i.test(window.label));
+    const windows = fixedWindows ? [weekly || null, fiveHour || null, ...agent.windows.filter(window => window !== weekly && window !== fiveHour)] : agent.windows;
+    const now = Date.now();
+    const pacing = windows.map(window => agent.stale ? null : usagePacing(window, now));
+    const details = [name + (agent.plan ? ` / ${agent.plan}` : '')];
+    const dial = child(card, 'span', 'usage-dial');
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 72 72'); svg.setAttribute('aria-hidden', 'true');
+    dial.append(svg);
+    for (let index = 0; index < 2; index++) {
+      const window = windows[index];
+      const known = Number.isFinite(window?.usedPercent);
+      const rejected = window?.limitStatus === 'rejected';
+      const percent = known ? Math.max(0, Math.min(100, window.usedPercent)) : rejected ? 100 : null;
+      const ring = document.createElementNS(svg.namespaceURI, 'circle');
+      ring.setAttribute('cx', '36'); ring.setAttribute('cy', '36');
+      ring.setAttribute('r', index ? '25' : '32'); ring.setAttribute('pathLength', '100');
+      ring.setAttribute('class', `usage-ring-track${percent === null ? ' usage-ring-unknown' : ''}`);
+      svg.append(ring);
+      if (percent !== null) {
+        const fill = ring.cloneNode();
+        fill.setAttribute('class', `usage-ring usage-ring-${index}${percent >= 90 ? ' usage-high' : ''}`);
+        fill.setAttribute('stroke-dasharray', `${percent} 100`);
+        fill.dataset.usedPercent = String(percent);
+        svg.append(fill);
       }
-      if (window.resetsAt) {
-        const reset = new Date(window.resetsAt);
-        child(row, 'small', 'usage-reset', `${reset.getTime() <= Date.now() ? 'Window ended' : 'Resets'} ${reset.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+      if (pacing[index]) {
+        const pace = pacing[index];
+        const angle = pace.elapsedPercent / 100 * Math.PI * 2;
+        const radius = index ? 25 : 32;
+        const marker = document.createElementNS(svg.namespaceURI, 'line');
+        marker.setAttribute('class', `usage-pace-marker${pace.difference >= 1 ? ' usage-pace-ahead' : ''}`);
+        for (const [end, r] of [[1, radius - 2.5], [2, radius + 2.5]]) {
+          marker.setAttribute(`x${end}`, String(36 + Math.cos(angle) * r));
+          marker.setAttribute(`y${end}`, String(36 + Math.sin(angle) * r));
+        }
+        marker.dataset.elapsedPercent = String(pace.elapsedPercent);
+        svg.append(marker);
       }
     }
-    if (agent.stale) child(card, 'p', 'usage-stale', agent.reason);
-    if (agent.updatedAt) child(card, 'small', 'usage-source', `${agent.source || 'Agent report'} · ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+    const icon = child(dial, 'img', 'usage-agent-icon');
+    icon.src = `/icons/${COMPANY_ICONS[agent.runtimeId] || 'gemini'}.svg`; icon.alt = '';
+    for (const [index, window] of windows.entries()) {
+      if (!window) {
+        details.push(`${index === 0 ? 'Outer / Weekly' : 'Inner / 5-hour'}: Usage unavailable`);
+        continue;
+      }
+      const value = Number.isFinite(window.usedPercent) ? `${Math.round(window.usedPercent)}% used` : window.limitStatus === 'rejected' ? 'Limit reached' : 'Percentage unavailable';
+      details.push(`${index === 0 ? 'Outer' : index === 1 ? 'Inner' : 'Additional'} / ${window.bucket} / ${window.label}: ${value}`);
+      const pace = pacing[index];
+      details.push(pace ? `Pace tick: ${Math.round(pace.elapsedPercent)}% of window elapsed / ${pace.status}${Math.abs(pace.difference) >= 1 ? ` by ${Math.round(Math.abs(pace.difference))} percentage points` : ''}` : 'Pace unavailable');
+      if (window.resetsAt) {
+        const reset = new Date(window.resetsAt);
+        details.push(`${reset.getTime() <= Date.now() ? 'Window ended' : 'Resets'} ${reset.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+      }
+    }
+    if (!agent.windows.length) details.push(agent.reason || 'Usage unavailable.');
+    else if (!fixedWindows && !windows[1]) details.push('Inner / No second limit reported');
+    if (agent.stale) { card.classList.add('usage-is-stale'); details.push(`Stale / ${agent.reason || 'Showing last reported usage.'}`); }
+    if (agent.updatedAt) details.push(`${agent.source || 'Agent report'} / ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+    card.title = details.join('\n');
+    card.setAttribute('aria-label', card.title);
+    // Also expose details on tap and keyboard activation, where hover isn't available.
+    const showDetails = () => { $('planUsageDetail').dataset.agent = agent.runtimeId; $('planUsageDetail').textContent = card.title; };
+    card.onclick = showDetails; card.onfocus = showDetails;
+    if ($('planUsageDetail').dataset.agent === agent.runtimeId) showDetails();
   }
-  const selectedIds = multiAgent() && state ? compareAgentIds() : [chatRuntimeId === 'auto' ? chatRuntimes.find(r => r.enabled)?.id || 'codex' : chatRuntimeId];
-  const relevant = planUsage.filter(agent => selectedIds.includes(agent.runtimeId));
-  const reached = relevant.find(agent => agent.windows.some(window => window.limitStatus === 'rejected'));
-  const known = relevant.flatMap(agent => agent.windows.filter(window => window.usedPercent !== null).map(window => ({ ...window, runtimeId: agent.runtimeId, stale: agent.stale || window.resetsAt && Date.parse(window.resetsAt) <= Date.now() })));
-  const mostUsed = known.sort((a, b) => b.usedPercent - a.usedPercent)[0];
-  $('usageSummary').textContent = reached ? `${chatRuntimeNames[reached.runtimeId]} · Limit reached` : mostUsed ? `${chatRuntimeNames[mostUsed.runtimeId]} ${Math.round(mostUsed.usedPercent)}%${mostUsed.stale ? ' · stale' : ''}` : planUsage.length ? 'Unavailable' : 'Checking…';
+
 }
 function loadPlanUsage(refresh = false) {
   if (usageTask) { usageRefreshPending ||= refresh; return usageTask; }
@@ -347,7 +394,7 @@ function loadPlanUsage(refresh = false) {
       if (generation !== usageGeneration) return;
       planUsage = result.agents; renderPlanUsage();
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
-    } catch { $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; $('usageSummary').textContent = 'Unavailable'; }
+    } catch { $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; }
     finally {
       $('refreshPlanUsage').disabled = false; usageTask = null;
       if (usageRefreshPending) { usageRefreshPending = false; loadPlanUsage(true); }
@@ -1121,10 +1168,13 @@ function heroTitle(selected) {
   return `What should we work on in ${selected.title}?`;
 }
 // An empty conversation shows the hero: headline, then the composer centered in the panel.
+// The left-panel toggle stays off the hero; it only appears once you are in a conversation thread.
 function renderHero(show) {
   const selected = room();
   $('chatPage').classList.toggle('is-empty', show);
   $('chatHero').hidden = !show;
+  const leftToggle = $('chatPage').querySelector('[data-toggle-sidebar]');
+  if (leftToggle) leftToggle.hidden = show;
   if (!show || !selected) return;
   $('heroTitle').textContent = heroTitle(selected);
   const subtitle = $('heroSubtitle'); subtitle.replaceChildren();

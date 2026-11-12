@@ -26,7 +26,7 @@ export function normalizeCursorPlanUsage(data, legacy = null, now = new Date()) 
   const resetsAt = date(data?.billingCycleEnd);
   const add = (id, label, value) => {
     const usedPercent = percent(value);
-    if (usedPercent !== null) windows.push({ id, label, bucket: 'Cursor', usedPercent, resetsAt });
+    if (usedPercent !== null) windows.push({ id, label, bucket: 'Cursor', usedPercent, resetsAt, startsAt: date(data?.billingCycleStart) });
   };
   const ratio = value => typeof value?.used === 'number' && Number.isFinite(value.used) && value.used >= 0 && typeof value.limit === 'number' && Number.isFinite(value.limit) && value.limit > 0 ? value.used / value.limit * 100 : null;
   const requests = legacy?.gpt4;
