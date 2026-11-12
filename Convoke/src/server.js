@@ -11,7 +11,7 @@ import { selectSynthesisModels } from './synthesis-models.js';
 import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
-import { cloneGitProject, projectsRoot, repoNameForFolder } from './git-projects.js';
+import { cloneGitProject, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
@@ -239,7 +239,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, antigravityImpl, providerHubImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
@@ -468,9 +468,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { agents: [codex, claude, cursor, google] });
       }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
-        const { leftCollapsed, rightCollapsed } = await readBody(req);
+        const { leftCollapsed, rightCollapsed, rightWidth } = await readBody(req);
         if (typeof leftCollapsed !== 'boolean' || typeof rightCollapsed !== 'boolean') throw new Error('Panel visibility settings must be booleans.');
-        storage.data.uiSettings = { leftCollapsed, rightCollapsed };
+        if (rightWidth !== undefined && (!Number.isFinite(rightWidth) || rightWidth < 220 || rightWidth > 1600)) throw new Error('Right panel width must be between 220 and 1600 pixels.');
+        storage.data.uiSettings = { leftCollapsed, rightCollapsed, ...(rightWidth !== undefined ? { rightWidth: Math.round(rightWidth) } : {}) };
         storage.save();
         return respond(res, 200, { uiSettings: storage.data.uiSettings });
       }
@@ -586,6 +587,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { url, branch } = await readBody(req);
         const cloned = await cloneGitProjectImpl({ url, branch, root: projectsRoot(env, storage.filename) });
         return respond(res, 200, { path: cloned.path });
+      }
+      // Uncommitted changes in the conversation's project folder, for the right panel's diff view.
+      const diffMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/diff$/);
+      if (req.method === 'GET' && diffMatch) {
+        const conversation = getRoom(storage, diffMatch[1]);
+        if (!conversation.project?.path) return respond(res, 200, { repo: false, project: false });
+        return respond(res, 200, { project: true, ...await readGitDiffImpl(conversation.project.path) });
       }
       const projectMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/project$/);
       if (req.method === 'PUT' && projectMatch) {

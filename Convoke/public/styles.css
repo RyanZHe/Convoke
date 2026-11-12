@@ -315,3 +315,51 @@ html.desktop-frame .inspector-heading{min-height:var(--window-controls-height);p
 .agent-timeline-meta{color:#7d889d;font-size:10px}
 @media(prefers-reduced-motion:reduce){.agent-timeline-item.running::before{animation:none}}
 @media(max-width:700px){.agent-track{padding:7px 17px}}
+
+/* Right panel: user-resizable width, Workspace / Git diff views. */
+@media(min-width:1151px){.shell{--right-width:var(--right-panel-width,272px)}}
+@media(max-width:1150px){.inspector.visible{width:var(--right-panel-width,290px);max-width:calc(100vw - 40px)}}
+.inspector{position:relative;overflow:hidden}
+.inspector-resizer{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:col-resize;z-index:3;touch-action:none;background:transparent;transition:background .12s}
+.inspector-resizer:hover,.inspector-resizer:focus-visible,html.resizing-panel .inspector-resizer{background:#6c5cc499}
+.inspector-resizer:focus-visible{outline:none}
+html.resizing-panel,html.resizing-panel *{cursor:col-resize!important;user-select:none!important}
+html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-drag}
+.inspector-heading{gap:10px;flex-shrink:0}
+.inspector-tabs{display:flex;gap:3px;padding:3px;background:#10141b;border:1px solid #2a303c;border-radius:9px;min-width:0}
+.inspector-tab{border:0;border-radius:6px;background:transparent;color:#8994aa;padding:5px 10px;font-size:10px;font-weight:750;letter-spacing:1px;text-transform:uppercase;white-space:nowrap}
+.inspector-tab:hover{color:#e7eaf1;background:#232836}
+.inspector-tab[aria-selected=true]{background:#36364f;color:#d7caff}
+.inspector-view{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;margin:0 -20px;padding:0 20px;scrollbar-width:thin}
+.inspector-view[hidden]{display:none}
+.diff-view{overflow:hidden}
+.diff-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:22px 0 12px;flex-shrink:0}
+.diff-toolbar .secondary-button{padding:6px 10px;font-size:11px;flex-shrink:0}
+.diff-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;font-size:11px;color:#8e9bb2}
+.diff-branch{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:#c1b2ff;background:#26243e;border-radius:5px;padding:2px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.diff-added{color:#72bda2;font-variant-numeric:tabular-nums}
+.diff-removed{color:#e0857f;font-variant-numeric:tabular-nums}
+.diff-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:12px;scrollbar-width:thin}
+.diff-empty{margin:4px 0}
+.diff-file{flex-shrink:0;border:1px solid #2b3342;border-radius:9px;background:#10151c;overflow:clip}
+.diff-file-head{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;font-size:11px;background:#181e28;list-style:none;position:sticky;top:0;z-index:1}
+.diff-file-head::-webkit-details-marker{display:none}
+.diff-file-head::before{content:'▸';color:#6f7a8e;font-size:10px;flex-shrink:0;transition:transform .12s}
+.diff-file[open]>.diff-file-head::before{transform:rotate(90deg)}
+.diff-file-head:hover{background:#1e2531}
+.diff-file-head:focus-visible{outline:2px solid #b2a0f7;outline-offset:-2px}
+.diff-status{flex-shrink:0;width:16px;height:16px;display:grid;place-items:center;border-radius:4px;font-size:9px;font-weight:800;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.diff-status.modified{background:#3a3220;color:#e2bf7a}
+.diff-status.added,.diff-status.untracked{background:#1b3029;color:#7ccbab}
+.diff-status.deleted{background:#3d2426;color:#ec918b}
+.diff-status.renamed{background:#22294a;color:#9db3f5}
+.diff-status.conflict{background:#4a2030;color:#ff9fb6}
+.diff-file-name{display:flex;align-items:baseline;gap:7px;min-width:0;flex:1;overflow:hidden;white-space:nowrap}
+.diff-file-base{color:#dfe4ee;font-weight:640;flex-shrink:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.diff-file-dir{color:#6f7a8e;font-size:10px;overflow:hidden;text-overflow:ellipsis}
+.diff-lines{display:grid;grid-template-columns:minmax(100%,max-content);overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;border-top:1px solid #252c38;scrollbar-width:thin}
+.diff-line{white-space:pre;padding:0 10px;color:#aeb8ca}
+.diff-line.add{background:#16302566;color:#b9e8d2;box-shadow:inset 3px 0 #3f9b78}
+.diff-line.del{background:#3a1d2066;color:#f1c0bc;box-shadow:inset 3px 0 #b85a55}
+.diff-line.hunk{color:#8f86c9;background:#191b2c;padding-top:3px;padding-bottom:3px}
+.diff-line.meta{color:#7d889d;font-style:italic}

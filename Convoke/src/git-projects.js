@@ -103,3 +103,75 @@ export async function repoNameForFolder(folder, { execFileImpl = execFileAsync }
   const name = origin ? repoLeaf(origin) : path.basename(top.replace(/[\/]+$/, ''));
   return name ? name.slice(0, 80) : null;
 }
+
+const DIFF_TIMEOUT_MS = 15000;
+export const MAX_DIFF_BYTES = 1024 * 1024;
+const MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
+const MAX_UNTRACKED_PREVIEW_FILES = 50;
+
+async function gitRaw(execFileImpl, folder, args, maxBuffer = 4 * MAX_DIFF_BYTES) {
+  const { stdout } = await execFileImpl('git', ['-C', folder, ...args], { windowsHide: true, timeout: DIFF_TIMEOUT_MS, maxBuffer, encoding: 'utf8' });
+  return String(stdout || '');
+}
+
+// Porcelain v1 -z: "XY path\0" entries; renames and copies carry their original path as the next entry.
+export function parsePorcelainStatus(output) {
+  const entries = String(output || '').split('\0');
+  const files = [];
+  for (let index = 0; index < entries.length; index++) {
+    const entry = entries[index];
+    if (entry.length < 4) continue;
+    const code = entry.slice(0, 2);
+    const file = { path: entry.slice(3), index: code[0], worktree: code[1] };
+    if (code[0] === 'R' || code[0] === 'C') file.from = entries[++index];
+    files.push(file);
+  }
+  return files;
+}
+
+function untrackedPatch(file, content) {
+  const lines = content.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const body = lines.map(line => `+${line}`).join('\n');
+  return `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${lines.length} @@\n${body}\n`;
+}
+
+// Working-tree changes against HEAD (staged and unstaged), plus a preview of untracked text files.
+// Returns { repo: false } outside a Git work tree. The diff text is capped at MAX_DIFF_BYTES.
+export async function readGitDiff(folder, { execFileImpl = execFileAsync, readFileImpl = fs.promises.readFile } = {}) {
+  if (!folder || typeof folder !== 'string') return { repo: false };
+  const top = await gitOutput(execFileImpl, folder, ['rev-parse', '--show-toplevel']);
+  if (!top) return { repo: false };
+  const branch = await gitOutput(execFileImpl, folder, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  const hasHead = Boolean(await gitOutput(execFileImpl, folder, ['rev-parse', '--verify', '--quiet', 'HEAD']));
+  let status;
+  try { status = await gitRaw(execFileImpl, top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']); }
+  catch (error) { throw new Error(`Could not read Git status: ${String(error?.stderr || error?.message || '').trim().split(/\r?\n/).at(-1) || 'unknown error'}`); }
+  const files = parsePorcelainStatus(status);
+  let diff = '';
+  let truncated = false;
+  if (files.some(file => file.index !== '?')) {
+    try {
+      // No HEAD yet (fresh repo): staged files are diffed against the empty tree.
+      const base = hasHead ? ['HEAD'] : ['--cached'];
+      diff = await gitRaw(execFileImpl, top, ['-c', 'core.quotePath=false', 'diff', '--no-color', '--no-ext-diff', '--find-renames', ...base, '--']);
+    } catch (error) {
+      if (/maxBuffer/i.test(String(error?.message || error?.code))) { diff = String(error.stdout || ''); truncated = true; }
+      else throw new Error(`Could not read Git diff: ${String(error?.stderr || error?.message || '').trim().split(/\r?\n/).at(-1) || 'unknown error'}`);
+    }
+  }
+  let previews = 0;
+  for (const file of files) {
+    if (file.index !== '?' || diff.length >= MAX_DIFF_BYTES) continue;
+    if (previews++ >= MAX_UNTRACKED_PREVIEW_FILES) { truncated = true; break; }
+    const absolute = path.resolve(top, file.path);
+    if (path.relative(top, absolute).startsWith('..')) continue;
+    try {
+      const buffer = await readFileImpl(absolute);
+      if (buffer.length > MAX_UNTRACKED_PREVIEW_BYTES || buffer.includes(0)) { diff += `diff --git a/${file.path} b/${file.path}\nnew file mode 100644\nBinary or large file not shown\n`; continue; }
+      diff += untrackedPatch(file.path, buffer.toString('utf8'));
+    } catch { /* The file vanished or is unreadable; it still appears in the file list. */ }
+  }
+  if (diff.length > MAX_DIFF_BYTES) { diff = diff.slice(0, MAX_DIFF_BYTES); truncated = true; }
+  return { repo: true, root: top, branch: branch && branch !== 'HEAD' ? branch : null, files, diff, truncated };
+}
