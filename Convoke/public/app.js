@@ -840,16 +840,24 @@ function typingCard(parent, agent, waiting = false) {
   const card = child(parent, 'article', 'message typing-message');
   card.append(createAvatar(`local:${agent.runtimeId}`));
   const inner = child(card, 'div', 'message-body');
-  child(inner, 'div', 'message-name', chatRuntimeNames[agent.runtimeId] || agent.runtimeName);
+  child(inner, 'div', 'message-name', agentWorkName(agent));
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
   // In a discussion an agent may answer with the pass marker; that is not shown as a draft reply.
   const entries = (agent.activity?.entries || []).filter(entry => !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
   if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true });
   const asking = agent.approvals?.length > 0;
-  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? 'working' : agent.phase === 'discussion' ? 'reading the chat' : 'typing'}`);
+  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
   if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
   return card;
+}
+// A subagent is named by the model family its lead asked for (Gemini, Grok), not by the runtime serving it.
+function agentWorkName(agent) {
+  return agent.phase === 'subagent' ? `${agent.runtimeName} subagent` : chatRuntimeNames[agent.runtimeId] || agent.runtimeName;
+}
+function agentDoing(agent) {
+  if (agent.phase === 'subagent') return `working for ${chatRuntimeNames[agent.leadRuntimeId] || 'the lead agent'}`;
+  return agent.project ? 'working' : agent.phase === 'discussion' ? 'reading the chat' : 'typing';
 }
 // Headline above the centered composer in an empty conversation.
 function heroTitle(selected) {
@@ -1271,7 +1279,7 @@ async function pollChatProgress() {
     state = await request('/api/state');
     renderNavigation(); renderMessages({ preserveScroll: true }); renderApprovals();
     const operation = state.operations?.find(item => item.conversationId === room().id);
-    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${chatRuntimeNames[agent.runtimeId] || agent.runtimeName} is ${agent.project ? `working in ${projectName(agent.project)}` : agent.phase === 'discussion' ? 'reading the chat' : 'typing'}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
+    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${agentWorkName(agent)} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
     if (busy) $('sendButton').disabled = !canInterject();
   } catch { /* The submit request reports connection errors. */ }
 }

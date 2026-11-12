@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCursorSdkQuota } from './native-quota.js';
+import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID } from './subagents.js';
 const privateValues = new Set();
 let quotaRequest = false;
 
@@ -11,6 +12,7 @@ export function claudeSdkOptions(packet, env = process.env) {
   const tools = packet.project ? ['Read', 'Glob', 'Grep', ...(edit ? ['Edit', 'Write', 'Bash'] : []), ...web] : web;
   const cleanEnv = { ...env }; delete cleanEnv.CLAUDECODE;
   const executablePath = packet.runtime.executablePath;
+  const subagents = typeof packet.subagents?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/subagents\/[a-f0-9]+$/.test(packet.subagents.url) ? packet.subagents : null;
   return {
     cwd: packet.cwd, env: cleanEnv, systemPrompt: packet.systemPrompt,
     ...(executablePath && !/\.(cmd|bat)$/i.test(executablePath) ? { pathToClaudeCodeExecutable: executablePath } : {}),
@@ -18,9 +20,10 @@ export function claudeSdkOptions(packet, env = process.env) {
     ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
-    tools, allowedTools: tools, canUseTool: async () => ({ behavior: 'deny', message: 'This tool is unavailable for this Convoke turn.' }),
+    // The subagent tool is the only MCP server, served by Convoke for this turn.
+    tools, allowedTools: [...tools, ...(subagents ? [SUBAGENT_TOOL_ID] : [])], canUseTool: async () => ({ behavior: 'deny', message: 'This tool is unavailable for this Convoke turn.' }),
     permissionMode: edit ? 'acceptEdits' : 'default',
-    settingSources: [], skills: [], plugins: [], mcpServers: {}, strictMcpConfig: true,
+    settingSources: [], skills: [], plugins: [], mcpServers: subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: 15 * 60000, alwaysLoad: true } } : {}, strictMcpConfig: true,
     extraArgs: { 'disable-slash-commands': null, ...(packet.project ? { restricted: null } : {}) },
   };
 }

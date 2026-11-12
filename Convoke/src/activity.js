@@ -47,8 +47,15 @@ function claudeTool(name, input, root) {
     case 'Grep': return { action: 'search', label: 'Search', detail: `${input.pattern ?? ''}${input.path ? ` in ${displayPath(input.path, root)}` : ''}` };
     case 'WebSearch': return { action: 'web', label: 'Web search', detail: input.query };
     case 'WebFetch': return { action: 'web', label: 'Fetch', detail: input.url };
+    case 'mcp__convoke__spawn_subagent': return subagentStep(input);
     default: return { action: 'tool', label: String(name || 'Tool'), detail: '' };
   }
+}
+
+// A delegated task, shown with the model family that ran it.
+function subagentStep(input = {}) {
+  const name = { gemini: 'Gemini', grok: 'Grok' }[input.provider] || 'Subagent';
+  return { action: 'tool', label: `Subagent · ${name}${input.model ? ` (${String(input.model).slice(0, 60)})` : ''}`, detail: String(input.task || '').slice(0, 300) };
 }
 
 export function createActivityTracker(runtimeId, { root = '' } = {}) {
@@ -169,7 +176,7 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     } else if (item.type === 'web_search') {
       fields = { action: 'web', label: 'Web search', detail: clip(item.query, MAX_DETAIL) };
     } else if (item.type === 'mcp_tool_call') {
-      fields = { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
+      fields = item.server === 'convoke' && item.tool === 'spawn_subagent' ? subagentStep(item.arguments) : { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
     } else if (item.type === 'error') {
       fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
       status = 'failed';
