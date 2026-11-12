@@ -1,3 +1,4 @@
+import { createPricingRefresh } from './model-pricing.js';
 import { migrateTokenUsage, recordTokenUsage, tokenAnalytics, validatePricing } from './token-usage.js';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -247,6 +248,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   migrateTokenUsage(storage.data);
   storage.save();
+  const refreshModelPrices = createPricingRefresh({ store: storage, fetchImpl });
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
   const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity });
@@ -472,7 +474,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         modelCatalog = null;
         return respond(res, 200, await antigravity.status());
       }
-      if (pathname === '/api/usage/tokens' && req.method === 'GET') return respond(res, 200, tokenAnalytics(storage.data));
+      if (pathname === '/api/usage/tokens' && req.method === 'GET') {
+        await refreshModelPrices(url.searchParams.get('refresh') === '1');
+        return respond(res, 200, tokenAnalytics(storage.data));
+      }
       if (pathname === '/api/usage/pricing' && req.method === 'PUT') {
         storage.data.tokenPricing = validatePricing((await readBody(req)).pricing);
         storage.save();

@@ -410,6 +410,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.getElementById('openUsage').click(); await frame();
       if (document.getElementById('usagePage').hidden || !document.getElementById('chatPage').hidden) throw new Error('Usage navigation failed');
       if (document.querySelectorAll('#tokenTotals .token-stat').length !== 4) throw new Error('Usage totals missing');
+      if (!document.getElementById('automaticPricingStatus').textContent.includes('automatic model prices')) throw new Error('Automatic model pricing status missing');
       const period = document.getElementById('tokenPeriod'); period.value = '90'; period.dispatchEvent(new Event('change'));
       document.getElementById('addTokenPrice').click();
       if (!document.querySelector('#tokenPriceRows input[name="model"]')) throw new Error('Pricing editor missing');

@@ -14,16 +14,23 @@ function summary(parent, total) {
   for (const [label, value] of [['Total tokens', count(total?.totalTokens)], ['Input / output', `${count(total?.inputTokens)} / ${count(total?.outputTokens)}`], ['Cost (USD)', costText(total)], ['Agent calls', count(total?.calls)]]) {
     const card = node(parent, 'div', '', 'token-stat'); node(card, 'span', label); node(card, 'strong', value);
   }
-  if (total?.unknownTokens || total?.unknownCosts) node(parent, 'p', `${count(total.unknownTokens)} calls without token counts · ${count(total.unknownCosts)} calls without cost. Totals include reported data only.`, 'settings-help token-coverage');
+  if (total?.unknownTokens || total?.unknownCosts) node(parent, 'p', `${count(total.unknownTokens)} calls without token counts · ${count(total.unknownCosts)} calls without cost. Totals include available reports and estimates.`, 'settings-help token-coverage');
 }
-let latest, onOpen, request;
+let latest, onOpen, request, refreshPending;
+async function refreshUsage(force = false) {
+  if (refreshPending) return refreshPending;
+  $('refreshTokenUsage').disabled = true;
+  refreshPending = (async () => {
+    try { latest.tokenAnalytics = await request('/api/usage/tokens' + (force ? '?refresh=1' : '')); renderDashboard(); $('tokenUsageStatus').textContent = 'Usage refreshed.'; }
+    catch (error) { $('tokenUsageStatus').textContent = error.message; }
+    finally { refreshPending = null; $('refreshTokenUsage').disabled = false; }
+  })();
+  return refreshPending;
+}
 export function installTokenUsage(api, openConversation) {
   request = api; onOpen = openConversation;
   $('tokenPeriod').onchange = renderDashboard;
-  $('refreshTokenUsage').onclick = async () => {
-    try { latest.tokenAnalytics = await request('/api/usage/tokens'); renderDashboard(); $('tokenUsageStatus').textContent = 'Usage refreshed.'; }
-    catch (error) { $('tokenUsageStatus').textContent = error.message; }
-  };
+  $('refreshTokenUsage').onclick = () => refreshUsage(true);
   $('addTokenPrice').onclick = () => priceRow({});
   $('tokenPricingForm').onsubmit = async event => {
     event.preventDefault();
@@ -33,10 +40,14 @@ export function installTokenUsage(api, openConversation) {
   };
 }
 function priceRow(price) {
+  if (price.runtimeId && price.model) {
+    const existing = [...$('tokenPriceRows').children].find(row => row.querySelector('[name="runtimeId"]').value === price.runtimeId && row.querySelector('[name="model"]').value === price.model);
+    if (existing) { existing.scrollIntoView({ block: 'nearest' }); existing.querySelector('[name="input"]').focus(); return; }
+  }
   const row = node($('tokenPriceRows'), 'div', '', 'token-price-row');
   for (const [name, label] of [['runtimeId', 'Agent ID'], ['model', 'Exact model ID'], ['input', 'Input'], ['output', 'Output'], ['cachedInput', 'Cache read'], ['cacheWrite', 'Cache write']]) {
     const field = node(row, 'label', label); const input = node(field, 'input', ''); input.name = name; input.required = true;
-    input.value = price[name] ?? (['runtimeId', 'model'].includes(name) ? '' : 0);
+    input.value = price[name] ?? (['runtimeId', 'model'].includes(name) || Object.hasOwn(price, name) ? '' : 0);
     if (!['runtimeId', 'model'].includes(name)) { input.type = 'number'; input.min = '0'; input.max = '1000000'; input.step = 'any'; }
   }
   const remove = node(row, 'button', 'Remove', 'secondary-button'); remove.type = 'button'; remove.onclick = () => row.remove();
@@ -44,11 +55,15 @@ function priceRow(price) {
 function renderDashboard() {
   if (!latest) return;
   const analytics = latest.tokenAnalytics;
+  const automatic = analytics?.automaticPricing;
+  if (automatic) $('automaticPricingStatus').textContent = `${automatic.models} automatic model prices - ${automatic.status === 'current' ? 'Updated' : automatic.status === 'stale' ? 'Refresh failed; using saved prices from' : 'Bundled snapshot from'} ${new Date(automatic.fetchedAt || automatic.bundledAt).toLocaleDateString()}.`;
+
   summary($('tokenTotals'), analytics?.periods[$('tokenPeriod').value]);
   const models = $('tokenModelRows'); models.replaceChildren();
   for (const row of analytics?.periods[$('tokenPeriod').value]?.models || []) {
     const tr = node(models, 'tr', '');
-    for (const value of [row.runtimeId || 'Unknown', row.model || 'Not reported', count(row.calls), count(row.inputTokens), count(row.outputTokens), count(row.cachedInputTokens), costText(row)]) node(tr, 'td', value);
+    for (const value of [row.runtimeId || 'Unknown', row.model || 'Not reported', count(row.calls), count(row.inputTokens), count(row.outputTokens), count(row.cachedInputTokens), costText(row), (row.priceSources || []).map(source => ({ automatic: 'Default rates', custom: 'Custom rates', reported: 'Provider report', unavailable: 'Unpriced' })[source]).join(', ')]) node(tr, 'td', value);
+    const action = node(tr, 'td', ''); const edit = node(action, 'button', 'Set price', 'secondary-button'); edit.onclick = () => { $('tokenPricingDetails').open = true; priceRow({ ...row.defaultPrice, runtimeId: row.runtimeId || '', model: row.model || '' }); };
   }
   const conversations = $('tokenConversationRows'); conversations.replaceChildren();
   for (const room of latest.conversations) {
@@ -64,6 +79,6 @@ export function renderTokenUsage(state, roomId) {
   summary($('conversationTokenUsage'), state.tokenAnalytics?.conversations[roomId]);
   if (location.hash === '#usage') {
     renderDashboard();
-    if (!pricingLoaded) { $('tokenPriceRows').replaceChildren(); for (const price of state.tokenAnalytics?.pricing || []) priceRow(price); pricingLoaded = true; }
+    if (!pricingLoaded) { $('tokenPriceRows').replaceChildren(); for (const price of state.tokenAnalytics?.pricing || []) priceRow(price); pricingLoaded = true; refreshUsage(); }
   } else pricingLoaded = false;
 }

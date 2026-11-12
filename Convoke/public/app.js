@@ -1962,6 +1962,7 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
+installTokenUsage(request, setRoom);
 window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 try {
   state = await request('/api/state');
@@ -1976,5 +1977,3 @@ try {
   if (location.hash === '#settings') scanRuntimes();
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
-
-installTokenUsage(request, setRoom);

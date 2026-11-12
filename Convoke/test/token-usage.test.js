@@ -49,7 +49,7 @@ test('ledger survives restart, message branching and deletion without duplicated
 
 test('chat records usage once and pricing API updates state summaries', async () => {
   const store = { data: seededData(), save() {} };
-  const server = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', enabled: true, executablePath: process.execPath }] }), runLocalAgentImpl: async () => ({ content: 'Answer', runtimeId: 'codex', model: 'm', usage: { input_tokens: 100, output_tokens: 50 } }) });
+  const server = createApp({ store, env: {}, fetchImpl: async () => ({ ok: false }), detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', enabled: true, executablePath: process.execPath }] }), runLocalAgentImpl: async () => ({ content: 'Answer', runtimeId: 'codex', model: 'm', usage: { input_tokens: 100, output_tokens: 50 } }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
