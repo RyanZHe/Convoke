@@ -363,3 +363,10 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .diff-line.del{background:#3a1d2066;color:#f1c0bc;box-shadow:inset 3px 0 #b85a55}
 .diff-line.hunk{color:#8f86c9;background:#191b2c;padding-top:3px;padding-bottom:3px}
 .diff-line.meta{color:#7d889d;font-style:italic}
+/* Tabs shrink instead of spilling under the close button. */
+.inspector-tabs{flex:1 1 auto}
+.inspector-tab{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* Desktop frame: the heading's first row is title bar (× beside the window controls); tabs get their own row. */
+html.desktop-frame .inspector-heading{flex-wrap:wrap;justify-content:flex-end;row-gap:0;-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .inspector-heading>#closeInfo{order:1;height:var(--window-controls-height)}
+html.desktop-frame .inspector-tabs{order:2;flex:1 1 calc(100% + 104px);margin:4px -104px 0 0;-webkit-app-region:no-drag;app-region:no-drag}
