@@ -55,7 +55,8 @@ const DEFAULT_RIGHT_WIDTH = 272;
 const MIN_RIGHT_WIDTH = 240;
 let layoutPrefs = { leftCollapsed: false, rightCollapsed: false, rightWidth: DEFAULT_RIGHT_WIDTH };
 let rightOverlayOpen = false;
-// The new-chat screen starts with both side panels hidden. Toggling them there is temporary and leaves the saved layout alone.
+// The new-chat screen starts with the right panel hidden. Left stays open if it was open in the conversation you left.
+// Toggling panels there is temporary and leaves the saved layout alone.
 let draftPanels = { left: false, right: false };
 const inDraftView = () => Boolean(state) && !['#settings', '#status', '#usage'].includes(location.hash) && room().draft;
 const leftCollapsed = () => inDraftView() ? !draftPanels.left : layoutPrefs.leftCollapsed;
@@ -319,7 +320,6 @@ function renderPlanUsage() {
     const windows = fixedWindows ? [weekly || null, fiveHour || null, ...agent.windows.filter(window => window !== weekly && window !== fiveHour)] : agent.windows;
     const now = Date.now();
     const pacing = windows.map(window => agent.stale ? null : usagePacing(window, now));
-    const details = [name + (agent.plan ? ` / ${agent.plan}` : '')];
     const dial = child(card, 'span', 'usage-dial');
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('viewBox', '0 0 72 72'); svg.setAttribute('aria-hidden', 'true');
@@ -357,28 +357,47 @@ function renderPlanUsage() {
     }
     const icon = child(dial, 'img', 'usage-agent-icon');
     icon.src = `/icons/${COMPANY_ICONS[agent.runtimeId] || 'gemini'}.svg`; icon.alt = '';
-    for (const [index, window] of windows.entries()) {
-      if (!window) {
-        details.push(`${index === 0 ? 'Outer / Weekly' : 'Inner / 5-hour'}: Usage unavailable`);
-        continue;
+    if (agent.stale) card.classList.add('usage-is-stale');
+    card.title = name;
+    card.setAttribute('aria-label', `${name} usage${agent.stale ? ', stale' : ''}`);
+    const showDetails = () => {
+      const detail = $('planUsageDetail');
+      detail.dataset.agent = agent.runtimeId; detail.replaceChildren();
+      $('planUsageTitle').textContent = name;
+      $('planUsagePlan').textContent = agent.plan || '';
+      const entries = [...windows.entries()];
+      if (fixedWindows) [entries[0], entries[1]] = [entries[1], entries[0]];
+      for (const [index, window] of entries) {
+        const row = child(detail, 'div', 'usage-bar-row');
+        const label = child(row, 'div', 'usage-bar-heading');
+        child(label, 'span', 'usage-bar-label', `${window?.bucket || name} / ${window?.label || (index === 0 ? 'Weekly' : '5-hour')}`);
+        const percent = Number.isFinite(window?.usedPercent) ? Math.max(0, Math.min(100, window.usedPercent)) : window?.limitStatus === 'rejected' ? 100 : null;
+        child(label, 'strong', 'usage-bar-value', Number.isFinite(window?.usedPercent) ? `${Math.round(window.usedPercent)}% used` : window?.limitStatus === 'rejected' ? 'Limit reached' : 'Unavailable');
+        const bar = child(row, 'div', `usage-bar${percent === null ? ' usage-bar-unknown' : ''}`);
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-label', window?.label || (index === 0 ? 'Weekly' : '5-hour'));
+        bar.setAttribute('aria-valuemin', '0'); bar.setAttribute('aria-valuemax', '100');
+        if (percent !== null) {
+          bar.setAttribute('aria-valuenow', String(percent));
+          const fill = child(bar, 'span', `usage-bar-fill usage-bar-fill-${index}${percent >= 90 ? ' usage-high' : ''}`);
+          fill.style.width = `${percent}%`;
+        } else bar.setAttribute('aria-valuetext', 'Unavailable');
+        if (pacing[index]) {
+          const tick = child(bar, 'span', `usage-bar-pace${pacing[index].difference >= 1 ? ' usage-pace-ahead' : ''}`);
+          tick.style.left = `${pacing[index].elapsedPercent}%`;
+          tick.title = pacing[index].status;
+        }
+        if (window?.resetsAt) {
+          const reset = new Date(window.resetsAt);
+          child(row, 'small', 'usage-bar-reset', `${reset.getTime() <= now ? 'Window ended' : 'Resets'} ${reset.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+        }
       }
-      const value = Number.isFinite(window.usedPercent) ? `${Math.round(window.usedPercent)}% used` : window.limitStatus === 'rejected' ? 'Limit reached' : 'Percentage unavailable';
-      details.push(`${index === 0 ? 'Outer' : index === 1 ? 'Inner' : 'Additional'} / ${window.bucket} / ${window.label}: ${value}`);
-      const pace = pacing[index];
-      details.push(pace ? `Pace tick: ${Math.round(pace.elapsedPercent)}% of window elapsed / ${pace.status}${Math.abs(pace.difference) >= 1 ? ` by ${Math.round(Math.abs(pace.difference))} percentage points` : ''}` : 'Pace unavailable');
-      if (window.resetsAt) {
-        const reset = new Date(window.resetsAt);
-        details.push(`${reset.getTime() <= Date.now() ? 'Window ended' : 'Resets'} ${reset.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`);
+      if (agent.updatedAt) child(detail, 'small', 'usage-bar-source', `${agent.source || 'Agent report'} / ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
+      if (agent.stale || !agent.windows.length) {
+        const status = child(detail, 'small', 'usage-bar-status', agent.stale ? 'Stale' : 'Unavailable');
+        status.title = agent.reason || '';
       }
-    }
-    if (!agent.windows.length) details.push(agent.reason || 'Usage unavailable.');
-    else if (!fixedWindows && !windows[1]) details.push('Inner / No second limit reported');
-    if (agent.stale) { card.classList.add('usage-is-stale'); details.push(`Stale / ${agent.reason || 'Showing last reported usage.'}`); }
-    if (agent.updatedAt) details.push(`${agent.source || 'Agent report'} / ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
-    card.title = details.join('\n');
-    card.setAttribute('aria-label', card.title);
-    // Also expose details on tap and keyboard activation, where hover isn't available.
-    const showDetails = () => { $('planUsageDetail').dataset.agent = agent.runtimeId; $('planUsageDetail').textContent = card.title; };
+    };
     card.onclick = showDetails; card.onfocus = showDetails;
     if ($('planUsageDetail').dataset.agent === agent.runtimeId) showDetails();
   }
@@ -393,8 +412,9 @@ function loadPlanUsage(refresh = false) {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
       if (generation !== usageGeneration) return;
       planUsage = result.agents; renderPlanUsage();
+      $('planUsageUpdated').hidden = true;
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
-    } catch { $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; }
+    } catch { $('planUsageUpdated').hidden = false; $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; }
     finally {
       $('refreshPlanUsage').disabled = false; usageTask = null;
       if (usageRefreshPending) { usageRefreshPending = false; loadPlanUsage(true); }
@@ -969,7 +989,7 @@ async function createFromDraft(body) {
 function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
 function setRoom(id) {
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
-  if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: false, right: false };
+  if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
@@ -1168,7 +1188,7 @@ function heroTitle(selected) {
   return `What should we work on in ${selected.title}?`;
 }
 // An empty conversation shows the hero: headline, then the composer centered in the panel.
-// Panel toggles stay off the hero / new-chat screen; they only appear in conversation threads.
+// The right-panel toggle stays off the hero / new-chat screen; the left toggle stays available.
 function renderHero(show) {
   const selected = room();
   $('chatPage').classList.toggle('is-empty', show);
@@ -1183,11 +1203,13 @@ function renderHero(show) {
 }
 function syncChatPanelToggles() {
   const selected = state && room();
-  // Hide on the new-chat draft and on the empty hero; show once you are in a conversation.
-  const hide = !selected || selected.draft || $('chatPage').classList.contains('is-empty');
+  const draft = !selected || selected.draft;
+  const hideRight = draft || $('chatPage').classList.contains('is-empty');
   const leftToggle = $('chatPage').querySelector('[data-toggle-sidebar]');
-  if (leftToggle) leftToggle.hidden = hide;
-  $('toggleInfo').hidden = hide;
+  if (leftToggle) leftToggle.hidden = false;
+  // New chat has no conversation title in the header; keep the left toggle alone.
+  $('chatPage').querySelector('.room-ident').hidden = draft;
+  $('toggleInfo').hidden = hideRight;
 }
 // Agent switches: the strip above the thread and the timeline in the right panel show which agents
 // answered, in order, collapsing runs of prompts answered by the same agents.
