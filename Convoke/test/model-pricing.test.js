@@ -30,6 +30,9 @@ test('price lookup scopes providers, handles snapshots and known variants, and r
   assert.equal(lookup('claude', 'claude-sonnet-4-5-20250929').input, 3);
   assert.equal(lookup('cursor-agent', 'composer-2.5').input, 0.5);
   assert.equal(lookup('cursor-agent', 'composer-2.5-fast').input, 3);
+  assert.equal(lookup('cursor-agent', 'Grok 4.7 256K High Fast').input, 4);
+  assert.equal(lookup('cursor-agent', 'grok-4.7-high-fast', 256001).input, 6);
+  assert.equal(lookup('codex', 'codex-auto-review').output, 0);
   assert.equal(lookup('cursor-agent', 'claude-4.6-opus-high-thinking').input, 5);
   assert.equal(lookup('codex', 'gpt-6.1-sol', 272000).input, 2);
   assert.equal(lookup('codex', 'gpt-6.1-sol', 272001).input, 4);

@@ -21,7 +21,8 @@ export function parseModelPrices(document) {
       if (!valid(input) || !valid(output)) return null;
       const read = entry[`cache_read_input_token_cost${suffix}`];
       const write = entry[`cache_creation_input_token_cost${suffix}`];
-      return { input: input * 1e6, output: output * 1e6, cachedInput: valid(read) ? read * 1e6 : null, cacheWrite: valid(write) ? write * 1e6 : null };
+      const longWrite = entry[`cache_creation_input_token_cost_above_1hr${suffix}`] ?? entry[`cache_creation_input_token_cost_above_12hr${suffix}`];
+      return { cacheWriteLong: valid(longWrite) ? longWrite * 1e6 : null, input: input * 1e6, output: output * 1e6, cachedInput: valid(read) ? read * 1e6 : null, cacheWrite: valid(write) ? write * 1e6 : null };
     };
     const standard = rates(); if (!standard) continue;
     const multiple = entry.provider_specific_entry?.fast;
@@ -36,6 +37,11 @@ export function parseModelPrices(document) {
 
 export function defaultModelPrice(entry, catalog = {}) {
   let model = normalized(entry.model);
+  if (entry.runtimeId === 'codex' && ['codex-auto-review', 'openai/codex-auto-review'].includes(model)) return { input: 0, output: 0, cachedInput: 0, cacheWrite: 0 };
+  if (entry.runtimeId === 'cursor-agent') {
+    const display = model.match(/^(grok\s+\d+\.\d+|composer\s+\d+\.\d+)(?:\s+(?:256k|500k))?(?:\s+(low|medium|high|xhigh))?(\s+fast)?$/);
+    if (display) model = display[1].replace(/\s+/, '-') + (display[2] ? `-${display[2]}` : '') + (display[3] ? '-fast' : '');
+  }
   const routes = { codex: ['openai'], claude: ['anthropic'], 'cursor-agent': ['openai', 'anthropic', 'gemini', 'xai', 'cursor'], antigravity: ['openai', 'anthropic', 'gemini'] };
   const allowed = routes[entry.runtimeId] || [];
   let vendor = model.split('/')[0];
@@ -54,6 +60,8 @@ export function defaultModelPrice(entry, catalog = {}) {
     model = model.replace(/^claude-(\d+\.\d+)-(opus|sonnet|haiku)$/, (_, version, family) => `claude-${family}-${version.replace('.', '-')}`);
   }
   const prices = { ...bundled.prices, ...catalog };
+  // Cursor's own published rates include its speed/context variants.
+  if (entry.runtimeId === 'cursor-agent' && !vendor && prices[`cursor/${model}`]) vendor = 'cursor';
   const candidates = (vendor ? [vendor] : allowed).flatMap(provider => {
     const exact = prices[`${provider}/${model}`];
     if (exact) return [exact];

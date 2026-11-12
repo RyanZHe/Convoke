@@ -1,11 +1,12 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
-import { copyFile, mkdir } from 'node:fs/promises';
+import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/core.js';
+import { recordTokenUsage } from '../src/token-usage.js';
 import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 
@@ -409,8 +410,22 @@ Also \(x_i^2\) and \[y = x + 1\].
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       document.getElementById('openUsage').click(); await frame();
       if (document.getElementById('usagePage').hidden || !document.getElementById('chatPage').hidden) throw new Error('Usage navigation failed');
-      if (document.querySelectorAll('#tokenTotals .token-stat').length !== 4) throw new Error('Usage totals missing');
+      if (document.querySelectorAll('#tokenTotals .token-stat').length !== 5) throw new Error('Usage totals missing');
       if (!document.getElementById('automaticPricingStatus').textContent.includes('automatic model prices')) throw new Error('Automatic model pricing status missing');
+      const filter = document.getElementById('usageProvider'); filter.value = 'codex'; filter.dispatchEvent(new Event('change'));
+      if (document.querySelectorAll('#usageProviders button').length !== 1) throw new Error('Provider filter failed');
+      document.querySelector('[data-metric="cost"]').click();
+      if (!document.getElementById('usageChartTitle').textContent.includes('cost')) throw new Error('Cost chart failed');
+      document.querySelector('[data-breakdown="day"]').click();
+      if (!document.getElementById('usageBreakdownLabel').textContent.includes('Day')) throw new Error('Daily breakdown failed');
+      document.querySelector('[data-breakdown="model"]').click(); document.querySelector('[data-metric="tokens"]').click();
+      filter.value = 'all'; filter.dispatchEvent(new Event('change'));
+      if (document.querySelectorAll('#usageChart svg path').length < 6) throw new Error('Provider chart series missing');
+      document.querySelector('#usageMetricTabs [popovertarget]').click();
+      if (!document.getElementById('planUsage').matches(':popover-open')) throw new Error('Usage limits did not open');
+      document.getElementById('planUsage').hidePopover();
+      const point = document.querySelector('.usage-chart-point'); point.focus(); point.dispatchEvent(new Event('focus'));
+      if (!document.getElementById('usageChartHint').textContent.includes('tokens')) throw new Error('Chart inspection failed');
       const period = document.getElementById('tokenPeriod'); period.value = '90'; period.dispatchEvent(new Event('change'));
       document.getElementById('addTokenPrice').click();
       if (!document.querySelector('#tokenPriceRows input[name="model"]')) throw new Error('Pricing editor missing');
@@ -420,6 +435,20 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (document.querySelectorAll('#conversationTokenUsage .token-stat').length !== 4) throw new Error('Conversation usage missing');
     })()`);
     console.log('Token usage navigation, periods, conversation summary and pricing editor passed');
+    if (process.env.CONVOKE_SMOKE_SCREENSHOT) {
+      window.setSize(1440, 1040);
+      await window.webContents.executeJavaScript(`(async () => {
+        location.hash = '#usage';
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        document.querySelector('[data-period="30"]').click();
+        document.getElementById('tokenPricingDetails').open = false;
+        document.getElementById('usagePage').scrollTop = 0;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      })()`);
+      await writeFile(process.env.CONVOKE_SMOKE_SCREENSHOT, (await window.webContents.capturePage()).toPNG());
+      await window.webContents.executeJavaScript(`location.hash = '#chat'`);
+    }
+
 
     window.setSize(900, 640);
     await window.webContents.executeJavaScript(`(async () => {
@@ -573,6 +602,13 @@ if (!app.requestSingleInstanceLock()) {
         { id: 'smoke-room', type: 'chat', title: 'Smoke room' },
         { id: 'smoke-chat', type: 'chat', title: 'Chat' },
       ];
+      for (let day = 0; day < 30; day++) {
+        if (![1, 2, 9, 10, 18, 24, 25, 27, 29].includes(day)) continue;
+        for (const [runtimeId, model, factor] of [['codex', 'gpt-6.1-sol', 1], ['claude', 'claude-opus-5-5', .7], ['antigravity', 'gemini-3.8-flash', .15]]) {
+          const input = Math.round((day % 7 + 1) * 250000 * factor);
+          recordTokenUsage(fixture.data, { model, usage: { input_tokens: input, cached_input_tokens: Math.round(input * .85), output_tokens: Math.round(input * .02) } }, { runtimeId, conversationId: day % 2 ? 'smoke-room' : 'smoke-chat', createdAt: new Date(Date.now() - (29 - day) * 86400000).toISOString() });
+        }
+      }
       fixture.save();
     }
     const accessToken = randomBytes(32).toString('hex');

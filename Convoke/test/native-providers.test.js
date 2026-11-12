@@ -30,7 +30,7 @@ test('Claude SDK resumes sessions with explicit tools, permissions and isolated 
   assert.deepEqual(received.options.settingSources, []);
   assert.equal(received.options.strictMcpConfig, true);
   assert.equal(received.prompt, packet.prompt);
-  assert.equal(result.costUsd, 0.012);
+  assert.equal(result.costUsd, null); // A resumed total without a baseline includes earlier turns.
   assert.equal(result.sessionId, 'saved-session'); assert.equal(result.model, 'claude-reported'); assert.ok(closed);
   assert.ok(events.some(event => event.type === 'rate-limit'));
   const readonly = claudeSdkOptions({ ...packet, project: { access: 'read' } }, { CLAUDECODE: 'nested' });

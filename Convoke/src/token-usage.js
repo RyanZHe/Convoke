@@ -7,35 +7,50 @@ const number = (...values) => values.find(value => typeof value === 'number' && 
 export function normalizeTokenUsage(result = {}) {
   const raw = result.usage || {};
   const u = raw.usage || raw;
-  const read = number(u.cache_read_input_tokens, u.cached_input_tokens, u.cachedInputTokens, u.cacheReadTokens, u.input_tokens_details?.cached_tokens) ?? 0;
-  const write = number(u.cache_creation_input_tokens, u.cacheWriteTokens) ?? 0;
+  const read = number(u.cache_read_input_tokens, u.cached_input_tokens, u.cachedInputTokens, u.cacheReadTokens, u.cacheReadInputTokens, u.input_tokens_details?.cached_tokens) ?? 0;
+  const write = number(u.cache_creation_input_tokens, u.cacheWriteTokens, u.cache_write_input_tokens, u.cacheCreationInputTokens) ?? 0;
   let input = number(u.input_tokens, u.inputTokens, u.prompt_tokens);
-  if (input !== null && ('cache_read_input_tokens' in u || 'cache_creation_input_tokens' in u)) input += read + write;
+  if (input !== null && ('cache_read_input_tokens' in u || 'cache_creation_input_tokens' in u || 'cacheReadTokens' in u || 'cacheReadInputTokens' in u)) input += read + write;
   const output = number(u.output_tokens, u.outputTokens, u.completion_tokens);
   const cost = number(result.costUsd, result.total_cost_usd, u.costUSD, u.costUsd);
   const cents = number(raw.cost?.chargedCents);
   return {
-    inputTokens: input, outputTokens: output, cachedInputTokens: read, cacheWriteTokens: write,
-    reasoningTokens: number(u.reasoningOutputTokens, u.reasoningTokens, u.reasoning_tokens, u.output_tokens_details?.reasoning_tokens) ?? 0,
+    inputTokens: input, outputTokens: output, cachedInputTokens: read, cacheWriteTokens: write, cacheWriteLongTokens: number(u.cache_creation?.ephemeral_1h_input_tokens, u.cacheCreationEphemeral1hInputTokens) ?? 0,
+    reasoningTokens: number(u.reasoningOutputTokens, u.reasoning_output_tokens, u.thinkingTokens, u.output_tokens_details?.thinking_tokens, u.reasoningTokens, u.reasoning_tokens, u.output_tokens_details?.reasoning_tokens) ?? 0,
     totalTokens: number(u.total_tokens, u.totalTokens) ?? (input !== null || output !== null ? (input ?? 0) + (output ?? 0) : null),
     costUsd: cost ?? (cents === null ? null : cents / 100),
   };
 }
 
-export function recordTokenUsage(data, result, { conversationId, runtimeId, model, turnId, purpose = 'reply', id = randomUUID(), createdAt = new Date().toISOString() } = {}) {
+export function recordTokenUsage(data, result, { conversationId, runtimeId, model, turnId, purpose = 'reply', id = randomUUID(), callId = id, createdAt = new Date().toISOString() } = {}) {
   data.tokenUsage ||= [];
   if (data.tokenUsage.some(entry => entry.id === id)) return id;
-  data.tokenUsage.push({ id, conversationId, runtimeId, model: result.model || model || null, turnId, purpose, createdAt, ...normalizeTokenUsage(result) });
+  if (result.modelUsage && Object.keys(result.modelUsage).length) {
+    for (const [usedModel, usage] of Object.entries(result.modelUsage)) recordTokenUsage(data, { model: usedModel, usage }, { conversationId, runtimeId, turnId, purpose, createdAt, callId, id: `${id}:${usedModel}` });
+    return id;
+  }
+  data.tokenUsage.push({ id, callId, conversationId, runtimeId, model: result.model || model || null, turnId, purpose, createdAt, requestedModel: model || null, contextOnly: result.usage?.sessionUpdate === 'usage_update' && !('inputTokens' in result.usage), ...normalizeTokenUsage(result) });
   return id;
 }
 
 export function migrateTokenUsage(data) {
-  if (data.tokenUsageMigrated) return;
-  for (const message of data.messages || []) {
-    if (!message.usage || message.usageRecordId) continue;
-    message.usageRecordId = recordTokenUsage(data, message, { id: `message:${message.id}`, conversationId: message.conversationId, runtimeId: message.runtimeId, model: message.requestedModel, turnId: message.replyToId, createdAt: message.createdAt });
+  if (!data.tokenUsageMigrated) {
+    for (const message of data.messages || []) {
+      if (!message.usage || message.usageRecordId) continue;
+      message.usageRecordId = recordTokenUsage(data, message, { id: `message:${message.id}`, conversationId: message.conversationId, runtimeId: message.runtimeId, model: message.requestedModel, turnId: message.replyToId, createdAt: message.createdAt });
+    }
+    data.tokenUsageMigrated = true;
   }
-  data.tokenUsageMigrated = true;
+  if (data.tokenUsageDetailsVersion === 2) return;
+  const messages = new Map((data.messages || []).filter(message => message.usageRecordId).map(message => [message.usageRecordId, message]));
+  for (const entry of data.tokenUsage || []) {
+    const message = messages.get(entry.id);
+    if (!message) continue;
+    if (message.usage) { const usage = normalizeTokenUsage(message); if (number(entry.costUsd) !== null) usage.costUsd = entry.costUsd; Object.assign(entry, usage); }
+    if ((!entry.model || ['default', 'auto'].includes(entry.model)) && message.requestedModel && !['default', 'auto'].includes(message.requestedModel)) entry.model = message.requestedModel;
+    entry.contextOnly = message.usage?.sessionUpdate === 'usage_update' && entry.inputTokens === null;
+  }
+  data.tokenUsageDetailsVersion = 2;
 }
 
 export function validatePricing(pricing) {
@@ -56,25 +71,46 @@ export function validatePricing(pricing) {
 }
 
 function priceEntry(entry, pricing, catalog) {
-  if (entry.costUsd !== null) return { costUsd: entry.costUsd, estimated: false, priceSource: 'reported' };
   const override = pricing.find(row => row.runtimeId === entry.runtimeId && row.model === entry.model);
   const rate = override || defaultModelPrice(entry, catalog);
-  if (!rate || entry.inputTokens === null || entry.outputTokens === null || (entry.cachedInputTokens > 0 && rate.cachedInput === null) || (entry.cacheWriteTokens > 0 && rate.cacheWrite === null)) return { costUsd: null, estimated: false, priceSource: 'unavailable' };
-  return { estimated: true, priceSource: override ? 'custom' : 'automatic', costUsd: (Math.max(0, entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteTokens) * rate.input + entry.cachedInputTokens * rate.cachedInput + entry.cacheWriteTokens * rate.cacheWrite + entry.outputTokens * rate.output) / 1e6 };
+  const savings = rate && rate.cachedInput !== null ? Math.max(0, rate.input - rate.cachedInput) * entry.cachedInputTokens / 1e6 : null;
+  if (number(entry.costUsd) !== null) return { costUsd: entry.costUsd, estimated: false, priceSource: 'reported', cacheSavingsUsd: savings };
+  let reason = null;
+  if (entry.contextOnly) reason = 'Provider reported context occupancy only, not billable input/output tokens.';
+  else if (entry.inputTokens === null || entry.outputTokens === null) reason = 'Provider did not report input and output token counts.';
+  else if (!entry.model || ['default', 'auto'].includes(entry.model)) reason = 'The actual model ID was not recorded for this call.';
+  else if (entry.model.includes(',')) reason = 'Older multi-model reply has combined tokens without a per-model split.';
+  else if (!rate) reason = 'No published price matches this model and speed variant.';
+  else if (entry.cachedInputTokens > 0 && rate.cachedInput === null) reason = 'No cache-read rate is available for this model.';
+  else if (entry.cacheWriteTokens > 0 && rate.cacheWrite === null) reason = 'No cache-write rate is available for this model.';
+  if (reason) return { costUsd: null, estimated: false, priceSource: 'unavailable', unpricedReason: reason, cacheSavingsUsd: savings };
+  const longWrites = entry.cacheWriteLongTokens || 0;
+  const writeRate = rate.cacheWriteLong ?? rate.cacheWrite;
+  return { estimated: true, priceSource: override ? 'custom' : 'automatic', cacheSavingsUsd: savings, costUsd: (Math.max(0, entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteTokens) * rate.input + entry.cachedInputTokens * rate.cachedInput + Math.max(0, entry.cacheWriteTokens - longWrites) * rate.cacheWrite + longWrites * writeRate + entry.outputTokens * rate.output) / 1e6 };
 }
 
 function totals(entries) {
   const sum = field => entries.reduce((total, entry) => total + (entry[field] ?? 0), 0);
-  return { calls: entries.length, inputTokens: sum('inputTokens'), outputTokens: sum('outputTokens'), cachedInputTokens: sum('cachedInputTokens'), cacheWriteTokens: sum('cacheWriteTokens'), reasoningTokens: sum('reasoningTokens'), totalTokens: sum('totalTokens'), costUsd: sum('costUsd'), unknownTokens: entries.filter(entry => entry.totalTokens === null).length, unknownCosts: entries.filter(entry => entry.costUsd === null).length, estimatedCosts: entries.filter(entry => entry.estimated).length };
+  return { calls: new Set(entries.map(entry => entry.callId || entry.id)).size, records: entries.length, sessions: new Set(entries.map(entry => entry.conversationId).filter(Boolean)).size, inputTokens: sum('inputTokens'), uncachedInputTokens: entries.reduce((sum, entry) => sum + Math.max(0, (entry.inputTokens || 0) - entry.cachedInputTokens - entry.cacheWriteTokens), 0), outputTokens: sum('outputTokens'), cachedInputTokens: sum('cachedInputTokens'), cacheWriteTokens: sum('cacheWriteTokens'), reasoningTokens: sum('reasoningTokens'), totalTokens: sum('totalTokens'), costUsd: sum('costUsd'), cacheSavingsUsd: sum('cacheSavingsUsd'), unknownSavings: entries.filter(entry => entry.cachedInputTokens > 0 && entry.cacheSavingsUsd === null).length, unknownTokens: entries.filter(entry => entry.totalTokens === null).length, unknownCosts: entries.filter(entry => entry.costUsd === null).length, estimatedCosts: entries.filter(entry => entry.estimated).length };
 }
-
+function grouped(entries, key) {
+  const groups = new Map();
+  for (const entry of entries) { const value = key(entry); if (!groups.has(value)) groups.set(value, []); groups.get(value).push(entry); }
+  return [...groups];
+}
 export function tokenAnalytics(data, now = new Date()) {
   const entries = (data.tokenUsage || []).map(entry => ({ ...entry, ...priceEntry(entry, data.tokenPricing || [], data.modelPricing?.prices) }));
-  const aggregate = list => ({ ...totals(list), models: [...new Set(list.map(entry => JSON.stringify([entry.runtimeId, entry.model])))].map(key => { const [runtimeId, model] = JSON.parse(key); const modelEntries = list.filter(entry => entry.runtimeId === runtimeId && entry.model === model); return { runtimeId, model, priceSources: [...new Set(modelEntries.map(entry => entry.priceSource))], defaultPrice: defaultModelPrice({ runtimeId, model, inputTokens: 0 }, data.modelPricing?.prices), ...totals(modelEntries) }; }) });
+  const daily = list => grouped(list.filter(entry => Number.isFinite(Date.parse(entry.createdAt))), entry => new Date(entry.createdAt).toISOString().slice(0, 10)).sort(([a], [b]) => a.localeCompare(b)).map(([date, rows]) => ({ date, ...totals(rows) }));
+  const aggregate = list => ({ ...totals(list), days: daily(list), models: grouped(list, entry => JSON.stringify([entry.runtimeId, entry.model])).map(([key, rows]) => {
+    const [runtimeId, model] = JSON.parse(key);
+    return { runtimeId, model, priceSources: [...new Set(rows.map(entry => entry.priceSource))], unpricedReasons: [...new Set(rows.map(entry => entry.unpricedReason).filter(Boolean))], defaultPrice: defaultModelPrice({ runtimeId, model, inputTokens: 0 }, data.modelPricing?.prices), ...totals(rows) };
+  }) });
   return {
-    periods: Object.fromEntries([7, 30, 90, 365, 'all'].map(days => [days, aggregate(entries.filter(entry => days === 'all' || (Date.parse(entry.createdAt) >= now.getTime() - days * 86400000 && Date.parse(entry.createdAt) <= now.getTime())))])),
+    periods: Object.fromEntries([1, 7, 30, 90, 365, 'all'].map(days => {
+      const list = entries.filter(entry => days === 'all' || (Date.parse(entry.createdAt) >= now.getTime() - days * 86400000 && Date.parse(entry.createdAt) <= now.getTime()));
+      return [days, { ...aggregate(list), providers: grouped(list, entry => entry.runtimeId).map(([runtimeId, rows]) => ({ runtimeId, ...aggregate(rows) })) }];
+    })),
     conversations: Object.fromEntries((data.conversations || []).map(room => [room.id, aggregate(entries.filter(entry => entry.conversationId === room.id))])),
-    pricing: data.tokenPricing || [],
-    automaticPricing: pricingInfo(data),
+    pricing: data.tokenPricing || [], automaticPricing: pricingInfo(data), generatedAt: now.toISOString(),
   };
 }
