@@ -34,7 +34,7 @@ function chartSvg(data) {
 }
 export function renderInlineVisual(block, language, source) {
   if (!['mermaid', 'chart'].includes(language)) return;
-  const output = document.createElement('div'); output.className = 'inline-visual'; output.textContent = 'Rendering?';
+  const output = document.createElement('div'); output.className = 'inline-visual'; output.textContent = 'Rendering…';
   const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'View source';
   block.replaceWith(output, details); details.append(summary, block);
   const fail = error => { output.textContent = `Unable to render ${language}: ${error.message || 'invalid source'}`; details.open = true; };
