@@ -3,6 +3,14 @@ import { createActivityTracker, finalizeActivity } from './activity.js';
 import { mkdir, readFile, writeFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { SUBAGENT_SERVER } from './subagents.js';
+
+// Convoke's per-turn subagent endpoint, as Codex MCP configuration. Its one tool needs no approval.
+export function codexSubagentConfig(subagents) {
+  if (!subagents?.url) return {};
+  const key = `mcp_servers.${SUBAGENT_SERVER}`;
+  return { [`${key}.url`]: subagents.url, [`${key}.startup_timeout_sec`]: 20, [`${key}.tool_timeout_sec`]: 900, [`${key}.default_tools_approval_mode`]: 'approve' };
+}
 
 export function codexLaunchArguments({ webSearch = false, platform = process.platform } = {}) {
   return ['app-server', '--listen', 'stdio://', '-c', `web_search=${webSearch ? 'live' : 'disabled'}`, ...(platform === 'win32' ? ['-c', 'windows.sandbox=unelevated'] : [])];
@@ -95,7 +103,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             else tracker.push({ type: 'item.completed', item: { ...item, type: 'agent_message' } });
           }
           else if (item) {
-            const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning' }[item.type];
+            const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call' }[item.type];
             if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode } });
           }
         } else if (method === 'thread/tokenUsage/updated') usage = params.tokenUsage?.last || params.tokenUsage;
@@ -103,7 +111,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
       } });
       try {
         const edit = options.project?.access === 'edit';
-        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) } };
+        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project), ...codexSubagentConfig(options.subagents) } };
         const started = options.sessionId
           ? await rpc.request('thread/resume', { ...base, threadId: options.sessionId, excludeTurns: true })
           : await rpc.request('thread/start', { ...base, ephemeral: !options.persistent });

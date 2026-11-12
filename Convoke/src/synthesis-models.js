@@ -22,6 +22,12 @@ function compareModels(a, b) {
     || Number(av.fast) - Number(bv.fast);
 }
 
+// The strongest advertised model, by the same policy. Automatic aliases are never chosen.
+export function rankModels(models) {
+  return [...models].filter(model => model.id && validModelId(model.id) && !/^(auto|default)$/i.test(model.id)).sort(compareModels);
+}
+export const bestModel = models => rankModels(models)[0] || null;
+
 export function selectSynthesisModels(runtimes, catalogs) {
   const claude = runtimes.find(runtime => runtime.id === 'claude' && runtime.enabled !== false);
   if (!claude) throw new Error('Synthesize requires Claude Fable for the final answer. Enable Claude and check sign-in in Settings.');
