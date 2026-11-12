@@ -57,6 +57,7 @@
         <div class="room-ident"><h1 id="roomTitle">New chat</h1><span id="roomSubtitle" hidden></span></div>
         <div class="header-actions"><button id="moveRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Move</button><button id="renameRoom" type="button" class="secondary-button" aria-haspopup="dialog" hidden>Rename</button><button id="archiveRoom" type="button" class="secondary-button" hidden>Archive</button><button id="deleteRoom" type="button" class="secondary-button danger-button" hidden>Delete</button><button type="button" id="toggleUsage" class="usage-button" popovertarget="planUsage" aria-label="Show plan usage">Plan usage <span id="usageSummary">Checking…</span></button><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector">◨</button></div>
       </header>
+      <nav class="agent-track" id="agentTrack" aria-label="Agents in this conversation" hidden></nav>
       <div class="thread" id="messages" aria-live="polite"></div>
       <div class="compose-area">
         <div class="chat-hero" id="chatHero" hidden><h2 id="heroTitle"></h2><p id="heroSubtitle"></p></div>
@@ -102,6 +103,7 @@
     <aside class="inspector" id="inspector">
       <div class="inspector-heading"><span>WORKSPACE</span><button type="button" id="closeInfo" class="icon-button" aria-label="Close right panel">×</button></div>
       <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
+      <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
       <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
       <div class="inspector-bottom"><span class="kbd">↵</span> send &nbsp; <span class="kbd">⇧ ↵</span> new line</div>
     </aside>
