@@ -164,7 +164,7 @@ export function createSubagentBroker({ run, catalog, env = process.env, retryDel
     const agent = { runtimeId: base.id, runtimeName: spec.name, replyToId: session.turnId, phase: 'subagent', leadRuntimeId: session.leadRuntimeId, task: task.slice(0, 300), model: null, requestedModel: modelId, approvals: [] };
     session.operation?.agents.push(agent);
     try {
-      return await run({ runtime, messages: [{ role: 'system', content: SUBAGENT_SYSTEM }, { role: 'user', content: task }], env, signal: session.signal, persistent: false, timeoutMs: attemptTimeoutMs,
+      return await run({ runtime, conversationId: session.operation?.conversationId, turnId: session.turnId, messages: [{ role: 'system', content: SUBAGENT_SYSTEM }, { role: 'user', content: task }], env, signal: session.signal, persistent: false, timeoutMs: attemptTimeoutMs,
         ...(session.approvals ? { onApproval: request => session.approvals.request(agent, request) } : {}),
         onActivity: timeline => { agent.activity = timeline; }, onMetadata: metadata => { if (metadata.model) agent.model = metadata.model; } });
     } finally { session.approvals?.cancel(agent); if (session.operation) session.operation.agents = session.operation.agents.filter(item => item !== agent); }

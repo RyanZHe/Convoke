@@ -1,3 +1,4 @@
+import { migrateTokenUsage } from './token-usage.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -148,6 +149,7 @@ export class Store {
       }
       this.data.antigravityAcpMigrated = true;
     }
+    migrateTokenUsage(this.data);
     delete this.data.agentSettings;
     this.save();
   }

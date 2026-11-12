@@ -24,11 +24,27 @@
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><div class="side-section-actions"><button id="addFolder" class="icon-button" title="New folder" aria-label="New folder">▤</button><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation">＋</button></div></div>
       <div id="roomList" class="nav-list"></div><details id="archivedRooms" class="archived-rooms"><summary>Archived <span id="archiveCount">0</span></summary><div id="archiveList" class="nav-list"></div></details>
       <div class="sidebar-bottom">
+        <a href="#usage" id="openUsage" class="nav-item settings-link"><span class="nav-icon">?</span><span class="item-name">Token usage &amp; cost</span></a>
         <a href="#status" id="openStatus" class="nav-item settings-link"><span class="nav-icon">◉</span><span class="item-name">Agent status</span></a>
         <a href="#settings" id="openSettings" class="nav-item settings-link"><span class="nav-icon">⚙</span><span class="item-name">Settings</span></a>
         <div id="connectionStatus" class="connection"></div>
       </div>
     </aside>
+    <main class="settings-panel" id="usagePage" hidden aria-labelledby="tokenUsageTitle">
+      <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">?</button><div class="room-ident"><h1 id="tokenUsageTitle">Token usage &amp; cost</h1><span>Activity recorded in this workspace</span></div><a href="#chat" class="secondary-button">Back to chat</a></header>
+      <div class="settings-content">
+        <div class="settings-section-title"><h2>Overall usage</h2><label>Period <select id="tokenPeriod"><option value="7">Last 7 days</option><option value="30" selected>Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option><option value="all">All time</option></select></label><button id="refreshTokenUsage" type="button" class="secondary-button">Refresh</button></div>
+        <p class="settings-help">Rolling time windows. Includes title generation, comparisons, synthesis and subagent calls. Provider costs are reported USD amounts; configured prices produce estimates, not subscription bills. Missing data is never treated as free usage.</p>
+        <div id="tokenTotals" class="token-totals"></div>
+        <h3>By agent and model ? selected period</h3>
+        <div class="token-table-wrap"><table class="token-table"><thead><tr><th>Agent</th><th>Model</th><th>Calls</th><th>Input</th><th>Output</th><th>Cached input</th><th>Cost (USD)</th></tr></thead><tbody id="tokenModelRows"></tbody></table></div>
+        <h3>Conversations ? all time</h3>
+        <div class="token-table-wrap"><table class="token-table"><thead><tr><th>Conversation</th><th>Calls</th><th>Tokens</th><th>Cost (USD)</th></tr></thead><tbody id="tokenConversationRows"></tbody></table></div>
+        <details><summary>Model pricing for estimates</summary><p class="settings-help">USD per million tokens. Use the exact agent and model IDs shown above. No default prices are assumed. Saving prices recalculates estimates for historical calls; provider-reported costs take priority. Cache reads/writes are included in input totals, reasoning in output. Deleted conversations retain their usage in overall totals; copied messages do not create new usage.</p>
+          <form id="tokenPricingForm"><div id="tokenPriceRows"></div><div class="token-price-actions"><button id="addTokenPrice" type="button" class="secondary-button">Add model price</button><button type="submit" class="send-button">Save prices</button></div></form>
+        </details><p id="tokenUsageStatus" role="status" class="settings-help">Older messages are included when usage was saved. Failed or cancelled calls without a completed usage report cannot be counted.</p>
+      </div>
+    </main>
     <main class="settings-panel" id="statusPage" hidden aria-labelledby="statusTitle">
       <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button><div class="room-symbol">◉</div><div class="room-ident"><h1 id="statusTitle">Agent status</h1><span>Local agents on this computer</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
       <div class="settings-content">
@@ -104,6 +120,7 @@
       <div class="inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-controls="inspector" aria-label="Resize right panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
+        <section class="inspector-section"><h2>Tokens &amp; cost ? all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div><a href="#usage">View overall usage ?</a></section>
         <section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
         <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
         <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
