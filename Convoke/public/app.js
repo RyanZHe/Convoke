@@ -5,6 +5,7 @@ import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
+import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -44,6 +45,7 @@ try {
   const saved = JSON.parse(localStorage.getItem('convoke-folder-open'));
   if (saved && typeof saved === 'object' && !Array.isArray(saved)) folderOpenState = saved;
 } catch {}
+let conversationSort = normalizeConversationSort(localStorage.getItem('convoke-conversation-sort'));
 let timer;
 const savedLegacyRuntimeId = localStorage.getItem('teammates-chat-runtime') || 'auto';
 const legacyChatRuntimeId = savedLegacyRuntimeId === 'gemini' ? 'antigravity' : savedLegacyRuntimeId;
@@ -1072,13 +1074,16 @@ function folderBadgeHue(name) {
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
 let navStructureKey = '';
 function navigationStructureKey() {
-  const active = state.conversations.filter(c => !c.archivedAt);
-  const archived = state.conversations.filter(c => c.archivedAt);
+  const times = conversationActivityTimes();
+  const active = sortConversations(state.conversations.filter(c => !c.archivedAt), conversationSort, times);
+  const archived = sortConversations(state.conversations.filter(c => c.archivedAt), conversationSort, times);
   // Titles are patched in place; including them here forced a full rebuild when auto-title landed.
+  // Sorted ids are part of the key so Recent reorders when activity moves a chat.
   return JSON.stringify({
     folders: (state.folders || []).map(folder => [folder.id, folder.name]),
     rooms: active.map(c => [c.id, c.folderId || '']),
     archived: archived.map(c => c.id),
+    sort: conversationSort,
     current: currentRoomId,
     draftActive: onDraftScreen() && !auxiliaryHash(),
     agents: chatRuntimes.filter(r => r.enabled).length,
@@ -1098,6 +1103,11 @@ function syncConversationNavStatus(button, c, times) {
 // Progress polls only need running/title patches. Never tear down the list unless rows are missing.
 function syncNavigationProgress() {
   if (!state) return;
+  // Order can change under Recent when a chat gets new activity; reuse the full render path.
+  if (navigationStructureKey() !== navStructureKey) {
+    renderNavigation();
+    return;
+  }
   $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
   const active = state.conversations.filter(c => !c.archivedAt);
   const times = conversationActivityTimes();
@@ -1112,11 +1122,36 @@ function syncNavigationProgress() {
   if (intact) return;
   renderNavigation();
 }
+function syncConversationSortControl() {
+  const button = $('conversationSortButton');
+  const label = conversationSortLabel(conversationSort);
+  const title = `Sort conversations · ${label}`;
+  button.title = title;
+  button.setAttribute('aria-label', title);
+  const menu = $('conversationSortMenu');
+  for (const option of menu.querySelectorAll('[data-sort]')) {
+    option.setAttribute('aria-checked', String(option.dataset.sort === conversationSort));
+  }
+}
+function positionConversationSortMenu() {
+  const menu = $('conversationSortMenu');
+  const trigger = $('conversationSortButton').getBoundingClientRect();
+  menu.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - menu.offsetWidth - 12))}px`;
+  menu.style.top = `${Math.max(12, Math.min(trigger.bottom + 6, innerHeight - menu.offsetHeight - 12))}px`;
+}
+function setConversationSort(mode) {
+  conversationSort = normalizeConversationSort(mode);
+  localStorage.setItem('convoke-conversation-sort', conversationSort);
+  syncConversationSortControl();
+  navStructureKey = '';
+  if (state) renderNavigation();
+}
 function renderNavigation() {
   $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
-  const active = state.conversations.filter(c => !c.archivedAt);
-  const key = navigationStructureKey();
+  syncConversationSortControl();
   const times = conversationActivityTimes();
+  const active = sortConversations(state.conversations.filter(c => !c.archivedAt), conversationSort, times);
+  const key = navigationStructureKey();
   if (key === navStructureKey) {
     let intact = true;
     for (const c of active) {
@@ -1166,7 +1201,7 @@ function renderNavigation() {
     for (const c of members) nested.append(conversationNavButton(c, times));
   }
   for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c, times));
-  const archived = state.conversations.filter(c => c.archivedAt);
+  const archived = sortConversations(state.conversations.filter(c => c.archivedAt), conversationSort, times);
   $('archiveCount').textContent = archived.length;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
   for (const c of archived) {
@@ -1802,6 +1837,26 @@ $('editPromptForm').addEventListener('submit', async event => {
   await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body }, Boolean(source.project));
 });
 $('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
+{
+  const menu = $('conversationSortMenu');
+  menu.replaceChildren();
+  for (const mode of CONVERSATION_SORT_MODES) {
+    const option = child(menu, 'button', 'conversation-sort-option', conversationSortLabel(mode));
+    option.type = 'button';
+    option.dataset.sort = mode;
+    option.setAttribute('role', 'menuitemradio');
+    option.setAttribute('aria-checked', String(mode === conversationSort));
+    option.onclick = () => {
+      setConversationSort(mode);
+      menu.hidePopover();
+      $('conversationSortButton').focus();
+    };
+  }
+  $('conversationSortMenu').addEventListener('toggle', event => {
+    if (event.newState === 'open') positionConversationSortMenu();
+  });
+  syncConversationSortControl();
+}
 $('addRoom').onclick = () => {
   $('newRoomName').value = ''; $('newRoomDialog').showModal();
 };

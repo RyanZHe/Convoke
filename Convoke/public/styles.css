@@ -100,6 +100,11 @@ html,body{height:100%;overflow:hidden}
 
 .archived-rooms{margin-top:20px;min-height:32px}.archived-rooms summary{cursor:pointer;padding:8px 12px;color:#9ca8be;font-size:12px}.archived-rooms summary span{float:right}.danger-button{color:#ffd1d1;background:#65393f}.danger-button:hover{background:#81454d}#deleteRoomDialog p,#deleteFolderDialog p{font-size:13px;line-height:1.6;color:#b8c2d3}.sidebar{overflow-y:auto}.header-actions{flex-wrap:wrap;gap:7px}@media(max-width:700px){.archived-rooms summary{font-size:10px;padding:8px 0}.header-actions .secondary-button{font-size:10px;padding:7px}.chat-header{flex-wrap:wrap}}
 .side-section-actions{display:flex;align-items:center;gap:2px}
+.conversation-sort-menu{position:fixed;inset:auto;margin:0;min-width:168px;padding:6px;background:#181d27;color:#e7eaf1;border:1px solid #414454;border-radius:10px;box-shadow:0 12px 40px #0008}
+.conversation-sort-option{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:0;border-radius:7px;color:#c7cedc;padding:8px 10px;font-size:12px;font-weight:600;text-align:left}
+.conversation-sort-option:hover,.conversation-sort-option:focus-visible{background:#242b3a;color:#fff;outline:none}
+.conversation-sort-option[aria-checked="true"]{background:#2c2745;color:#e7e2fb}
+.conversation-sort-option[aria-checked="true"]::after{content:"✓";font-size:11px;color:#b8a8f1}
 .nav-folder{margin:2px 0 6px;border-radius:9px}
 .nav-folder-summary{display:flex;align-items:center;gap:8px;list-style:none;cursor:pointer;border-radius:9px;padding:8px 8px 8px 10px;color:#c3cad8;min-height:36px}
 .nav-folder-summary::-webkit-details-marker{display:none}
