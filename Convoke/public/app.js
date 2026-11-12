@@ -730,6 +730,7 @@ function toast(text) {
 }
 function conversationNavButton(c) {
   const button = elem('button', 'nav-item');
+  button.dataset.roomId = c.id;
   if (c.id === currentRoomId) button.classList.add('active');
   const running = state.operations?.some(operation => operation.conversationId === c.id);
   const icon = child(button, 'div', 'nav-icon' + (running ? ' running' : ' finished'), running ? '●' : '✓');
@@ -740,10 +741,52 @@ function conversationNavButton(c) {
   button.onclick = () => setRoom(c.id);
   return button;
 }
+// Polling refreshes navigation often while an agent works. Rebuilding the whole list
+// every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
+let navStructureKey = '';
+function navigationStructureKey() {
+  const active = state.conversations.filter(c => !c.archivedAt);
+  const archived = state.conversations.filter(c => c.archivedAt);
+  return JSON.stringify({
+    folders: (state.folders || []).map(folder => [folder.id, folder.name]),
+    rooms: active.map(c => [c.id, c.folderId || '', c.title]),
+    archived: archived.map(c => [c.id, c.title]),
+    current: currentRoomId,
+    draftActive: room().draft && !['#settings', '#status'].includes(location.hash),
+    agents: chatRuntimes.filter(r => r.enabled).length,
+  });
+}
+function syncConversationNavStatus(button, c) {
+  const running = state.operations?.some(operation => operation.conversationId === c.id);
+  button.classList.toggle('active', c.id === currentRoomId);
+  const icon = button.querySelector('.nav-icon');
+  if (icon) {
+    const next = 'nav-icon' + (running ? ' running' : ' finished');
+    // Only rewrite the icon when status changes, so the running pulse is not restarted each poll.
+    if (icon.className !== next) {
+      icon.className = next;
+      icon.textContent = running ? '●' : '✓';
+      icon.title = running ? 'Running' : 'Finished';
+    }
+  }
+  const name = button.querySelector('.item-name');
+  if (name && name.textContent !== c.title) name.textContent = c.title;
+}
 function renderNavigation() {
   $('newChat').classList.toggle('active', room().draft && !['#settings', '#status'].includes(location.hash));
-  const rooms = $('roomList'); rooms.replaceChildren();
   const active = state.conversations.filter(c => !c.archivedAt);
+  const key = navigationStructureKey();
+  if (key === navStructureKey) {
+    let intact = true;
+    for (const c of active) {
+      const button = document.querySelector(`#roomList .nav-item[data-room-id="${c.id}"]`);
+      if (!button) { intact = false; break; }
+      syncConversationNavStatus(button, c);
+    }
+    if (intact) return;
+  }
+  navStructureKey = key;
+  const rooms = $('roomList'); rooms.replaceChildren();
   const folderIds = new Set((state.folders || []).map(folder => folder.id));
   for (const folder of state.folders || []) {
     const group = child(rooms, 'details', 'nav-folder');
@@ -785,6 +828,7 @@ function renderNavigation() {
   const archiveList = $('archiveList'); archiveList.replaceChildren();
   for (const c of archived) {
     const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : ''));
+    button.dataset.roomId = c.id;
     button.title = c.title;
     child(button, 'span', 'nav-icon', '▤'); child(button, 'span', 'item-name', c.title);
     button.onclick = () => setRoom(c.id);
