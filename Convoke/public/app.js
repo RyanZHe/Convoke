@@ -58,7 +58,7 @@ let rightOverlayOpen = false;
 // The new-chat screen starts with the right panel hidden. Left stays open if it was open in the conversation you left.
 // Toggling panels there is temporary and leaves the saved layout alone.
 let draftPanels = { left: false, right: false };
-const inDraftView = () => Boolean(state) && !['#settings', '#status', '#usage'].includes(location.hash) && room().draft;
+const inDraftView = () => Boolean(state) && onDraftScreen() && !auxiliaryHash();
 const leftCollapsed = () => inDraftView() ? !draftPanels.left : layoutPrefs.leftCollapsed;
 const wideLayout = matchMedia('(min-width:1151px)');
 let layoutSave = Promise.resolve();
@@ -432,6 +432,8 @@ $('resetAgentMemory').onclick = async () => {
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
+// Keep the sidebar's relative times current while nothing else re-renders it.
+setInterval(() => { if (state && !document.hidden) renderNavigation(); }, 60000);
 const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
 const COMPANY_ICONS = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', cursor: 'cursor', antigravity: 'gemini', 'antigravity-desktop': 'gemini', gemini: 'gemini' };
 const agentCompany = id => COMPANY_ICONS[String(id || '').replace(/^(local|model):/, '')] || null;
@@ -967,7 +969,14 @@ let draftProject = null;
 function draftRoom() {
   return { id: DRAFT_ID, draft: true, type: 'chat', title: 'New chat', project: draftProject };
 }
-function room() { return currentRoomId !== DRAFT_ID && state.conversations.find(c => c.id === currentRoomId) || draftRoom(); }
+function auxiliaryHash() { return ['#settings', '#status', '#usage'].includes(location.hash); }
+function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
+// Keep a real conversation selected even if one poll response briefly omits it; falling
+// back to the draft would light up New chat and show the empty-chat hero mid-run.
+function room() {
+  if (onDraftScreen()) return draftRoom();
+  return state?.conversations?.find(c => c.id === currentRoomId) || { id: currentRoomId, type: 'chat', title: $('roomTitle')?.textContent || 'Conversation' };
+}
 // Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
 async function createFromDraft(body) {
   const draft = draftRoom();
@@ -1007,18 +1016,58 @@ function toast(text) {
   const node = $('toast'); node.textContent = text; node.hidden = false;
   timer = setTimeout(() => { node.hidden = true; }, 5500);
 }
-function conversationNavButton(c) {
+// Last activity in a conversation: its newest message, or when it was created.
+function conversationActivityTimes() {
+  const times = new Map();
+  for (const message of state.messages || []) {
+    const t = Date.parse(message.createdAt);
+    if (t > (times.get(message.conversationId) || 0)) times.set(message.conversationId, t);
+  }
+  return times;
+}
+function timeAgo(timestamp, now = Date.now()) {
+  if (!Number.isFinite(timestamp)) return '';
+  const minutes = Math.max(0, Math.floor((now - timestamp) / 60000));
+  if (minutes < 1) return 'now';
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d`;
+  if (days < 30) return `${Math.floor(days / 7)}w`;
+  if (days < 365) return `${Math.floor(days / 30)}mo`;
+  return `${Math.floor(days / 365)}y`;
+}
+// Running conversations show a pulsing dot where the relative time otherwise sits.
+function syncNavTime(node, c, running, times) {
+  const timestamp = times.get(c.id) || Date.parse(c.createdAt);
+  const text = running ? '●' : timeAgo(timestamp);
+  const className = 'nav-time' + (running ? ' running' : '');
+  if (node.className !== className) node.className = className;
+  if (node.textContent !== text) node.textContent = text;
+  node.title = running ? 'Running' : Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : '';
+}
+function conversationNavButton(c, times = conversationActivityTimes()) {
   const button = elem('button', 'nav-item');
   button.dataset.roomId = c.id;
   if (c.id === currentRoomId) button.classList.add('active');
   const running = state.operations?.some(operation => operation.conversationId === c.id);
-  const icon = child(button, 'div', 'nav-icon' + (running ? ' running' : ' finished'), running ? '●' : '✓');
-  icon.title = running ? 'Running' : 'Finished';
-  icon.setAttribute('aria-hidden', 'true');
   const metadata = child(button, 'div', 'item-meta');
   child(metadata, 'span', 'item-name', c.title);
+  syncNavTime(child(button, 'span', 'nav-time'), c, running, times);
   button.onclick = () => setRoom(c.id);
   return button;
+}
+// Two-character badge for a project folder: initials of its first two words, else its first two letters.
+function folderAbbreviation(name) {
+  const words = String(name || '').replace(/([a-z])([A-Z])/g, '$1 $2').split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  const letters = words.length >= 2 ? words[0][0] + words[1][0] : Array.from(words[0] || '?').slice(0, 2).join('');
+  return letters.toUpperCase();
+}
+function folderBadgeHue(name) {
+  let hash = 0;
+  for (const ch of String(name || '')) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+  return hash % 360;
 }
 // Polling refreshes navigation often while an agent works. Rebuilding the whole list
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
@@ -1026,41 +1075,55 @@ let navStructureKey = '';
 function navigationStructureKey() {
   const active = state.conversations.filter(c => !c.archivedAt);
   const archived = state.conversations.filter(c => c.archivedAt);
+  // Titles are patched in place; including them here forced a full rebuild when auto-title landed.
   return JSON.stringify({
     folders: (state.folders || []).map(folder => [folder.id, folder.name]),
-    rooms: active.map(c => [c.id, c.folderId || '', c.title]),
-    archived: archived.map(c => [c.id, c.title]),
+    rooms: active.map(c => [c.id, c.folderId || '']),
+    archived: archived.map(c => c.id),
     current: currentRoomId,
-    draftActive: room().draft && !['#settings', '#status', '#usage'].includes(location.hash),
+    draftActive: onDraftScreen() && !auxiliaryHash(),
     agents: chatRuntimes.filter(r => r.enabled).length,
   });
 }
-function syncConversationNavStatus(button, c) {
+function conversationNavNode(c) {
+  return document.querySelector(`#roomList .nav-item[data-room-id="${CSS.escape(c.id)}"]`);
+}
+function syncConversationNavStatus(button, c, times) {
   const running = state.operations?.some(operation => operation.conversationId === c.id);
   button.classList.toggle('active', c.id === currentRoomId);
-  const icon = button.querySelector('.nav-icon');
-  if (icon) {
-    const next = 'nav-icon' + (running ? ' running' : ' finished');
-    // Only rewrite the icon when status changes, so the running pulse is not restarted each poll.
-    if (icon.className !== next) {
-      icon.className = next;
-      icon.textContent = running ? '●' : '✓';
-      icon.title = running ? 'Running' : 'Finished';
-    }
-  }
+  const time = button.querySelector('.nav-time');
+  if (time) syncNavTime(time, c, running, times);
   const name = button.querySelector('.item-name');
   if (name && name.textContent !== c.title) name.textContent = c.title;
 }
+// Progress polls only need running/title patches. Never tear down the list unless rows are missing.
+function syncNavigationProgress() {
+  if (!state) return;
+  $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
+  const active = state.conversations.filter(c => !c.archivedAt);
+  const times = conversationActivityTimes();
+  let intact = document.querySelectorAll('#roomList .nav-item[data-room-id]').length === active.length;
+  if (intact) {
+    for (const c of active) {
+      const button = conversationNavNode(c);
+      if (!button) { intact = false; break; }
+      syncConversationNavStatus(button, c, times);
+    }
+  }
+  if (intact) return;
+  renderNavigation();
+}
 function renderNavigation() {
-  $('newChat').classList.toggle('active', room().draft && !['#settings', '#status', '#usage'].includes(location.hash));
+  $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
   const active = state.conversations.filter(c => !c.archivedAt);
   const key = navigationStructureKey();
+  const times = conversationActivityTimes();
   if (key === navStructureKey) {
     let intact = true;
     for (const c of active) {
-      const button = document.querySelector(`#roomList .nav-item[data-room-id="${c.id}"]`);
+      const button = conversationNavNode(c);
       if (!button) { intact = false; break; }
-      syncConversationNavStatus(button, c);
+      syncConversationNavStatus(button, c, times);
     }
     if (intact) return;
   }
@@ -1075,7 +1138,9 @@ function renderNavigation() {
       localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
     });
     const summary = child(group, 'summary', 'nav-folder-summary');
-    child(summary, 'span', 'nav-icon', '◫').setAttribute('aria-hidden', 'true');
+    const badge = child(summary, 'span', 'folder-badge', folderAbbreviation(folder.name));
+    badge.style.setProperty('--folder-hue', folderBadgeHue(folder.name));
+    badge.setAttribute('aria-hidden', 'true');
     child(summary, 'span', 'item-name', folder.name);
     const actions = child(summary, 'span', 'nav-folder-actions');
     const rename = child(actions, 'button', 'icon-button nav-folder-action', '✎');
@@ -1099,9 +1164,9 @@ function renderNavigation() {
     const nested = child(group, 'div', 'nav-folder-list');
     const members = active.filter(c => c.folderId === folder.id);
     if (!members.length) child(nested, 'p', 'nav-folder-empty', 'No conversations yet');
-    for (const c of members) nested.append(conversationNavButton(c));
+    for (const c of members) nested.append(conversationNavButton(c, times));
   }
-  for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c));
+  for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c, times));
   const archived = state.conversations.filter(c => c.archivedAt);
   $('archiveCount').textContent = archived.length;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
@@ -1112,8 +1177,18 @@ function renderNavigation() {
     child(button, 'span', 'nav-icon', '▤'); child(button, 'span', 'item-name', c.title);
     button.onclick = () => setRoom(c.id);
   }
-  const caps = $('connectionStatus'); caps.replaceChildren();
-  child(caps, 'span', chatRuntimes.some(r => r.enabled) ? 'connected' : '', `Local agents ${chatRuntimes.filter(r => r.enabled).length} ●`);
+  // The Agent status button shows each chat agent's logo, dimmed when that agent can't be used.
+  const strip = $('agentAvailability'); strip.replaceChildren();
+  const lines = [];
+  for (const [id, name] of Object.entries(chatRuntimeNames)) {
+    const runtime = chatRuntimes.find(r => r.id === id);
+    const status = runtime?.enabled ? 'available' : runtime?.installed ? 'disabled' : 'not found';
+    const logo = child(strip, 'img', 'company-icon agent-logo' + (runtime?.enabled ? '' : ' unavailable'));
+    logo.src = `/icons/${agentCompany(id)}.svg`; logo.alt = ''; logo.dataset.company = agentCompany(id);
+    lines.push(`${name}: ${status}`);
+  }
+  const statusLabel = ['Agent status', ...lines].join('\n');
+  $('openStatus').title = statusLabel; $('openStatus').setAttribute('aria-label', `Agent status. ${lines.join(', ')}`);
 }
 function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
 // Project folder attached to a conversation: { path, access: 'read' | 'edit' }.
@@ -1613,7 +1688,7 @@ function renderApprovals() {
 async function pollChatProgress() {
   try {
     state = await request('/api/state');
-    renderNavigation(); renderMessages({ preserveScroll: true }); renderApprovals();
+    syncNavigationProgress(); renderMessages({ preserveScroll: true }); renderApprovals();
     const operation = state.operations?.find(item => item.conversationId === room().id);
     $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${agentWorkName(agent)} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
     if (busy) $('sendButton').disabled = !canInterject();
