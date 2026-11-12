@@ -8,7 +8,7 @@ A local conversation workspace for Codex, Claude, Cursor, and Antigravity ACP.
 - Discuss: a group chat between you and at least two selected runtimes. Agents take the floor one at a time and reply only when they have something to add; `@alias` or `@all` requires a reply, from you or from another agent. You can send messages while agents are replying. Agents pause after eight consecutive messages.
 - Attach a project folder for read-only or editing work in Ask with Codex or Claude, either from a local path or by cloning a Git repository into Convoke’s managed projects directory.
 - See which agents answered a conversation, in order: a strip above the thread and an Agent switches timeline in the right panel collapse runs of prompts answered by the same agent, and a divider marks each switch, including into Compare, Synthesize, or Discuss.
-- Organize conversations into sidebar folders. Deleting a folder keeps its conversations and returns them to the ungrouped list.
+- Organize conversations into sidebar folders. Deleting a folder keeps its conversations and returns them to the ungrouped list. A conversation that works in a Git repository is filed under a folder named after that repository (created if needed) unless you have already put it in a folder; moving it by hand keeps your choice.
 - Keep conversation history, archive and restore chats, or delete local conversations.
 
 Chats have no persistent personas, fixed discussion rounds, or persona task delegation. Discuss participants are provider runtimes chosen per conversation, and mentions use provider names. All chats offer the same modes. Reactions and threaded replies in Discuss are planned, not built. Runtime settings and provider sign-in remain local.

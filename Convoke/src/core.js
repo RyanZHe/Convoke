@@ -50,11 +50,32 @@ export function newFolder(data, name) {
 export function setConversationFolder(data, room, folderId) {
   if (folderId === null || folderId === undefined || folderId === '') {
     delete room.folderId;
+    delete room.repoFolder;
     return null;
   }
   if (typeof folderId !== 'string' || !data.folders.some(folder => folder.id === folderId)) throw new Error('Folder not found');
   room.folderId = folderId;
+  // A manual placement stops automatic filing by repository.
+  delete room.repoFolder;
   return folderId;
+}
+
+// Files a conversation that works in a Git repository under the sidebar folder named after it,
+// creating that folder when needed. Conversations the user placed in a folder stay put;
+// ones filed automatically follow the repository when the project changes.
+export function fileUnderRepoFolder(data, room, repoName) {
+  const name = String(repoName || '').trim().slice(0, 80);
+  if (!name) return null;
+  if (room.folderId && !room.repoFolder) return null;
+  if (!Array.isArray(data.folders)) data.folders = [];
+  const key = name.toLocaleLowerCase();
+  let folder = data.folders.find(item => item.name.trim().toLocaleLowerCase() === key);
+  if (!folder) {
+    try { folder = newFolder(data, name); } catch { return null; }
+  }
+  room.folderId = folder.id;
+  room.repoFolder = true;
+  return folder;
 }
 
 export function deleteFolder(data, folderId) {
@@ -62,7 +83,7 @@ export function deleteFolder(data, folderId) {
   if (index < 0) throw new Error('Folder not found');
   data.folders.splice(index, 1);
   for (const room of data.conversations) {
-    if (room.folderId === folderId) delete room.folderId;
+    if (room.folderId === folderId) { delete room.folderId; delete room.repoFolder; }
   }
 }
 export function addMessage(data, conversationId, senderId, body, kind = 'message', meta = {}) {
@@ -80,6 +101,7 @@ export function branchConversation(data, source, messages, title) {
     if (source[key]) branch[key] = structuredClone(source[key]);
   }
   if (source.folderId) branch.folderId = source.folderId;
+  if (source.repoFolder) branch.repoFolder = true;
   branch.branchedFromId = source.id;
   const ids = new Map(messages.map(message => [message.id, randomUUID()]));
   for (const message of messages) {
@@ -115,6 +137,7 @@ export class Store {
       room.type = 'chat';
       delete room.participantIds;
       if (room.folderId && !folderIds.has(room.folderId)) delete room.folderId;
+      if (!room.folderId) delete room.repoFolder;
     }
     if (!this.data.antigravityAcpMigrated) {
       // The old Antigravity entry described the desktop application, not ACP.

@@ -82,3 +82,24 @@ export async function cloneGitProject({
     throw new Error(detail ? `Could not clone the repository: ${detail}` : 'Could not clone the repository.');
   }
 }
+
+const REPO_NAME_TIMEOUT_MS = 5000;
+
+async function gitOutput(execFileImpl, folder, args) {
+  try {
+    const { stdout } = await execFileImpl('git', ['-C', folder, ...args], { windowsHide: true, timeout: REPO_NAME_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+    return String(stdout || '').trim() || null;
+  } catch { return null; }
+}
+
+// Names the Git repository a folder belongs to: the origin remote's name when there is one
+// (so managed clones lose their unique suffix), otherwise the work tree's directory name.
+// Returns null when the folder is not inside a Git work tree or Git is unavailable.
+export async function repoNameForFolder(folder, { execFileImpl = execFileAsync } = {}) {
+  if (!folder || typeof folder !== 'string') return null;
+  const top = await gitOutput(execFileImpl, folder, ['rev-parse', '--show-toplevel']);
+  if (!top) return null;
+  const origin = await gitOutput(execFileImpl, folder, ['config', '--get', 'remote.origin.url']);
+  const name = origin ? repoLeaf(origin) : path.basename(top.replace(/[\/]+$/, ''));
+  return name ? name.slice(0, 80) : null;
+}
