@@ -1,5 +1,6 @@
 import { claudeTurnUsage } from './usage-snapshots.js';
 import path from 'node:path';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { readCursorSdkQuota } from './native-quota.js';
 import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subagents.js';
@@ -29,11 +30,25 @@ export function claudeSdkOptions(packet, env = process.env) {
   };
 }
 
+// Image attachments are read here, in the worker, from paths the provider hub resolved.
+export async function readPacketImages(packet, readFileImpl = readFile) {
+  const images = Array.isArray(packet.images) ? packet.images.slice(0, 8) : [];
+  return Promise.all(images.map(async image => {
+    if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(image?.type) || typeof image.path !== 'string') throw new Error('Unsupported image attachment.');
+    return { type: image.type, data: (await readFileImpl(image.path)).toString('base64') };
+  }));
+}
+
 export async function runClaudeSdk(packet, emit, { query }) {
   const options = claudeSdkOptions(packet);
   let release;
   async function* noPrompt() { await new Promise(resolve => { release = resolve; }); }
-  const request = query({ prompt: packet.action === 'models' ? noPrompt() : packet.prompt, options });
+  const images = packet.action === 'models' ? [] : await readPacketImages(packet);
+  // With images the prompt is one streamed user message holding image blocks before the text.
+  async function* withImages() {
+    yield { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.data } })), { type: 'text', text: packet.prompt }] } };
+  }
+  const request = query({ prompt: packet.action === 'models' ? noPrompt() : images.length ? withImages() : packet.prompt, options });
   try {
     if (packet.action === 'models') {
       const models = await request.supportedModels();
@@ -82,7 +97,9 @@ export async function runCursorSdk(packet, emit, sdk) {
     let reportedModel;
     // Billing may arrive later; attribute only new per-turn billing records.
     const before = await agent.getUsage?.().catch(() => null);
-    const run = await agent.send(`${packet.systemPrompt}\n\n${packet.prompt}`, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
+    const images = await readPacketImages(packet);
+    const text = `${packet.systemPrompt}\n\n${packet.prompt}`;
+    const run = await agent.send(images.length ? { text, images: images.map(image => ({ data: image.data, mimeType: image.type })) } : text, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
     for await (const event of run.stream()) { if (event.type === 'system' && event.model?.id) reportedModel = event.model.id; emit({ type: 'cursor-activity', event }); }
     const result = await run.wait();
     if (result.status !== 'finished' || !result.result?.trim()) throw new Error(result.error?.message || `Cursor did not complete its answer (${result.status}).`);
