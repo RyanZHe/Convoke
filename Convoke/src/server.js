@@ -562,10 +562,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { agents: [codex, claude, cursor, google] });
       }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
-        const { leftCollapsed, rightCollapsed, rightWidth } = await readBody(req);
+        const { leftCollapsed, rightCollapsed, rightWidth, leftWidth } = await readBody(req);
         if (typeof leftCollapsed !== 'boolean' || typeof rightCollapsed !== 'boolean') throw new Error('Panel visibility settings must be booleans.');
         if (rightWidth !== undefined && (!Number.isFinite(rightWidth) || rightWidth < 220 || rightWidth > 1600)) throw new Error('Right panel width must be between 220 and 1600 pixels.');
-        storage.data.uiSettings = { leftCollapsed, rightCollapsed, ...(rightWidth !== undefined ? { rightWidth: Math.round(rightWidth) } : {}) };
+        if (leftWidth !== undefined && (!Number.isFinite(leftWidth) || leftWidth < 180 || leftWidth > 800)) throw new Error('Left panel width must be between 180 and 800 pixels.');
+        storage.data.uiSettings = { leftCollapsed, rightCollapsed, ...(rightWidth !== undefined ? { rightWidth: Math.round(rightWidth) } : {}), ...(leftWidth !== undefined ? { leftWidth: Math.round(leftWidth) } : {}) };
         storage.save();
         return respond(res, 200, { uiSettings: storage.data.uiSettings });
       }

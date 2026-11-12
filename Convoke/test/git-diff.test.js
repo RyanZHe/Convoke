@@ -106,6 +106,9 @@ test('diff API reads the conversation project, and layout saves a right panel wi
     assert.deepEqual((await (await fetch(`${base}/api/state`)).json()).uiSettings, { leftCollapsed: false, rightCollapsed: false, rightWidth: 480 });
     assert.equal((await put({ leftCollapsed: false, rightCollapsed: false, rightWidth: 50 })).status, 400);
     assert.equal((await put({ leftCollapsed: false, rightCollapsed: false, rightWidth: '500' })).status, 400);
+    assert.equal((await put({ leftCollapsed: false, rightCollapsed: false, rightWidth: 480, leftWidth: 320.6 })).status, 200);
+    assert.deepEqual((await (await fetch(`${base}/api/state`)).json()).uiSettings, { leftCollapsed: false, rightCollapsed: false, rightWidth: 480, leftWidth: 321 });
+    assert.equal((await put({ leftCollapsed: false, rightCollapsed: false, leftWidth: 100 })).status, 400);
   } finally {
     await new Promise(resolve => app.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });

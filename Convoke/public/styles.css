@@ -69,7 +69,7 @@ html,body{height:100%;overflow:hidden}
 
 /* Tables: scrollable with sticky headers, sortable columns and copy/download controls. */
 .bubble .table-block{margin:1em 0;max-width:100%}
-.bubble .table-scroll{max-width:100%;max-height:560px;overflow:auto;border:1px solid var(--theme-border,#303949);border-radius:10px;scrollbar-width:thin}
+.bubble .table-scroll{max-width:100%;max-height:560px;overflow:auto;border:1px solid var(--theme-border,#303949);border-radius:10px}
 .bubble .table-block table{display:table;margin:0;min-width:100%;border-collapse:separate;border-spacing:0;font-size:.95em}
 .bubble .table-block th,.bubble .table-block td{border:0;border-bottom:1px solid var(--theme-border,#2b3443);padding:8px 12px;vertical-align:top}
 .bubble .table-block th+th,.bubble .table-block td+td{border-left:1px solid var(--theme-border,#2b3443)}
@@ -99,7 +99,7 @@ th[aria-sort=descending] .sort-indicator{opacity:1;border-top-color:currentColor
 .preview-actions .icon-button[hidden]{display:none}
 .preview-body{flex:1;min-height:0;display:flex;border:1px solid var(--theme-border,#303949);border-radius:10px;overflow:hidden;background:#fff}
 .preview-frame{flex:1;width:100%;height:100%;border:0;background:#fff}
-.preview-code{flex:1;margin:0;overflow:auto;padding:14px 16px;background:var(--theme-canvas,#0b1018);color:var(--theme-text,#e2e6ee);font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre;scrollbar-width:thin}
+.preview-code{flex:1;margin:0;overflow:auto;padding:14px 16px;background:var(--theme-canvas,#0b1018);color:var(--theme-text,#e2e6ee);font:12px/1.6 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre}
 .preview-note{flex-shrink:0;margin:8px 0 14px;font-size:11px;color:var(--theme-text-muted,#7d889c)}
 .bubble input[type=checkbox]{accent-color:#b2a0f7;margin-right:.5em;pointer-events:none}
 
@@ -377,7 +377,7 @@ html.desktop-frame .inspector{padding-top:var(--window-controls-height)}
 .bubble .math-display{display:block;max-width:100%;overflow-x:auto;overflow-y:hidden;overflow-wrap:normal}.bubble .math-display .katex-display{margin:.75em 0;padding:.2em 0}.bubble .katex{white-space:nowrap;overflow-wrap:normal}
 
 /* Agent switches: strip above the thread, dividers in it, and the right-panel timeline */
-.agent-track{display:flex;align-items:center;gap:6px;flex-shrink:0;min-width:0;padding:8px max(32px,calc((100% - 800px)/2));border-bottom:1px solid var(--theme-border,#262c36);background:var(--theme-surface,#121720);overflow-x:auto;scrollbar-width:thin}
+.agent-track{display:flex;align-items:center;gap:6px;flex-shrink:0;min-width:0;padding:8px max(32px,calc((100% - 800px)/2));border-bottom:1px solid var(--theme-border,#262c36);background:var(--theme-surface,#121720);overflow-x:auto}
 .agent-track[hidden]{display:none}
 .agent-track-step{display:flex;align-items:center;gap:6px;flex:none;max-width:260px;padding:5px 9px;border:1px solid var(--theme-border,#303744);border-radius:8px;background:var(--theme-canvas,#10151b);color:var(--theme-text-secondary,#aeb9cb);font-size:11px;font-weight:650;white-space:nowrap}
 .agent-track-step:hover{background:var(--theme-surface,#1a202b);color:var(--theme-text,#e7eaf1)}
@@ -409,11 +409,19 @@ html.desktop-frame .inspector{padding-top:var(--window-controls-height)}
 @media(max-width:700px){.agent-track{padding:7px 17px}}
 
 /* Right panel: user-resizable width, Workspace / Git diff views. */
-@media(min-width:1151px){.shell{--right-width:var(--right-panel-width,272px)}}
+@media(min-width:1151px){.shell{--right-width:var(--right-panel-width,272px);--left-width:var(--left-panel-width,263px)}.shell.left-collapsed{--left-width:0px}}
+/* The left handle sits on the shell, not inside the scrolling sidebar, so it spans the full height. */
+.shell{position:relative}
+.sidebar-resizer{position:absolute;top:0;bottom:0;left:calc(var(--left-width) - 3px);width:6px;cursor:col-resize;z-index:3;touch-action:none;background:transparent;transition:background .12s}
+.sidebar-resizer:hover,.sidebar-resizer:focus-visible,.sidebar-resizer.dragging{background:#6c5cc499}
+.sidebar-resizer:focus-visible{outline:none}
+html.desktop-frame .sidebar-resizer{-webkit-app-region:no-drag;app-region:no-drag}
+@media(max-width:1150px){.sidebar-resizer{display:none}}
+.shell.left-collapsed>.sidebar-resizer{display:none}
 @media(max-width:1150px){.inspector.visible{width:var(--right-panel-width,290px);max-width:calc(100vw - 40px)}}
 .inspector{position:relative;overflow:hidden}
 .inspector-resizer{position:absolute;left:0;top:0;bottom:0;width:6px;cursor:col-resize;z-index:3;touch-action:none;background:transparent;transition:background .12s}
-.inspector-resizer:hover,.inspector-resizer:focus-visible,html.resizing-panel .inspector-resizer{background:#6c5cc499}
+.inspector-resizer:hover,.inspector-resizer:focus-visible,.inspector-resizer.dragging{background:#6c5cc499}
 .inspector-resizer:focus-visible{outline:none}
 html.resizing-panel,html.resizing-panel *{cursor:col-resize!important;user-select:none!important}
 html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-drag}
@@ -422,7 +430,7 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .inspector-tab{border:0;border-radius:6px;background:transparent;color:var(--theme-text-secondary,#8994aa);padding:5px 10px;font-size:10px;font-weight:750;letter-spacing:1px;text-transform:uppercase;white-space:nowrap}
 .inspector-tab:hover{color:var(--theme-text,#e7eaf1);background:var(--theme-surface-raised,#232836)}
 .inspector-tab[aria-selected=true]{background:var(--theme-surface-hover,#36364f);color:var(--theme-accent-text,#d7caff)}
-.inspector-view{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;margin:0 -20px;padding:0 20px;scrollbar-width:thin}
+.inspector-view{flex:1;min-height:0;display:flex;flex-direction:column;overflow:auto;margin:0 -20px;padding:0 20px}
 .inspector-view[hidden]{display:none}
 .diff-view{overflow:hidden}
 .diff-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:22px 0 12px;flex-shrink:0}
@@ -431,7 +439,7 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .diff-branch{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--theme-accent-text,#c1b2ff);background:var(--theme-info-surface,#26243e);border-radius:5px;padding:2px 6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .diff-added{color:var(--theme-success-text,#72bda2);font-variant-numeric:tabular-nums}
 .diff-removed{color:var(--theme-danger-text,#e0857f);font-variant-numeric:tabular-nums}
-.diff-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:12px;scrollbar-width:thin}
+.diff-body{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-bottom:12px}
 .diff-empty{margin:4px 0}
 .diff-file{flex-shrink:0;border:1px solid var(--theme-border,#2b3342);border-radius:9px;background:var(--theme-surface,#10151c);overflow:clip}
 .diff-file-head{display:flex;align-items:center;gap:8px;padding:7px 10px;cursor:pointer;font-size:11px;background:var(--theme-surface,#181e28);list-style:none;position:sticky;top:0;z-index:1}
@@ -449,7 +457,7 @@ html.desktop-frame .inspector-resizer{-webkit-app-region:no-drag;app-region:no-d
 .diff-file-name{display:flex;align-items:baseline;gap:7px;min-width:0;flex:1;overflow:hidden;white-space:nowrap}
 .diff-file-base{color:var(--theme-text,#dfe4ee);font-weight:640;flex-shrink:0;max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .diff-file-dir{color:var(--theme-text-muted,#6f7a8e);font-size:10px;overflow:hidden;text-overflow:ellipsis}
-.diff-lines{display:grid;grid-template-columns:minmax(100%,max-content);overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;border-top:1px solid var(--theme-border,#252c38);scrollbar-width:thin}
+.diff-lines{display:grid;grid-template-columns:minmax(100%,max-content);overflow-x:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:11px;line-height:1.55;border-top:1px solid var(--theme-border,#252c38)}
 .diff-line{white-space:pre;padding:0 10px;color:var(--theme-text-secondary,#aeb8ca)}
 .diff-line.add{background:#16302566;color:var(--theme-success-text,#b9e8d2);box-shadow:inset 3px 0 #3f9b78}
 .diff-line.del{background:#3a1d2066;color:var(--theme-danger-text,#f1c0bc);box-shadow:inset 3px 0 #b85a55}
@@ -682,3 +690,20 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .inline-visual svg { display: block; width: 100%; max-height: 600px; }
 .inline-visual + details > summary { cursor: pointer; font-size: 12px; margin: 8px 0; }
 @media print { .content-folded { max-height: none !important; overflow: visible !important; mask-image: none; } .message-tools { display: none !important; } }
+
+/* Scrollbars: hidden until the area is hovered or scrolling, then shown as a small dot at the thumb's
+   position. The thumb keeps its full hit area, and grows into a slim bar while hovered or dragged.
+   Chromium ignores these pseudo-elements when scrollbar-width/scrollbar-color are set, so avoid those. */
+:root{--scroll-dot:color-mix(in srgb,var(--theme-text-muted,#7d889c) 75%,transparent);--scroll-bar:color-mix(in srgb,var(--theme-text-muted,#7d889c) 45%,transparent)}
+::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-thumb{min-width:10px;min-height:10px;border-radius:999px;background:transparent}
+:hover::-webkit-scrollbar-thumb,.is-scrolling::-webkit-scrollbar-thumb{background:radial-gradient(circle,var(--scroll-dot) 0 2.5px,transparent 3px) center/100% 100% no-repeat}
+::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{border:3px solid transparent;background:var(--scroll-bar) padding-box}
+
+/* Panels keep their headers and footers in place; only the lists between them scroll. */
+.sidebar{overflow:hidden}
+.sidebar>.sidebar-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -6px;padding:0 6px}
+#inspectorWorkspace{overflow:hidden}
+.inspector-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -20px;padding:0 20px 8px}
+#inspectorWorkspace>.inspector-bottom{flex-shrink:0}
