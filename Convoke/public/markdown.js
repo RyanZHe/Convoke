@@ -2,21 +2,50 @@ import { Marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
 import katex from './vendor/katex.js';
 import { mathExtension } from './math.js';
+import { imageSource } from './images.js';
 
-export function renderMarkdown(source) {
+export function renderMarkdown(source, options = {}) {
   const equations = [];
+  const images = [];
   const marker = `convoke-math-${crypto.randomUUID()}`;
   const markdown = new Marked(mathExtension(token => {
     const index = equations.push(token) - 1;
     return `<span data-convoke-math="${marker}-${index}"></span>`;
   }));
+  markdown.use({ renderer: { image(token) {
+    const index = images.push(token) - 1;
+    return `<span data-convoke-image="${marker}-${index}"></span>`;
+  } } });
   const fragment = DOMPurify.sanitize(markdown.parse(String(source ?? ''), { gfm: true, breaks: true, async: false }), {
     RETURN_DOM_FRAGMENT: true,
-    ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'del', 'a', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input'],
-    ALLOWED_ATTR: ['href', 'title', 'start', 'align', 'type', 'checked', 'disabled'],
+    ALLOWED_TAGS: ['p', 'br', 'strong', 'em', 'del', 'a', 'code', 'pre', 'blockquote', 'ul', 'ol', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'input', 'img'],
+    ALLOWED_ATTR: ['href', 'title', 'start', 'align', 'type', 'checked', 'disabled', 'src', 'alt'],
     SANITIZE_NAMED_PROPS: true,
     ADD_TAGS: ['span'],
   });
+  const imageNodes = [...fragment.querySelectorAll('img')].map(element => ({ element, href: element.getAttribute('src'), text: element.getAttribute('alt'), title: element.getAttribute('title') }));
+  for (const [index, token] of images.entries()) {
+    const element = fragment.querySelector(`[data-convoke-image="${marker}-${index}"]`);
+    if (element) imageNodes.push({ element, ...token });
+  }
+  for (const { element: original, href, text, title } of imageNodes) {
+    const src = imageSource(href, options);
+    const fallback = document.createElement('span');
+    fallback.className = 'image-fallback';
+    fallback.textContent = `Image unavailable: ${text || 'image'}`;
+    if (!src) { original.replaceWith(fallback); continue; }
+    // Construct a fresh element so loading starts only after source validation.
+    const image = document.createElement('img');
+    image.className = 'chat-image';
+    image.alt = text || 'Image';
+    if (title) image.title = title;
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => image.replaceWith(fallback), { once: true });
+    image.src = src;
+    original.replaceWith(image);
+  }
   // Only render our own placeholders after sanitizing user HTML. KaTeX needs
   // MathML and layout styles that must never be allowed in raw message HTML.
   for (const [index, equation] of equations.entries()) {

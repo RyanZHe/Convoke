@@ -518,3 +518,6 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .sidebar-tool .agent-logo{width:13px;height:13px;pointer-events:none}
 .sidebar-tool .agent-logo.unavailable{opacity:.22;filter:grayscale(1) brightness(0) invert(1)}
 @media(max-width:700px){#openStatus{width:32px;padding:0}.agent-availability{display:none}}
+
+.bubble .chat-image{display:block;max-width:100%;max-height:640px;width:auto;height:auto;object-fit:contain;border-radius:10px;margin:10px 0}
+.bubble .image-fallback{display:inline-block;color:var(--theme-text-muted,#798297);font-size:12px;padding:8px 0}

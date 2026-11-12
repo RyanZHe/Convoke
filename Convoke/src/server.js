@@ -13,6 +13,7 @@ import { selectSynthesisModels } from './synthesis-models.js';
 import { runDiscussion } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
+import { readProjectImage } from './images.js';
 import { cloneGitProject, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -29,6 +30,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/images.js', ['images.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-chart.js', ['usage-chart.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/token-usage.js', ['token-usage.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-pacing.js', ['usage-pacing.js', 'text/javascript; charset=utf-8']);
@@ -404,7 +406,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return await subagentBroker.handle(req, res, requestPath, readBody);
       }
       if (accessToken && req.headers['x-convoke-token'] !== accessToken) return respond(res, 403, { error: 'Desktop session required' });
-      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+      res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https: http:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
       const url = new URL(req.url || '/', 'http://localhost');
       const pathname = url.pathname;
       const hostname = new URL(`http://${req.headers.host}`).hostname;
@@ -421,6 +423,15 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return;
       }
       if (req.method === 'GET' && pathname === '/api/state') return respond(res, 200, getState());
+      const imageMatch = pathname.match(/^\/api\/conversations\/([^/]+)\/image$/);
+      if (req.method === 'GET' && imageMatch) {
+        const conversation = storage.data.conversations.find(room => room.id === decodeURIComponent(imageMatch[1]));
+        try {
+          const { type, body } = await readProjectImage(conversation?.project, url.searchParams.get('path'));
+          res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' });
+          return res.end(body);
+        } catch { return respond(res, 404, { error: 'Image unavailable in the attached project folder' }); }
+      }
       const accountMatch = pathname.match(/^\/api\/(codex|cursor)\/(status|login|logout|cancel|refresh)$/);
       if (accountMatch && ['GET', 'POST'].includes(req.method)) {
         const [, provider, action] = accountMatch;
