@@ -1,0 +1,48 @@
+/* Dark colors live beside each declaration as fallbacks in styles.css. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --theme-canvas: #f8f9fc;
+  --theme-surface: #ffffff;
+  --theme-surface-raised: #f0f2f7;
+  --theme-surface-hover: #e4e8f0;
+  --theme-text: #202735;
+  --theme-text-secondary: #445066;
+  --theme-text-muted: #58657a;
+  --theme-border: #cbd2df;
+  --theme-accent-text: #6545a5;
+  --theme-accent-surface: #f0eafa;
+  --theme-accent-border: #c6b7e4;
+  --theme-info-text: #285ba5;
+  --theme-info-surface: #edf3fc;
+  --theme-info-border: #bdcde5;
+  --theme-success-text: #237156;
+  --theme-success-surface: #eaf6f0;
+  --theme-success-border: #a7d1c0;
+  --theme-warning-text: #8a5215;
+  --theme-warning-surface: #fff3e2;
+  --theme-warning-border: #dfc29a;
+  --theme-danger-text: #ab354c;
+  --theme-danger-surface: #fceef1;
+  --theme-danger-border: #e5b4bf;
+}
+
+.appearance-settings { padding-bottom: 0; }
+.appearance-settings .settings-section-title { margin-top: 0; }
+.appearance-settings h2 { font-size: 18px; margin: 0 0 20px; }
+.appearance-settings .settings-field { max-width: 320px; }
+.appearance-settings .settings-help { margin-bottom: 0; }
+
+/* All monochrome provider marks, including the compact usage dials. */
+img[src$="gemini.svg"] { filter: brightness(0) invert(.9); }
+:root[data-theme="light"] img:is([src$="openai.svg"], [src$="cursor.svg"], [src$="gemini.svg"]) { filter: brightness(0) opacity(.8); }
+:root[data-theme="light"] .sidebar-tool .agent-logo.unavailable { filter: grayscale(1) brightness(0); }
+:root[data-theme="light"] .folder-badge {
+  color: hsl(var(--folder-hue,250) 50% 35%);
+  background: hsl(var(--folder-hue,250) 65% 94%);
+  border-color: hsl(var(--folder-hue,250) 40% 79%);
+}
+:root[data-theme="light"] :is(.settings-panel .chat-header, .usage-toolbar, .model-slider-popover) { background: #fffffff5; }
+:root[data-theme="light"] .avatar-fusion { color: #fff; }
+:root[data-theme="light"] .avatar-you,
+:root[data-theme="light"] .message.you .agent-avatar { background: #e4e8f0; }
+html[data-theme="light"].desktop-frame #windowClose:hover { color: #fff; }

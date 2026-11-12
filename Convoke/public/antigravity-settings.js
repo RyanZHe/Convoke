@@ -10,12 +10,13 @@ export function renderAntigravitySettings(parent, request, { installed = false, 
   const project = field('GCP project'), location = field('GCP location'), apiKey = field('API key', 'password');
   const keyHint = add('small', 'Keys are stored only on this computer and never returned to the browser.');
   const actions = add('div'); actions.className = 'antigravity-actions';
-  const button = text => { const element = add('button', text, actions); element.type = 'button'; return element; };
+  const button = text => { const element = add('button', text, actions); element.type = 'button'; element.className = 'secondary-button'; return element; };
   const save = button('Save sign-in settings'), install = button('Install ACP runtime'), connect = button('Sign in'), refresh = button('Refresh models'), logout = button('Sign out'), cancel = button('Cancel setup');
+  connect.className = 'send-button';
   const link = add('a', 'Continue with Google'); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.hidden = true;
   const callbackHelp = add('p', 'If signing in from another device, paste the full 127.0.0.1 return URL after Google redirects.'); callbackHelp.hidden = true;
   const callback = field('Google return URL', 'password'); callback.wrapper.hidden = true; callback.input.maxLength = 16384;
-  const finish = add('button', 'Complete remote sign-in'); finish.type = 'button'; finish.hidden = true;
+  const finish = add('button', 'Complete remote sign-in'); finish.type = 'button'; finish.className = 'send-button'; finish.hidden = true;
   let state, timer, loaded = false;
   const busy = () => ['installing', 'connecting', 'waiting', 'verifying'].includes(state?.phase);
   function fields() {

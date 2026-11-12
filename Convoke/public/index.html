@@ -8,7 +8,9 @@
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <link rel="alternate icon" href="/favicon.ico" />
   <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
+  <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/themes.css" />
   <script src="/app.js" type="module"></script>
 </head>
 <body>
@@ -66,6 +68,17 @@
     </main>
     <main class="settings-panel" id="settingsPage" hidden aria-labelledby="settingsTitle">
       <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button><div class="room-symbol">⚙</div><div class="room-ident"><h1 id="settingsTitle">Settings</h1><span>Make this workspace yours</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
+      <section class="settings-content appearance-settings" aria-labelledby="appearanceTitle">
+        <div class="settings-section-title"><h2 id="appearanceTitle">Appearance</h2></div>
+        <label class="settings-field" for="themeSelector">Theme
+          <select id="themeSelector" aria-describedby="themeHelp">
+            <option value="light">Light</option>
+            <option value="dark">Dark</option>
+            <option value="system" selected>Follow system</option>
+          </select>
+        </label>
+        <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
+      </section>
       <form id="runtimeSettingsForm" class="settings-content">
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
         <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>

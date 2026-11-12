@@ -70,5 +70,11 @@ test('UI assets are served without an external build step', async () => {
     const response = await fetch(`http://127.0.0.1:${app.address().port}/`);
     assert.equal(response.status, 200);
     assert.match(await response.text(), /<title>Convoke<\/title>/);
+    for (const [asset, type] of [['theme.js', 'text/javascript'], ['themes.css', 'text/css']]) {
+      const resource = await fetch(`http://127.0.0.1:${app.address().port}/${asset}`);
+      assert.equal(resource.status, 200, asset);
+      assert.ok(resource.headers.get('content-type').startsWith(type), asset);
+      assert.ok((await resource.text()).length > 0, asset);
+    }
   } finally { app.close(); }
 });
