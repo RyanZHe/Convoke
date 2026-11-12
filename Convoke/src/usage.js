@@ -12,7 +12,7 @@ export function normalizeCodexUsage(result, account = null, now = new Date()) {
   const windows = buckets.flatMap(([id, bucket]) => ['primary', 'secondary'].flatMap(key => {
     const value = bucket?.[key];
     const usedPercent = percentage(value?.usedPercent);
-    return usedPercent === null ? [] : [{ id: `${id}-${key}`, label: windowLabel(value.windowDurationMins), bucket: bucket.limitName || (id === 'codex' ? 'Codex' : id), usedPercent, resetsAt: resetTime(value.resetsAt) }];
+    return usedPercent === null ? [] : [{ id: `${id}-${key}`, label: windowLabel(value.windowDurationMins), windowDurationMins: value.windowDurationMins, bucket: bucket.limitName || (id === 'codex' ? 'Codex' : id), usedPercent, resetsAt: resetTime(value.resetsAt) }];
   }));
   return { runtimeId: 'codex', plan: typeof account?.planType === 'string' ? account.planType : null, status: windows.length ? 'available' : 'unavailable', windows, updatedAt: now.toISOString(), source: 'Codex account rate limits', ...(windows.length ? {} : { reason: 'Plan limits are not available for this CLI account.' }) };
 }
