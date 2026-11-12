@@ -217,7 +217,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       catch (error) { status = { ...status, phase: 'error', models: [], currentModel: null, authorizationUrl: null, message: safeError(error) }; throw new Error(safeError(error)); }
       finally { if (client) await client.close(); }
     },
-    async run({ runtime, messages, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt }) {
+    async run({ runtime, messages, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt, timeoutMs: turnTimeoutMs }) {
       if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
       if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
       if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
@@ -233,7 +233,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         if (step) Object.assign(step, { label, status: 'failed', blocked: true });
         else activity.entries.push({ kind: 'step', action: 'tool', label, detail: '', status: 'failed' });
       };
-      const client = await connection(runtime, { signal, directory: cwd, onApproval, onBlocked, webSearch: Boolean(runtime.webSearch), onUpdate: params => {
+      const client = await connection(runtime, { signal, directory: cwd, onApproval, onBlocked, ...(turnTimeoutMs ? { deadline: turnTimeoutMs } : {}), webSearch: Boolean(runtime.webSearch), onUpdate: params => {
         if (params?.sessionId !== sessionId) return;
         const update = params.update;
         if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate) && update.content?.type === 'text' && typeof update.content.text === 'string') {

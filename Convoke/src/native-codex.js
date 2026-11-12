@@ -3,13 +3,13 @@ import { createActivityTracker, finalizeActivity } from './activity.js';
 import { mkdir, readFile, writeFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { SUBAGENT_SERVER } from './subagents.js';
+import { SUBAGENT_SERVER, subagentToolTimeout } from './subagents.js';
 
 // Convoke's per-turn subagent endpoint, as Codex MCP configuration. Its one tool needs no approval.
 export function codexSubagentConfig(subagents) {
   if (!subagents?.url) return {};
   const key = `mcp_servers.${SUBAGENT_SERVER}`;
-  return { [`${key}.url`]: subagents.url, [`${key}.startup_timeout_sec`]: 20, [`${key}.tool_timeout_sec`]: 900, [`${key}.default_tools_approval_mode`]: 'approve' };
+  return { [`${key}.url`]: subagents.url, [`${key}.startup_timeout_sec`]: 20, [`${key}.tool_timeout_sec`]: Math.round(subagentToolTimeout(subagents) / 1000), [`${key}.default_tools_approval_mode`]: 'approve' };
 }
 
 export function codexLaunchArguments({ webSearch = false, platform = process.platform } = {}) {

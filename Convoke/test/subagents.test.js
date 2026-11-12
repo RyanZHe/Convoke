@@ -74,13 +74,22 @@ async function withLead(models, check) {
   try { await check.run({ send, calls, base, rpc: () => rpc, store }); } finally { await new Promise(resolve => server.close(resolve)); }
 }
 
-const post = (url, body) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
+// Like an MCP Streamable HTTP client: accepts JSON or an event stream, and reads the last message from a stream.
+const post = async (url, body) => {
+  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }, body: JSON.stringify(body) });
+  if (!/event-stream/.test(res.headers.get('content-type') || '')) return res;
+  const text = await res.text();
+  const data = text.split('\n').filter(line => line.startsWith('data: ')).at(-1)?.slice(6);
+  return { status: res.status, stream: text, json: async () => JSON.parse(data) };
+};
 
 test('an Opus lead spawns Gemini and Grok subagents through the MCP endpoint', async () => {
   await withLead(null, {
     async lead(options) {
       assert.match(options.messages[0].content, /spawn_subagent/);
-      assert.equal(options.timeoutMs, 20 * 60000);
+      assert.equal(options.timeoutMs, 45 * 60000);
+      assert.equal(options.subagents.timeoutMs, 30 * 60000);
+      assert.match(options.messages[0].content, /Use them to implement, not to review/);
       const { url } = options.subagents;
       const init = await (await post(url, { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } } })).json();
       assert.equal(init.result.capabilities.tools.listChanged, false);
@@ -147,20 +156,21 @@ test('quota fallback tries other base models of the family, never a named one', 
   assert.deepEqual(subagentModelCandidates('grok', catalog, 'grok-4.7-low'), ['grok-4.7-low']);
 });
 
-async function withBroker(outcomes, check, available = ['cursor-agent', 'antigravity']) {
-  const runs = [];
-  const broker = createSubagentBroker({ retryDelays: [1, 1], run: async options => {
-    runs.push(options.runtime.model);
+async function withBroker(outcomes, check, available = ['cursor-agent', 'antigravity'], extra = {}) {
+  const runs = [], seen = [];
+  const broker = createSubagentBroker({ retryDelays: [1, 1], ...extra.broker, run: async options => {
+    runs.push(options.runtime.model); seen.push(options);
+    if (extra.run) return extra.run(options);
     const next = outcomes.shift();
     if (next instanceof Error) throw next;
     return { content: next || 'ok', model: options.runtime.model };
   }, catalog: async runtime => runtime.id === 'cursor-agent' ? [{ id: 'grok-4.7-xhigh' }, { id: 'grok-4.6-high' }] : [{ id: 'gemini-3.1-pro' }] });
   const server = createServer((req, res) => broker.handle(req, res, new URL(req.url, 'http://x').pathname, async r => { let body = ''; for await (const chunk of r) body += chunk; return JSON.parse(body); }));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const session = broker.open({ baseUrl: `http://127.0.0.1:${server.address().port}`, runtimes: available.map(id => runtime(id)), leadRuntimeId: 'claude', turnId: 't' });
+  const session = broker.open({ baseUrl: `http://127.0.0.1:${server.address().port}`, runtimes: available.map(id => runtime(id)), leadRuntimeId: 'claude', turnId: 't', ...extra.open });
   let id = 0;
   const spawn = async args => (await (await post(session.url, { jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name: 'spawn_subagent', arguments: args } })).json()).result;
-  try { await check({ spawn, runs }); } finally { session.close(); server.close(); }
+  try { await check({ spawn, runs, seen, url: session.url }); } finally { session.close(); server.close(); }
 }
 
 test('brief rate limits are retried and reported to the lead', async () => {
@@ -204,4 +214,77 @@ test('token-limit and timeout failures are not retried', async () => {
     assert.match((await spawn({ provider: 'gemini', task: 'Slow' })).content[0].text, /ran out of time.*Split/);
     assert.equal(runs.length, 1);
   });
+});
+
+test('a long subagent call streams keepalives so the lead does not time out waiting for headers', async () => {
+  let finish;
+  await withBroker([], async ({ url }) => {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'spawn_subagent', arguments: { provider: 'grok', task: 'Build it' } } }) });
+    // Headers arrive while the subagent is still working.
+    assert.match(res.headers.get('content-type'), /text\/event-stream/);
+    setTimeout(() => finish({ content: 'Built', model: 'grok-4.7-xhigh' }), 60);
+    const text = await res.text();
+    assert.match(text, /^: keepalive/m);
+    const message = JSON.parse(text.split('\n').find(line => line.startsWith('data: ')).slice(6));
+    assert.equal(message.id, 1);
+    assert.match(message.result.content[0].text, /Built$/);
+  }, undefined, { broker: { keepaliveMs: 10 }, run: () => new Promise(resolve => { finish = resolve; }) });
+  // Clients that accept only JSON still get a plain JSON answer.
+  await withBroker(['plain'], async ({ url }) => {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'spawn_subagent', arguments: { provider: 'grok', task: 'x' } } }) });
+    assert.match((await res.json()).result.content[0].text, /plain$/);
+  });
+});
+
+test('each subagent attempt gets the long subagent timeout and routes permission requests to the user', async () => {
+  const requested = [], cancelled = [];
+  const approvals = { request: async (agent, request) => { requested.push({ agent: { ...agent }, request }); return 'allow'; }, cancel: agent => cancelled.push(agent.phase) };
+  await withBroker([], async ({ spawn, seen }) => {
+    assert.match((await spawn({ provider: 'gemini', task: 'Find the docs' })).content[0].text, /approved: allow/);
+    assert.equal(seen[0].timeoutMs, 12 * 60000);
+    assert.equal(requested.length, 1);
+    assert.equal(requested[0].agent.phase, 'subagent');
+    assert.equal(requested[0].agent.runtimeName, 'Gemini');
+    assert.equal(requested[0].request.title, 'Run search_web?');
+    assert.deepEqual(cancelled, ['subagent']);
+  }, undefined, { open: { approvals, webSearch: true }, run: async options => ({ content: `approved: ${await options.onApproval({ title: 'Run search_web?', kind: 'search', options: [] })}`, model: options.runtime.model }) });
+});
+
+test('Gemini subagents with web search show approval cards in the conversation', async () => {
+  let approvalId, base;
+  const runtimes = [runtime('claude'), runtime('antigravity')];
+  const store = { data: seededData(), save() {} };
+  const server = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes }),
+    antigravityImpl: { close() {}, catalog: async () => ({ models: [{ id: 'gemini-3.1-pro' }] }), status: async () => ({ phase: 'idle' }) },
+    discoverChatModelsImpl: async () => ({}), providerHubImpl: { listModels: async () => [], async reset() {}, async close() {} },
+    runLocalAgentImpl: async options => {
+      if (options.runtime.id === 'antigravity') {
+        const choice = await options.onApproval({ title: 'Run search_web?', kind: 'search', detail: 'convoke', options: [{ optionId: 'yes', kind: 'allow_once', name: 'Allow' }] });
+        return { content: `choice ${choice}`, runtimeId: 'antigravity', runtimeName: 'Antigravity' };
+      }
+      // Answer the subagent's approval card the way the chat UI does.
+      const watcher = (async () => {
+        for (let i = 0; i < 200 && !approvalId; i++) {
+          await new Promise(resolve => setTimeout(resolve, 10));
+          const state = await (await fetch(base + '/api/state')).json();
+          const agent = state.operations[0]?.agents.find(item => item.phase === 'subagent');
+          if (agent?.approvals?.length) {
+            approvalId = agent.approvals[0].id;
+            assert.equal((await fetch(`${base}/api/conversations/test-chat/approvals/${approvalId}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ optionId: 'yes' }) })).status, 200);
+          }
+        }
+      })();
+      const result = await (await post(options.subagents.url, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'spawn_subagent', arguments: { provider: 'gemini', task: 'Look it up' } } })).json();
+      await watcher;
+      return { content: result.result.content[0].text, runtimeId: 'claude', runtimeName: 'Claude' };
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const res = await fetch(base + '/api/conversations/test-chat/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'Research', mode: 'ask', runtimeId: 'claude', model: 'fable', webSearch: true }) });
+    assert.equal(res.status, 200);
+    assert.ok(approvalId);
+    assert.match(store.data.messages.at(-1).body, /choice yes$/);
+  } finally { await new Promise(resolve => server.close(resolve)); }
 });

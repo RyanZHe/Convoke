@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readCursorSdkQuota } from './native-quota.js';
-import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID } from './subagents.js';
+import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subagents.js';
 const privateValues = new Set();
 let quotaRequest = false;
 
@@ -23,7 +23,7 @@ export function claudeSdkOptions(packet, env = process.env) {
     // The subagent tool is the only MCP server, served by Convoke for this turn.
     tools, allowedTools: [...tools, ...(subagents ? [SUBAGENT_TOOL_ID] : [])], canUseTool: async () => ({ behavior: 'deny', message: 'This tool is unavailable for this Convoke turn.' }),
     permissionMode: edit ? 'acceptEdits' : 'default',
-    settingSources: [], skills: [], plugins: [], mcpServers: subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: 15 * 60000, alwaysLoad: true } } : {}, strictMcpConfig: true,
+    settingSources: [], skills: [], plugins: [], mcpServers: subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}, strictMcpConfig: true,
     extraArgs: { 'disable-slash-commands': null, ...(packet.project ? { restricted: null } : {}) },
   };
 }
