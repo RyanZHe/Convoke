@@ -226,6 +226,19 @@ test('ACP permission requests reach the user only for web tools, and only offere
   assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
 }));
 
+test('an Antigravity turn can ask for a longer deadline than chat replies', async () => fixture(async ({ root, runtime }) => {
+  const deadlines = [];
+  const service = createAntigravity({ root, timeoutMs: 180000, openAcpImpl: input => { deadlines.push(input.timeoutMs); return { async request(method) {
+    if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
+    if (method === 'session/new') return session;
+    if (method === 'session/prompt') { input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } }); return { stopReason: 'end_turn' }; }
+    return {};
+  }, async close() {} }; } });
+  await service.run({ runtime, messages: [] });
+  await service.run({ runtime, messages: [], timeoutMs: 12 * 60000 });
+  assert.deepEqual(deadlines, [180000, 12 * 60000]);
+}));
+
 test('ACP turn deadline pauses while a permission request waits for the user', async () => fixture(async ({ root }) => {
   const file = path.join(root, 'slow-permission.cjs');
   await writeFile(file, `const rl = require('node:readline').createInterface({input:process.stdin});

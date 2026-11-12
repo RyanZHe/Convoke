@@ -145,7 +145,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
   }
   return {
     cancelAll() { for (const child of active) terminate(child); },
-    async run({ runtime, messages, env = process.env, signal, onMetadata, project = null, onActivity }) {
+    async run({ runtime, messages, env = process.env, signal, onMetadata, project = null, onActivity, timeoutMs: requestedTimeoutMs }) {
       if (reservations >= CHAT_RUNTIME_IDS.length) throw new Error('Local agents are busy. Wait for a running chat to finish.');
       reservations++;
       // Only a directory created here is removed afterwards. A project folder is never cleaned up.
@@ -156,7 +156,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         const tracker = createActivityTracker(runtime.id, { root: project?.path });
         // The caller keeps this reference; the timeline grows in place as events arrive.
         if (tracker) onActivity?.(tracker.state);
-        const deadline = project ? projectTimeoutMs : timeoutMs;
+        const deadline = requestedTimeoutMs || (project ? projectTimeoutMs : timeoutMs);
         const outputLimit = project ? projectOutputBytes : maxOutputBytes;
         const model = runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
         if (model) args.push('--model', model);

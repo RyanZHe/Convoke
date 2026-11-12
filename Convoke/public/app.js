@@ -1510,7 +1510,7 @@ function renderApprovals() {
   approvalsKey = key;
   const panel = $('approvals'); panel.replaceChildren(); panel.hidden = !pending.length;
   for (const item of pending) {
-    const name = chatRuntimeNames[item.agent.runtimeId] || item.agent.runtimeName;
+    const name = agentWorkName(item.agent);
     const card = child(panel, 'section', 'approval-card');
     child(card, 'div', 'approval-title', `${name} wants to ${approvalAction(item.kind)}`);
     child(card, 'div', 'approval-tool', item.title);
