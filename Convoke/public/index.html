@@ -30,7 +30,7 @@
         <button id="clearConversationSearch" type="button" class="icon-button" aria-label="Clear conversation search" title="Clear search" hidden>&#215;</button>
       </div>
       <p id="conversationSearchStatus" class="conversation-search-status" role="status" hidden></p>
-      <div id="roomList" class="nav-list"></div><details id="archivedRooms" class="archived-rooms"><summary>Archived <span id="archiveCount">0</span></summary><div id="archiveList" class="nav-list"></div></details>
+      <div class="sidebar-scroll"><div id="roomList" class="nav-list"></div><details id="archivedRooms" class="archived-rooms"><summary>Archived <span id="archiveCount">0</span></summary><div id="archiveList" class="nav-list"></div></details></div>
       <div class="sidebar-bottom">
         <nav class="sidebar-tools" aria-label="App pages">
           <a href="#settings" id="openSettings" class="sidebar-tool" title="Settings" aria-label="Settings"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></a>
@@ -145,14 +145,17 @@
         <p class="footnote">Chat uses your selected provider account. Messages are sent only when you submit.</p>
       </div>
     </main>
+    <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="Resize left panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
     <aside class="inspector" id="inspector">
       <div class="inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-controls="inspector" aria-label="Resize right panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
       <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
         <section class="inspector-section"><h2>Tokens &amp; cost &middot; all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div></section>
+        <div class="inspector-scroll">
         <section class="inspector-section"><h2>Starred messages</h2><div id="starredMessages"></div></section><section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
         <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
         <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
+        </div>
         <dl class="inspector-bottom shortcut-list" aria-label="Keyboard shortcuts">
           <dt><span class="kbd"><span data-mod-key>Ctrl</span> K</span></dt><dd>Search chats</dd>
           <dt><span class="kbd"><span data-mod-key>Ctrl</span> N</span></dt><dd>New chat</dd>

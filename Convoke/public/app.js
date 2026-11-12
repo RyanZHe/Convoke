@@ -62,7 +62,10 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-chat-runtimes-by-ch
 let chatRuntimes = [];
 const DEFAULT_RIGHT_WIDTH = 272;
 const MIN_RIGHT_WIDTH = 240;
-let layoutPrefs = { leftCollapsed: false, rightCollapsed: false, rightWidth: DEFAULT_RIGHT_WIDTH };
+const DEFAULT_LEFT_WIDTH = 263;
+const MIN_LEFT_WIDTH = 200;
+const MAX_LEFT_WIDTH = 600;
+let layoutPrefs = { leftCollapsed: false, rightCollapsed: false, rightWidth: DEFAULT_RIGHT_WIDTH, leftWidth: DEFAULT_LEFT_WIDTH };
 let rightOverlayOpen = false;
 // The new-chat screen starts with the right panel hidden. Left stays open if it was open in the conversation you left.
 // Toggling panels there is temporary and leaves the saved layout alone.
@@ -86,6 +89,7 @@ function renderPanels() {
   $('toggleInfo').setAttribute('aria-expanded', String(rightVisible));
   $('toggleInfo').setAttribute('aria-label', rightVisible ? 'Hide right panel' : 'Show right panel');
   $('toggleInfo').title = $('toggleInfo').getAttribute('aria-label');
+  applyLeftWidth();
   applyRightWidth();
   syncDiff();
 }
@@ -115,41 +119,72 @@ function setRightWidth(width, save = true) {
   layoutPrefs.rightWidth = applyRightWidth(width);
   if (save) saveLayout();
 }
-function installInspectorResizer() {
-  const resizer = $('inspectorResizer');
+// The left panel has the same chat-width guarantee; it only resizes in the wide three-column layout.
+function maxLeftWidth() {
+  const right = wideLayout.matches && !$('inspector').closest('.right-collapsed') ? $('inspector').getBoundingClientRect().width : 0;
+  return Math.max(MIN_LEFT_WIDTH, Math.min(MAX_LEFT_WIDTH, Math.floor(window.innerWidth - right - MIN_CHAT_WIDTH)));
+}
+function clampLeftWidth(width) { return Math.round(Math.min(maxLeftWidth(), Math.max(MIN_LEFT_WIDTH, Number(width) || DEFAULT_LEFT_WIDTH))); }
+function applyLeftWidth(width = layoutPrefs.leftWidth) {
+  const clamped = clampLeftWidth(width);
+  document.querySelector('.shell').style.setProperty('--left-panel-width', `${clamped}px`);
+  const resizer = $('sidebarResizer');
+  resizer.setAttribute('aria-valuenow', String(clamped));
+  resizer.setAttribute('aria-valuemin', String(MIN_LEFT_WIDTH));
+  resizer.setAttribute('aria-valuemax', String(maxLeftWidth()));
+  return clamped;
+}
+function setLeftWidth(width, save = true) {
+  layoutPrefs.leftWidth = applyLeftWidth(width);
+  if (save) saveLayout();
+}
+// Shared drag/keyboard behaviour for panel edges. `side` is the screen edge the panel is anchored to.
+function installPanelResizer({ resizer, panel, side, apply, set, clamp, current, min, max, reset }) {
   let dragging = null;
   resizer.addEventListener('pointerdown', event => {
     if (event.button !== 0) return;
     event.preventDefault();
     resizer.setPointerCapture(event.pointerId);
-    dragging = { pointerId: event.pointerId, right: $('inspector').getBoundingClientRect().right };
-    document.documentElement.classList.add('resizing-panel');
+    const rect = panel.getBoundingClientRect();
+    dragging = { pointerId: event.pointerId, anchor: side === 'left' ? rect.left : rect.right };
+    document.documentElement.classList.add('resizing-panel'); resizer.classList.add('dragging');
   });
   resizer.addEventListener('pointermove', event => {
     if (dragging?.pointerId !== event.pointerId) return;
-    previewWiden = false;
-    layoutPrefs.rightWidth = applyRightWidth(dragging.right - event.clientX);
+    apply(side === 'left' ? event.clientX - dragging.anchor : dragging.anchor - event.clientX);
   });
   const finish = event => {
     if (dragging?.pointerId !== event.pointerId) return;
     dragging = null;
-    document.documentElement.classList.remove('resizing-panel');
-    setRightWidth(layoutPrefs.rightWidth);
+    document.documentElement.classList.remove('resizing-panel'); resizer.classList.remove('dragging');
+    set(current());
   };
   resizer.addEventListener('pointerup', finish);
   resizer.addEventListener('pointercancel', finish);
-  resizer.addEventListener('dblclick', () => setRightWidth(DEFAULT_RIGHT_WIDTH));
+  resizer.addEventListener('dblclick', () => set(reset));
   resizer.addEventListener('keydown', event => {
     const step = event.shiftKey ? 64 : 16;
-    const current = clampRightWidth(layoutPrefs.rightWidth);
-    const next = { ArrowLeft: current + step, ArrowRight: current - step, Home: maxRightWidth(), End: MIN_RIGHT_WIDTH }[event.key];
+    const width = clamp(current());
+    const grow = side === 'left' ? 'ArrowRight' : 'ArrowLeft', shrink = side === 'left' ? 'ArrowLeft' : 'ArrowRight';
+    const next = { [grow]: width + step, [shrink]: width - step, Home: max(), End: min }[event.key];
     if (next === undefined) return;
     event.preventDefault();
-    setRightWidth(next);
+    set(next);
   });
-  window.addEventListener('resize', () => applyRightWidth());
 }
-installInspectorResizer();
+installPanelResizer({
+  resizer: $('inspectorResizer'), panel: $('inspector'), side: 'right',
+  apply: width => { previewWiden = false; layoutPrefs.rightWidth = applyRightWidth(width); },
+  set: setRightWidth, clamp: clampRightWidth, current: () => layoutPrefs.rightWidth,
+  min: MIN_RIGHT_WIDTH, max: maxRightWidth, reset: DEFAULT_RIGHT_WIDTH,
+});
+installPanelResizer({
+  resizer: $('sidebarResizer'), panel: $('sidebar'), side: 'left',
+  apply: width => { layoutPrefs.leftWidth = applyLeftWidth(width); },
+  set: setLeftWidth, clamp: clampLeftWidth, current: () => layoutPrefs.leftWidth,
+  min: MIN_LEFT_WIDTH, max: maxLeftWidth, reset: DEFAULT_LEFT_WIDTH,
+});
+window.addEventListener('resize', () => { applyLeftWidth(); applyRightWidth(); });
 function saveLayout() {
   const settings = { ...layoutPrefs }; if (state) state.uiSettings = settings;
   layoutSave = layoutSave.then(() => request('/api/settings/layout', { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save panel layout: ' + error.message));
@@ -2620,6 +2655,15 @@ function updateJumpButton() {
 }
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
+// Scrollbars stay hidden until hovered; this also reveals them briefly for keyboard or programmatic scrolling.
+const scrollTimers = new WeakMap();
+document.addEventListener('scroll', event => {
+  const target = event.target === document ? document.documentElement : event.target;
+  if (!(target instanceof Element)) return;
+  target.classList.add('is-scrolling');
+  clearTimeout(scrollTimers.get(target));
+  scrollTimers.set(target, setTimeout(() => target.classList.remove('is-scrolling'), 900));
+}, { capture: true, passive: true });
 // Shortcut hints name the modifier the keydown handler below actually accepts on this platform.
 if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
 document.addEventListener('keydown', event => {
