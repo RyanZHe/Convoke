@@ -1,3 +1,4 @@
+import { installTokenUsage, renderTokenUsage } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
@@ -55,12 +56,12 @@ let layoutPrefs = { leftCollapsed: false, rightCollapsed: false, rightWidth: DEF
 let rightOverlayOpen = false;
 // The new-chat screen starts with both side panels hidden. Toggling them there is temporary and leaves the saved layout alone.
 let draftPanels = { left: false, right: false };
-const inDraftView = () => Boolean(state) && !['#settings', '#status'].includes(location.hash) && room().draft;
+const inDraftView = () => Boolean(state) && !['#settings', '#status', '#usage'].includes(location.hash) && room().draft;
 const leftCollapsed = () => inDraftView() ? !draftPanels.left : layoutPrefs.leftCollapsed;
 const wideLayout = matchMedia('(min-width:1151px)');
 let layoutSave = Promise.resolve();
 function renderPanels() {
-  const auxiliary = ['#settings', '#status'].includes(location.hash);
+  const auxiliary = ['#settings', '#status', '#usage'].includes(location.hash);
   const rightVisible = !auxiliary && (inDraftView() ? draftPanels.right : !layoutPrefs.rightCollapsed && (wideLayout.matches || rightOverlayOpen));
   const shell = document.querySelector('.shell');
   shell.classList.toggle('left-collapsed', leftCollapsed());
@@ -170,7 +171,7 @@ for (const id of ['inspectorTabWorkspace', 'inspectorTabDiff']) $(id).addEventLi
 });
 $('refreshDiff').onclick = () => loadDiff();
 function diffVisible() {
-  return Boolean(state) && inspectorTab === 'diff' && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !['#settings', '#status'].includes(location.hash);
+  return Boolean(state) && inspectorTab === 'diff' && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !['#settings', '#status', '#usage'].includes(location.hash);
 }
 // Reloads when the conversation, its folder, or its running state changes, and polls while agents work.
 function syncDiff() {
@@ -920,7 +921,7 @@ async function createFromDraft(body) {
 // A conversation that was last used as a group chat reopens as one.
 function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
 function setRoom(id) {
-  if (['#settings', '#status'].includes(location.hash)) location.hash = '#chat';
+  if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: false, right: false };
   currentRoomId = id;
   localStorage.setItem('teammates-room', id);
@@ -963,7 +964,7 @@ function navigationStructureKey() {
     rooms: active.map(c => [c.id, c.folderId || '', c.title]),
     archived: archived.map(c => [c.id, c.title]),
     current: currentRoomId,
-    draftActive: room().draft && !['#settings', '#status'].includes(location.hash),
+    draftActive: room().draft && !['#settings', '#status', '#usage'].includes(location.hash),
     agents: chatRuntimes.filter(r => r.enabled).length,
   });
 }
@@ -984,7 +985,7 @@ function syncConversationNavStatus(button, c) {
   if (name && name.textContent !== c.title) name.textContent = c.title;
 }
 function renderNavigation() {
-  $('newChat').classList.toggle('active', room().draft && !['#settings', '#status'].includes(location.hash));
+  $('newChat').classList.toggle('active', room().draft && !['#settings', '#status', '#usage'].includes(location.hash));
   const active = state.conversations.filter(c => !c.archivedAt);
   const key = navigationStructureKey();
   if (key === navStructureKey) {
@@ -1399,7 +1400,7 @@ function render() {
   restoreChatRuntime(currentRoomId);
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
-  renderNavigation(); renderPage(); renderApprovals();
+  renderNavigation(); renderPage(); renderApprovals(); renderTokenUsage(state, currentRoomId);
   $('moveRoom').hidden = $('renameRoom').hidden = $('archiveRoom').hidden = $('deleteRoom').hidden = !selected || selected.draft;
   $('moveRoom').disabled = $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
@@ -1791,7 +1792,9 @@ $('toggleInfo').onclick = () => {
 function renderPage() {
   const settings = location.hash === '#settings';
   const status = location.hash === '#status';
-  const auxiliary = settings || status;
+  const usage = location.hash === '#usage';
+  $('usagePage').hidden = !usage;
+  const auxiliary = settings || status || usage;
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
@@ -1799,7 +1802,8 @@ function renderPage() {
   document.querySelector('.shell').classList.toggle('show-settings', auxiliary);
   $('openSettings').classList.toggle('active', settings);
   $('openStatus').classList.toggle('active', status);
-  for (const [id, active] of [['openSettings', settings], ['openStatus', status]]) {
+  $('openUsage').classList.toggle('active', usage);
+  for (const [id, active] of [['openSettings', settings], ['openStatus', status], ['openUsage', usage]]) {
     if (active) $(id).setAttribute('aria-current', 'page');
     else $(id).removeAttribute('aria-current');
   }
@@ -1972,3 +1976,5 @@ try {
   if (location.hash === '#settings') scanRuntimes();
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
+
+installTokenUsage(request, setRoom);

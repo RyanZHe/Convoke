@@ -405,6 +405,21 @@ Also \(x_i^2\) and \[y = x + 1\].
       return { originalWidth, collapsedWidth: leftCollapsedWidth, planUsage: codexBars };
     })()`);
     console.log('Panel collapse and plan usage checks passed:', JSON.stringify(panels));
+    await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.getElementById('openUsage').click(); await frame();
+      if (document.getElementById('usagePage').hidden || !document.getElementById('chatPage').hidden) throw new Error('Usage navigation failed');
+      if (document.querySelectorAll('#tokenTotals .token-stat').length !== 4) throw new Error('Usage totals missing');
+      const period = document.getElementById('tokenPeriod'); period.value = '90'; period.dispatchEvent(new Event('change'));
+      document.getElementById('addTokenPrice').click();
+      if (!document.querySelector('#tokenPriceRows input[name="model"]')) throw new Error('Pricing editor missing');
+      document.querySelector('#tokenPriceRows button').click();
+      location.hash = '#chat'; await frame();
+      if (document.getElementById('chatPage').hidden || !document.getElementById('usagePage').hidden) throw new Error('Return from usage failed');
+      if (document.querySelectorAll('#conversationTokenUsage .token-stat').length !== 4) throw new Error('Conversation usage missing');
+    })()`);
+    console.log('Token usage navigation, periods, conversation summary and pricing editor passed');
+
     window.setSize(900, 640);
     await window.webContents.executeJavaScript(`(async () => {
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));

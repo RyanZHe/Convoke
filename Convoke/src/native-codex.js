@@ -76,7 +76,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
     },
     async sendTurn(options) {
       const tracker = createActivityTracker('codex', { root: options.project?.path }); options.onActivity?.(tracker.state);
-      let threadId, turnId, content = '', usage, model = options.runtime.model || null;
+      let threadId, turnId, content = '', usage, previousUsageTotal, model = options.runtime.model || null;
       const items = new Map();
       let resolveTurn, rejectTurn;
       const completion = new Promise((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
@@ -106,7 +106,20 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call' }[item.type];
             if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode } });
           }
-        } else if (method === 'thread/tokenUsage/updated') usage = params.tokenUsage?.last || params.tokenUsage;
+        } else if (method === 'thread/tokenUsage/updated') {
+          const report = params.tokenUsage;
+          // `last` is one model response. A tool-using turn can contain several;
+          // thread totals let us count subsequent responses without counting duplicates.
+          const last = report?.last || report;
+          if (last) {
+            if (usage && previousUsageTotal && report?.total) {
+              for (const key of Object.keys(last)) {
+                if (Number.isFinite(last[key]) && Number.isFinite(report.total[key]) && Number.isFinite(previousUsageTotal[key])) usage[key] = (usage[key] || 0) + Math.max(0, report.total[key] - previousUsageTotal[key]);
+              }
+            } else usage = { ...last };
+            previousUsageTotal = report?.total;
+          }
+        }
         else if (method === 'turn/completed') { if (params.turn?.status === 'completed') resolveTurn(); else rejectTurn(new Error(params.turn?.error?.message || `Codex turn ${params.turn?.status || 'failed'}.`)); }
       } });
       try {

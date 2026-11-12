@@ -1,3 +1,4 @@
+import { migrateTokenUsage, recordTokenUsage, tokenAnalytics, validatePricing } from './token-usage.js';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -27,6 +28,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/token-usage.js', ['token-usage.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/math.js', ['math.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/javascript; charset=utf-8']);
@@ -60,6 +62,7 @@ async function readBody(req) {
 }
 function responseState(store, env, { folderPicker = false } = {}) {
   return {
+    tokenAnalytics: tokenAnalytics(store.data),
     folders: store.data.folders || [],
     conversations: store.data.conversations,
     messages: store.data.messages,
@@ -126,7 +129,7 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
       throw error;
     } finally { subagents?.close(); approvals?.cancel(agent); operation.agents = operation.agents.filter(item => item !== agent); }
   };
-  const metadata = result => ({ runtimeId: result.runtimeId, runtimeName: result.runtimeName, model: result.model || null, requestedModel: result.requestedModel || null, requestedEffort: result.requestedEffort || null, ...(result.sessionMode ? { sessionMode: result.sessionMode } : {}), ...(result.webSearch ? { webSearch: true } : {}), ...(result.activity ? { activity: result.activity } : {}), usage: result.usage, replyToId: turnId });
+  const metadata = result => ({ runtimeId: result.runtimeId, runtimeName: result.runtimeName, model: result.model || null, requestedModel: result.requestedModel || null, requestedEffort: result.requestedEffort || null, ...(result.sessionMode ? { sessionMode: result.sessionMode } : {}), ...(result.webSearch ? { webSearch: true } : {}), ...(result.activity ? { activity: result.activity } : {}), usage: result.usage, usageRecordId: result.usageRecordId, replyToId: turnId });
   const workRecord = (project, activity) => ({ ...(project ? { project } : {}), ...(activity ? { activity } : {}) });
   if (mode === 'discuss') {
     const chosen = compareRuntimeIds
@@ -242,6 +245,8 @@ async function executeMode({ store, env, room, body, mode, runtimeId, model, eff
 }
 export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
+  migrateTokenUsage(storage.data);
+  storage.save();
   const runner = createLocalRunner();
   const antigravity = antigravityImpl || createAntigravity({ root: antigravityRoot(env), env, fetchImpl });
   const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity });
@@ -251,8 +256,18 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (accountSetups[account]?.task) throw new Error('Finish provider sign-in in Settings before chatting.');
     return providers.run(options);
   };
+  const trackedRun = async options => {
+    const result = await (runLocalAgentImpl || runAgent)(options);
+    const usageRecordId = recordTokenUsage(storage.data, result, {
+      conversationId: options.conversationId, runtimeId: options.runtime.id,
+      model: options.runtime.model, turnId: options.turnId,
+      purpose: String(options.turnId || '').startsWith('title:') ? 'title' : 'reply',
+    });
+    storage.save();
+    return { ...result, usageRecordId };
+  };
   // Subagents run as independent, non-persistent turns on the provider hub.
-  const subagentBroker = createSubagentBroker({ env, run: options => (runLocalAgentImpl || runAgent)(options),
+  const subagentBroker = createSubagentBroker({ env, run: trackedRun,
     catalog: async runtime => runtime.id === 'antigravity' ? (await antigravity.catalog(runtime)).models
       : runtime.transport === 'cli' ? (await discoverChatModelsImpl({ runtimes: [runtime], env }))[runtime.id] : await providers.listModels(runtime) });
   const openSubagents = options => {
@@ -456,6 +471,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (action === 'refresh') await antigravity.catalog(runtime);
         modelCatalog = null;
         return respond(res, 200, await antigravity.status());
+      }
+      if (pathname === '/api/usage/tokens' && req.method === 'GET') return respond(res, 200, tokenAnalytics(storage.data));
+      if (pathname === '/api/usage/pricing' && req.method === 'PUT') {
+        storage.data.tokenPricing = validatePricing((await readBody(req)).pricing);
+        storage.save();
+        return respond(res, 200, tokenAnalytics(storage.data));
       }
       if (req.method === 'GET' && pathname === '/api/usage') {
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
@@ -714,7 +735,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
               body,
               runtimeId: multiAgent ? 'auto' : runtimeId,
               detectRuntimesImpl,
-              runLocalAgent: runLocalAgentImpl || runAgent,
+              runLocalAgent: trackedRun,
               env,
               signal: controller.signal,
             });
@@ -723,7 +744,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
         };
         try {
-          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: runLocalAgentImpl || runAgent, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents });
+          await executeMode({ store: storage, env, room, body, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents });
           operations.delete(room.id);
           await refreshTitle();
           return respond(res, 200, { state: publicState() });

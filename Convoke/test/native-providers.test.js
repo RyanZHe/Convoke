@@ -20,7 +20,7 @@ test('Claude SDK resumes sessions with explicit tools, permissions and isolated 
     return { async *[Symbol.asyncIterator]() {
       yield { type: 'system', subtype: 'init', model: 'claude-reported', session_id: 'saved-session' };
       yield { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' } };
-      yield { type: 'result', subtype: 'success', result: 'Answer', usage: { output_tokens: 2 }, session_id: 'saved-session' };
+      yield { type: 'result', subtype: 'success', result: 'Answer', usage: { output_tokens: 2 }, total_cost_usd: 0.012, session_id: 'saved-session' };
     }, close() { closed = true; } };
   };
   const result = await runClaudeSdk(packet, event => events.push(event), { query });
@@ -30,6 +30,7 @@ test('Claude SDK resumes sessions with explicit tools, permissions and isolated 
   assert.deepEqual(received.options.settingSources, []);
   assert.equal(received.options.strictMcpConfig, true);
   assert.equal(received.prompt, packet.prompt);
+  assert.equal(result.costUsd, 0.012);
   assert.equal(result.sessionId, 'saved-session'); assert.equal(result.model, 'claude-reported'); assert.ok(closed);
   assert.ok(events.some(event => event.type === 'rate-limit'));
   const readonly = claudeSdkOptions({ ...packet, project: { access: 'read' } }, { CLAUDECODE: 'nested' });
@@ -52,7 +53,10 @@ test('Claude SDK rejects partial and failed turns and always closes the query', 
 test('Cursor SDK uses a private credential store and restores all restrictions on resume', async () => {
   const calls = [], events = [];
   let closed = false;
-  const agent = { agentId: 'cursor-session', async send(text, options) {
+  let billingReads = 0;
+  const agent = { agentId: 'cursor-session', async getUsage() {
+    return ++billingReads === 1 ? { runs: [{ runId: 'old', cost: { chargedCents: 1 } }] } : { runs: [{ runId: 'old', cost: { chargedCents: 5 } }, { runId: 'new', cost: { chargedCents: 2.5 } }] };
+  }, async send(text, options) {
     calls.push({ text, options }); options.onDelta({ update: { type: 'text-delta', text: 'Cursor' } });
     return { async *stream() { yield { type: 'thinking', text: 'Thinking' }; }, async wait() { return { status: 'finished', result: 'Cursor answer', model: { id: 'composer-test' } }; } };
   }, close() { closed = true; } };
@@ -67,6 +71,7 @@ test('Cursor SDK uses a private credential store and restores all restrictions o
   assert.deepEqual(calls[0].options.local.settingSources, []); assert.deepEqual(calls[0].options.local.fs, { virtual: true });
   assert.equal(calls[0].options.model.id, 'default'); assert.deepEqual(calls[0].options.mcpServers, {});
   assert.ok(calls[1].text.includes(packet.prompt)); assert.ok(closed);
+  assert.equal(result.costUsd, 0.025); // Late billing on the older turn is excluded.
   assert.equal(result.sessionId, 'cursor-session'); assert.equal(result.model, 'composer-test');
   assert.ok(!JSON.stringify(result).includes('private-key'));
   assert.ok(events.some(event => event.type === 'cursor-delta'));
@@ -108,6 +113,7 @@ test('Codex app-server starts or resumes with current permissions and requires t
         queueMicrotask(() => {
           hooks.onNotification('item/agentMessage/delta', { threadId: 'codex-thread', turnId: 'turn', itemId: 'answer', delta: 'Hello' });
           hooks.onNotification('item/completed', { threadId: 'codex-thread', turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'Hello' } });
+          for (const total of [1020, 1040, 1040]) hooks.onNotification('thread/tokenUsage/updated', { threadId: 'codex-thread', turnId: 'turn', tokenUsage: { last: { inputTokens: 15, outputTokens: 5, totalTokens: 20 }, total: { inputTokens: total * .75, outputTokens: total * .25, totalTokens: total } } });
           hooks.onNotification('turn/completed', { threadId: 'codex-thread', turn: { id: 'turn', status: fail ? 'failed' : 'completed', error: fail ? { message: 'Failed turn' } : null } });
         });
         return { turn: { id: 'turn' } };
@@ -118,6 +124,7 @@ test('Codex app-server starts or resumes with current permissions and requires t
   try {
     let live;
     const result = await provider.sendTurn({ ...options, onActivity: activity => { live = activity; } });
+    assert.equal(result.usage.totalTokens, 40); assert.equal(result.usage.inputTokens, 30);
     assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'codex-thread'); assert.equal(live.entries[0].text, 'Hello');
     assert.equal(launches[0].env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(launches[0].env.CODEX_HOME, options.profileDirectory);

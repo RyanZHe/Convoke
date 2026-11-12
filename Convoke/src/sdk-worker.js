@@ -49,7 +49,7 @@ export async function runClaudeSdk(packet, emit, { query }) {
     }
     if (!result || result.subtype !== 'success' || result.is_error || !result.result?.trim()) throw new Error(String(result?.errors?.join('; ') || result?.result || 'Claude returned no completed answer.').slice(0, 700));
     if (packet.persistent && !sessionId) throw new Error('Claude returned no session identifier.');
-    return { content: result.result, usage: result.usage || null, model: Object.keys(result.modelUsage || {}).join(', ') || [...modelUsage].join(', ') || null, sessionId };
+    return { content: result.result, usage: result.usage || null, costUsd: result.total_cost_usd ?? null, model: Object.keys(result.modelUsage || {}).join(', ') || [...modelUsage].join(', ') || null, sessionId };
   } finally { release?.(); request.close(); }
 }
 
@@ -78,11 +78,17 @@ export async function runCursorSdk(packet, emit, sdk) {
   const options = { apiKey, model, tools, mcpServers: {}, local: { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] } };
   const agent = packet.sessionId ? await sdk.Agent.resume(packet.sessionId, options) : await sdk.Agent.create(options);
   try {
+    // Billing may arrive later; attribute only new per-turn billing records.
+    const before = await agent.getUsage?.().catch(() => null);
     const run = await agent.send(`${packet.systemPrompt}\n\n${packet.prompt}`, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
     for await (const event of run.stream()) emit({ type: 'cursor-activity', event });
     const result = await run.wait();
     if (result.status !== 'finished' || !result.result?.trim()) throw new Error(result.error?.message || `Cursor did not complete its answer (${result.status}).`);
-    return { content: result.result, sessionId: agent.agentId, model: result.model?.id || model.id, usage: result.usage || null };
+    const after = await agent.getUsage?.().catch(() => null);
+    const previousIds = new Set((before?.runs || []).map(entry => entry.runId));
+    const billed = before && after?.runs?.filter(entry => !previousIds.has(entry.runId));
+    const cents = billed?.length && billed.every(entry => Number.isFinite(entry.cost?.chargedCents)) ? billed.reduce((sum, entry) => sum + entry.cost.chargedCents, 0) : null;
+    return { content: result.result, sessionId: agent.agentId, model: result.model?.id || model.id, usage: result.usage || null, costUsd: cents === null ? null : cents / 100 };
   } finally { agent.close(); }
 }
 
