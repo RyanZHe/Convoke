@@ -290,7 +290,7 @@ test('live work is visible while a turn runs, is saved with the reply, and survi
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const step = (status, extra = {}) => ({ kind: 'step', action: 'command', label: 'Command', detail: 'npm test', status, ...extra });
-  const runner = async ({ runtime: agent, onActivity, project, messages }) => {
+  const runner = async ({ runtime: agent, onActivity, messages }) => {
     const timeline = { entries: [{ kind: 'text', text: 'Running the tests.' }, step('running')], changedFiles: [], truncated: false };
     onActivity(timeline);
     await gate;

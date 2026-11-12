@@ -2,10 +2,10 @@
 // participant the floor once; an agent replies only when it has something to add, and an @mention
 // (or @all) obliges a reply. Agents take the floor one at a time so later ones see earlier replies.
 
-export const DISCUSSION_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
-export const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
+const DISCUSSION_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
+const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
 // Agent messages allowed after each user message before the chat waits for the user again.
-export const MAX_AGENT_MESSAGES = 8;
+const MAX_AGENT_MESSAGES = 8;
 const PASS = '[pass]';
 const TRANSCRIPT_MESSAGES = 30;
 const TRANSCRIPT_CHARACTERS = 40000;
@@ -41,7 +41,7 @@ function transcript(messages) {
   return (lines.length < messages.length ? '[Earlier messages omitted]\n\n' : '') + lines.join('\n\n');
 }
 
-export function discussionMessages({ runtime, participants, messages, mentionedBy }) {
+function discussionMessages({ runtime, participants, messages, mentionedBy }) {
   const others = participants.filter(item => item.id !== runtime.id).map(item => `${DISCUSSION_NAMES[item.id]} (@${DISCUSSION_ALIASES[item.id]})`).join(', ');
   const tools = runtime.webSearch ? 'Do not change files.' : 'Answer from the chat only. Do not run tools or change files.';
   return [

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { agentCommand, CHAT_RUNTIME_IDS } from './local-agents.js';
 
 // Claude aliases always resolve to the latest model in each family; availability depends on the plan.
-export const CLAUDE_MODELS = [
+const CLAUDE_MODELS = [
   { id: 'fable', label: 'Fable', description: 'Most capable' },
   { id: 'opus', label: 'Opus', description: 'Strong all-round' },
   { id: 'sonnet', label: 'Sonnet', description: 'Fast and balanced' },
@@ -32,10 +32,10 @@ export function parseCursorModels(stdout) {
 
 // Premium's included weekly pool covers these families; CLI availability alone
 // also includes separately billed third-party models. Keep discovered IDs/variants.
-export const isCursorPremiumModel = id => /^(?:(?:cursor-)?grok-4\.[567]|composer-2\.5)(?:-|$)/.test(id);
+const isCursorPremiumModel = id => /^(?:(?:cursor-)?grok-4\.[567]|composer-2\.5)(?:-|$)/.test(id);
 
 // Picker groups for the Premium families, in display order; variants keep Cursor CLI's order within a group.
-export const CURSOR_PREMIUM_GROUPS = [
+const CURSOR_PREMIUM_GROUPS = [
   { pattern: /^composer-2\.5(?:-|$)/, group: 'Composer 2.5' },
   { pattern: /^(?:cursor-)?grok-4\.7(?:-|$)/, group: 'Grok 4.7' },
   { pattern: /^(?:cursor-)?grok-4\.6(?:-|$)/, group: 'Grok 4.6' },

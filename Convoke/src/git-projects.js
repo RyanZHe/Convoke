@@ -105,7 +105,7 @@ export async function repoNameForFolder(folder, { execFileImpl = execFileAsync }
 }
 
 const DIFF_TIMEOUT_MS = 15000;
-export const MAX_DIFF_BYTES = 1024 * 1024;
+const MAX_DIFF_BYTES = 1024 * 1024;
 const MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
 const MAX_UNTRACKED_PREVIEW_FILES = 50;
 
