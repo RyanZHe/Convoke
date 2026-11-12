@@ -45,6 +45,11 @@ html,body{height:100%;overflow:hidden}
 .prompt-action.content-action{border:1px solid var(--theme-border,#343e50);padding:4px 9px;font-size:11px}
 .reply-actions{opacity:.75;transition:opacity .15s}
 .message:hover .reply-actions,.reply-actions:focus-within{opacity:1}
+.content-action[hidden]{display:none}
+.prompt-actions{align-items:center}
+.prompt-action.content-action.icon-only{justify-content:center;width:28px;height:28px;padding:0}
+.prompt-action.content-action.icon-only svg{width:14px;height:14px}
+.star-action[aria-pressed=true] svg{fill:currentColor}
 
 /* Syntax colours; light overrides live in themes.css. */
 .hljs{--hl-keyword:#c792ea;--hl-string:#a5d6a7;--hl-number:#f9ae58;--hl-comment:#6f7b91;--hl-title:#82aaff;--hl-type:#ffcb6b;--hl-attr:#7fdbca;--hl-meta:#89ddff;--hl-deletion:#ff8a80;--hl-addition:#a5d6a7;color:var(--theme-text,#e2e6ee)}
@@ -592,6 +597,10 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .attach-button:hover{background:var(--theme-surface-hover,#34384a);color:var(--theme-text,#fff)}
 .attach-button:focus-visible,.attachment-remove:focus-visible,.attachment-thumb:focus-visible,.attachment-file:focus-visible{outline:2px solid var(--theme-accent-text,#ac98fa);outline-offset:2px}
 .attachment-tray{display:flex;flex-wrap:wrap;gap:8px;padding:14px 15px 0}
+.quote-tray{display:flex;flex-direction:column;gap:6px;padding:12px 15px 0}
+.quote-tray[hidden]{display:none}
+.quote-card{position:relative;padding:6px 30px 6px 11px;border-left:3px solid var(--theme-accent-border,#9d89db);border-radius:0 8px 8px 0;background:var(--theme-surface-raised,#252b3a);color:var(--theme-text-secondary,#aab6c9);font-size:12px;line-height:1.5}
+.quote-text{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere}
 .attachment-chip{position:relative;display:flex;align-items:center;gap:8px;max-width:240px;min-height:48px;padding:5px 30px 5px 5px;border:1px solid var(--theme-border,#343b4b);border-radius:10px;background:var(--theme-surface-raised,#252b3a);font-size:11px;color:var(--theme-text,#e4e7ef)}
 .attachment-chip.error{border-color:var(--theme-danger-border,#78504e);color:var(--theme-danger-text,#e0aaa5)}
 .attachment-chip img,.attachment-chip .attachment-icon{flex:0 0 38px;width:38px;height:38px;border-radius:7px;object-fit:cover;background:var(--theme-surface-hover,#34384a)}

@@ -1577,15 +1577,16 @@ function renderMessages({ preserveScroll = true } = {}) {
         ['retry', 'Retry', 'Run this prompt again. The current conversation is saved as a separate chat before retrying. Project changes already made are kept.'],
         ['branch', 'Branch off', 'Open a new chat with the earlier context and this prompt ready to edit.'],
       ]) {
-        const button = child(actions, 'button', 'prompt-action', label);
-        button.type = 'button'; button.title = title;
+        const button = iconButton(action, label, 'prompt-action', { iconOnly: true });
+        button.title = `${label}: ${title}`;
+        actions.append(button);
         button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
         button.onclick = () => promptAction(msg, action);
       }
     }
     const replyActions = msg.senderId !== 'you' && msg.senderId !== 'system' && msg.body ? child(inner, 'div', 'prompt-actions reply-actions') : null;
     if (replyActions) {
-      const copy = iconButton('copy', 'Copy', 'prompt-action');
+      const copy = iconButton('copy', 'Copy', 'prompt-action', { iconOnly: true });
       copy.title = 'Copy this reply as Markdown';
       copy.onclick = async () => flashCopied(copy, await copyText(msg.body));
       replyActions.append(copy);
@@ -1593,9 +1594,9 @@ function renderMessages({ preserveScroll = true } = {}) {
       const askPrompt = msg.replyToId && !msg.comparisonId && !msg.discussion && msg.senderId !== 'fusion'
         && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && (item.mode || 'ask') === 'ask');
       if (askPrompt) {
-        const regenerate = child(replyActions, 'button', 'prompt-action', 'Regenerate');
-        regenerate.type = 'button';
-        regenerate.title = 'Run the prompt again with its original agent settings. The current conversation is saved as a separate chat first. Project changes already made are kept.';
+        const regenerate = iconButton('retry', 'Regenerate', 'prompt-action', { iconOnly: true });
+        replyActions.append(regenerate);
+        regenerate.title = 'Regenerate: Run the prompt again with its original agent settings. The current conversation is saved as a separate chat first. Project changes already made are kept.';
         regenerate.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
         regenerate.onclick = () => promptAction(askPrompt, 'retry');
       }
@@ -2026,6 +2027,26 @@ function renderAttachmentTray() {
   }
 }
 function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); }
+// Quoted excerpts wait above the textarea and become Markdown blockquotes only when the message is sent.
+let composerQuotes = [];
+function renderQuoteTray() {
+  const tray = $('quoteTray');
+  tray.replaceChildren();
+  tray.hidden = !composerQuotes.length;
+  composerQuotes.forEach((text, index) => {
+    const card = child(tray, 'div', 'quote-card');
+    card.setAttribute('role', 'listitem');
+    child(card, 'span', 'quote-text', text).title = text;
+    const remove = child(card, 'button', 'attachment-remove', '×');
+    remove.type = 'button'; remove.title = 'Remove quote'; remove.setAttribute('aria-label', 'Remove quote');
+    remove.onclick = () => { setComposerQuotes(composerQuotes.filter((_, i) => i !== index)); $('draft').focus(); };
+  });
+}
+function setComposerQuotes(items) { composerQuotes = items; renderQuoteTray(); saveDraft(); }
+function withQuotes(text) {
+  const quoted = composerQuotes.map(quote => quote.split('\n').map(line => `> ${line}`).join('\n'));
+  return [...quoted, text].filter(Boolean).join('\n\n');
+}
 async function uploadComposerFile(item, file) {
   try {
     const response = await fetch('/api/attachments', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(item.name) }, body: file });
@@ -2097,15 +2118,17 @@ $('imageViewer').addEventListener('click', event => { if (event.target === $('im
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (composerFiles.some(item => item.status === 'uploading')) { toast('Wait for the files to finish attaching.'); return; }
-  const body = $('draft').value.trim();
+  const typed = $('draft').value.trim();
+  const sentQuotes = composerQuotes;
+  const body = withQuotes(typed);
   const sentFiles = composerFiles.filter(item => item.status === 'ready');
   const attachments = sentFiles.length ? sentFiles.map(item => item.attachment.id) : undefined;
   if ((!body && !attachments) || !room() || room().archivedAt) return;
   if (busy) {
     if (!canInterject()) return;
-    $('draft').value = ''; setComposerFiles([]);
+    $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]);
     try { await request(`/api/conversations/${room().id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss', attachments }) }); renderMessages(); }
-    catch (error) { if (!$('draft').value) $('draft').value = body; if (!composerFiles.length) setComposerFiles(sentFiles); toast(error.message); }
+    catch (error) { if (!$('draft').value) $('draft').value = typed; if (!composerQuotes.length) setComposerQuotes(sentQuotes); if (!composerFiles.length) setComposerFiles(sentFiles); toast(error.message); }
     return;
   }
   if (multiAgent()) {
@@ -2114,7 +2137,7 @@ $('composerForm').addEventListener('submit', async event => {
     }
   }
   if (room().draft) {
-    try { await createFromDraft(body || sentFiles[0].name); render(); }
+    try { await createFromDraft(typed || body || sentFiles[0].name); render(); }
     catch (error) { toast(error.message); return; }
   }
   const conversationId = room().id;
@@ -2137,8 +2160,8 @@ $('composerForm').addEventListener('submit', async event => {
   if (multi && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}?` : mode === 'fusion' ? 'Comparing local agents and synthesizing?' : mode === 'compare' ? 'Comparing local agents?' : mode === 'discuss' ? 'Starting the discussion…' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}?`);
-  $('draft').value = ''; setComposerFiles([]);
+  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}…` : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? 'Starting the discussion…' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
+  $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]);
   await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments }, working);
 });
 async function runPromptRequest(conversationId, url, payload, working = false) {
@@ -2571,13 +2594,21 @@ try {
 
 // Composer drafts are local to each conversation and survive reloads.
 function saveDraft() {
-  try { localStorage.setItem(`convoke-draft:${currentRoomId}`, $('draft').value); } catch { /* storage may be full */ }
+  try {
+    localStorage.setItem(`convoke-draft:${currentRoomId}`, $('draft').value);
+    if (composerQuotes.length) localStorage.setItem(`convoke-quotes:${currentRoomId}`, JSON.stringify(composerQuotes));
+    else localStorage.removeItem(`convoke-quotes:${currentRoomId}`);
+  } catch { /* storage may be full */ }
 }
 function growComposer() {
   const input = $('draft'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 320)}px`;
 }
 function restoreDraft() {
   $('draft').value = localStorage.getItem(`convoke-draft:${currentRoomId}`) || ''; growComposer();
+  let quotes = [];
+  try { quotes = JSON.parse(localStorage.getItem(`convoke-quotes:${currentRoomId}`) || '[]'); } catch { /* ignore a corrupt entry */ }
+  composerQuotes = Array.isArray(quotes) ? quotes.filter(quote => typeof quote === 'string') : [];
+  renderQuoteTray();
 }
 $('draft').addEventListener('input', () => { saveDraft(); growComposer(); });
 $('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); }, 0));
@@ -2653,10 +2684,9 @@ $('lightboxImage').onclick = () => $('lightboxImage').classList.toggle('actual-s
 
 function quoteToComposer(text) {
   const input = $('draft');
-  const quoted = text.split('\n').map(line => `> ${line}`).join('\n');
-  if (input.value.length + quoted.length + 4 > input.maxLength) return toast('The quote exceeds the composer limit');
-  input.value += (input.value ? '\n\n' : '') + quoted + '\n\n';
-  input.dispatchEvent(new Event('input', { bubbles: true })); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  if (withQuotes(input.value).length + text.length + 4 > input.maxLength) return toast('The quote exceeds the composer limit');
+  if (!composerQuotes.includes(text)) setComposerQuotes([...composerQuotes, text]);
+  input.focus();
 }
 function renderCurrentStars() {
   renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), id => {
