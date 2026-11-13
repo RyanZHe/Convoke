@@ -1175,7 +1175,7 @@ function syncNavTime(node, c, running, times) {
 function navPinMark() {
   const mark = elem('span', 'nav-pin');
   mark.setAttribute('aria-hidden', 'true');
-  mark.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 1 1v1.17l1.45.36a2 2 0 0 1 1.4 2.45l-.7 2.8a2 2 0 0 1-1.52 1.46L15 12.7V19a1 1 0 1 1-2 0v-6.3l-2.63-.66a2 2 0 0 1-1.52-1.46l-.7-2.8a2 2 0 0 1 1.4-2.45L11 5.17V4a1 1 0 0 1 1-1h4z"/></svg>';
+  mark.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>';
   return mark;
 }
 function syncConversationNavPin(button, c) {
@@ -1186,7 +1186,7 @@ function syncConversationNavPin(button, c) {
     if (!pin) {
       const mark = navPinMark();
       const meta = button.querySelector('.item-meta');
-      if (meta) meta.prepend(mark);
+      if (meta) meta.before(mark);
       else button.querySelector('.item-name')?.before(mark);
     }
   } else {
@@ -1200,10 +1200,12 @@ function conversationNavButton(c, times = conversationActivityTimes()) {
   button.title = 'Drag to a folder';
   if (c.id === currentRoomId) button.classList.add('active');
   const running = state.operations?.some(operation => operation.conversationId === c.id);
+  if (c.pinnedAt) {
+    button.append(navPinMark());
+    button.classList.add('pinned');
+  }
   const metadata = child(button, 'div', 'item-meta');
-  if (c.pinnedAt) metadata.append(navPinMark());
   child(metadata, 'span', 'item-name', c.title);
-  button.classList.toggle('pinned', Boolean(c.pinnedAt));
   syncNavTime(child(button, 'span', 'nav-time'), c, running, times);
   button.onclick = () => setRoom(c.id);
   return button;
