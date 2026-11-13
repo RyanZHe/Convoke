@@ -735,3 +735,25 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 #inspectorWorkspace{overflow:hidden}
 .inspector-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -20px;padding:0 20px 8px}
 #inspectorWorkspace>.inspector-bottom{flex-shrink:0}
+.usage-limits { max-width:976px; margin:0 auto; }
+.usage-limits-provider { margin:0 0 30px; }
+.usage-limits-heading { display:flex; align-items:center; gap:9px; font-size:14px; font-weight:600; margin:0 0 12px 2px !important; }
+.usage-limits-heading img { object-fit:contain; }
+.usage-limits-plan { font-size:11px; font-weight:500; color:var(--theme-text-muted,#85858f); text-transform:capitalize; }
+.usage-limit-card { display:grid; grid-template-columns:minmax(150px,200px) minmax(0,1fr); align-items:center; gap:16px 18px; padding:15px 16px 15px 16px; margin:0 0 12px; border:1px solid var(--theme-border,#1f1f23); border-radius:8px; background:var(--theme-canvas,#050506); }
+.usage-limit-label { min-width:0; }
+.usage-limit-title { display:block; font-size:14px; font-weight:600; margin:0 0 4px; overflow-wrap:anywhere; }
+.usage-limit-value { display:flex; align-items:baseline; gap:9px; }
+.usage-limit-value strong { font-size:32px; line-height:1.1; font-weight:650; letter-spacing:.5px; font-variant-numeric:tabular-nums; }
+.usage-limit-value span { font-size:14px; color:var(--theme-text-muted,#8a8a93); }
+.usage-limit-pace { width:13px; height:13px; fill:none; stroke:var(--theme-text-muted,#8a8a93); stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; align-self:center; transform:translateY(2px); }
+.usage-limit-pace-ahead { stroke:#e0a35a; }
+.usage-limit-bar { position:relative; height:32px; border-radius:6px; overflow:hidden; background:repeating-linear-gradient(135deg, color-mix(in srgb,var(--limit-color) 32%,transparent) 0 1px, transparent 1px 6px); }
+.usage-limit-fill { position:absolute; inset:0 auto 0 0; border-radius:6px; background:color-mix(in srgb,var(--limit-color) 33%,var(--theme-canvas,#0a0a0b)); transition:width .3s ease; }
+.usage-limit-low .usage-limit-fill { background:color-mix(in srgb,#e5534b 45%,var(--theme-canvas,#0a0a0b)); }
+.usage-limit-marker { position:absolute; top:-1px; bottom:-1px; width:5px; margin-left:-2.5px; border-radius:1px; background:var(--theme-text,#f2f2f2); box-shadow:0 0 0 1.5px var(--theme-canvas,#050506); }
+.usage-limit-reset { position:absolute; right:8px; top:50%; transform:translateY(-50%); padding:3px 6px; border-radius:4px; font-size:11px; font-weight:650; color:var(--theme-text,#f0f0f0); background:var(--theme-canvas,#000); white-space:nowrap; font-variant-numeric:tabular-nums; }
+.usage-limit-unavailable { grid-template-columns:1fr; }
+.usage-limit-reason,.usage-limits-empty { font-size:13px; color:var(--theme-text-muted,#8a8a93); }
+.usage-limits-note { font-size:11px; color:var(--theme-text-muted,#7e7e89); margin:-4px 0 0 2px; }
+@media(max-width:600px) { .usage-limit-card { grid-template-columns:1fr; gap:10px; } .usage-limit-value strong { font-size:28px; } }
