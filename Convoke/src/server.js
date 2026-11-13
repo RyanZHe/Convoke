@@ -667,6 +667,18 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         return respond(res, 200, { state: getState() });
       }
+      // Stars live on the message so they survive restarts; the desktop app's origin changes every launch.
+      const messageMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)$/);
+      if (messageMatch && req.method === 'PATCH') {
+        const { starred } = await readBody(req);
+        if (typeof starred !== 'boolean') return respond(res, 400, { error: 'Starred must be true or false' });
+        const message = storage.data.messages.find(item => item.conversationId === messageMatch[1] && item.id === messageMatch[2]);
+        if (!message) return respond(res, 404, { error: 'Message not found' });
+        if (starred) message.starredAt = message.starredAt || new Date().toISOString();
+        else delete message.starredAt;
+        storage.save();
+        return respond(res, 200, { state: getState() });
+      }
       const sessionMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/sessions$/);
       if (sessionMatch && req.method === 'DELETE') {
         const room = getRoom(storage, sessionMatch[1]);

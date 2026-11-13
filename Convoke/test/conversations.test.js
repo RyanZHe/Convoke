@@ -125,3 +125,34 @@ test('running conversations can be renamed but cannot be archived or deleted', a
     assert.ok(!store.data.conversations[0].archivedAt);
   } finally { finish(); await reply; await new Promise(resolve => app.close(resolve)); }
 });
+
+test('message stars persist on the server and validate input', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-stars-'));
+  const filename = path.join(dir, 'state.json');
+  const store = new Store(filename);
+  store.data = seededData();
+  store.save();
+  const message = store.data.messages[0];
+  const app = createApp({ store, env: {} });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + app.address().port;
+  const star = (conversationId, id, body) => fetch(`${base}/api/conversations/${conversationId}/messages/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await star(message.conversationId, message.id, { starred: 'yes' })).status, 400);
+    assert.equal((await star(message.conversationId, 'missing', { starred: true })).status, 404);
+    assert.equal((await star('test-chat', message.id, { starred: true })).status, 404);
+    const response = await star(message.conversationId, message.id, { starred: true });
+    assert.equal(response.status, 200);
+    const { state } = await response.json();
+    const starredAt = state.messages.find(item => item.id === message.id).starredAt;
+    assert.ok(starredAt);
+    assert.equal(new Store(filename).data.messages[0].starredAt, starredAt);
+    // Starring again keeps the original time.
+    await star(message.conversationId, message.id, { starred: true });
+    assert.equal(new Store(filename).data.messages[0].starredAt, starredAt);
+    assert.equal((await star(message.conversationId, message.id, { starred: false })).status, 200);
+    assert.equal(Object.hasOwn(new Store(filename).data.messages[0], 'starredAt'), false);
+  } finally {
+    await new Promise(resolve => app.close(resolve));
+  }
+});
