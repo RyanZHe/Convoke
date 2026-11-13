@@ -38,10 +38,17 @@ function byId(a, b) {
   return String(a.id || '').localeCompare(String(b.id || ''));
 }
 
+function isPinned(room) {
+  return Boolean(room?.pinnedAt);
+}
+
 export function sortConversations(rooms, mode = 'recent', activityTimes = new Map()) {
   const list = [...(rooms || [])];
   const sort = normalizeConversationSort(mode);
   list.sort((a, b) => {
+    // Pinned chats stay at the top of each sidebar group; sort mode applies within pinned/unpinned.
+    const pinned = Number(isPinned(b)) - Number(isPinned(a));
+    if (pinned) return pinned;
     if (sort === 'created') return createdTime(b) - createdTime(a) || byId(a, b);
     if (sort === 'title-asc') return titleKey(a).localeCompare(titleKey(b), undefined, { sensitivity: 'base' }) || byId(a, b);
     if (sort === 'title-desc') return titleKey(b).localeCompare(titleKey(a), undefined, { sensitivity: 'base' }) || byId(a, b);

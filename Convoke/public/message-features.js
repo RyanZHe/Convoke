@@ -4,7 +4,6 @@ const $ = id => document.getElementById(id);
 const expanded = new Set();
 let stars;
 try { stars = new Set(JSON.parse(localStorage.getItem('convoke-stars') || '[]')); } catch { stars = new Set(); }
-const button = (label, action) => { const node = document.createElement('button'); node.type = 'button'; node.className = 'prompt-action'; node.textContent = label; node.onclick = action; return node; };
 export function foldContent(content, key, long) {
   if (!long) return;
   const toggle = iconButton('expand', 'Show more', 'prompt-action fold-toggle', { iconOnly: true });
@@ -85,9 +84,30 @@ function syncStar(node) {
   node.title = label; node.setAttribute('aria-label', label); node.setAttribute('aria-pressed', String(active));
 }
 function syncStars() { for (const node of document.querySelectorAll('[data-star-id]')) syncStar(node); }
-export function renderStarred(messages, jump) {
+export function renderStarred(messages, { senderName, renderMarkdown, jump }) {
   const list = $('starredMessages'); list.replaceChildren();
   const saved = messages.filter(msg => stars.has(msg.id));
-  if (!saved.length) { list.textContent = 'Star messages to keep them here.'; return; }
-  for (const msg of saved) { const item = button((msg.body || 'Attachment').slice(0, 140), () => jump(msg.id)); item.classList.add('starred-item'); list.append(item); }
+  if (!saved.length) { list.textContent = 'Star messages to keep them here.'; list.className = 'starred-empty'; return; }
+  list.className = 'starred-list';
+  for (const msg of saved) {
+    // A card rather than a <button> so rendered links stay valid markup; links are inert and the whole card jumps.
+    const item = document.createElement('div');
+    item.className = 'starred-item'; item.tabIndex = 0; item.setAttribute('role', 'button');
+    const name = senderName(msg);
+    item.setAttribute('aria-label', `Jump to starred message from ${name}`);
+    const head = document.createElement('div'); head.className = 'starred-head';
+    const who = document.createElement('span'); who.className = 'starred-name'; who.textContent = name;
+    const when = document.createElement('time'); when.className = 'starred-time';
+    if (msg.createdAt) { const date = new Date(msg.createdAt); when.dateTime = date.toISOString(); when.textContent = date.toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }); }
+    head.append(who, when);
+    const preview = document.createElement('div'); preview.className = 'starred-preview';
+    if (msg.body) {
+      // Only the opening of long messages is shown, so skip rendering the rest.
+      try { preview.append(renderMarkdown(msg.body.slice(0, 1200))); } catch { preview.textContent = msg.body.slice(0, 280); }
+    } else preview.textContent = 'Attachment';
+    item.append(head, preview);
+    item.onclick = () => jump(msg.id);
+    item.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); jump(msg.id); } };
+    list.append(item);
+  }
 }

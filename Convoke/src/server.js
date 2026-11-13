@@ -633,10 +633,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (req.method === 'PATCH') {
           const hasTitle = payload && Object.hasOwn(payload, 'title');
           const hasArchived = payload && Object.hasOwn(payload, 'archived');
+          const hasPinned = payload && Object.hasOwn(payload, 'pinned');
           const hasFolder = payload && Object.hasOwn(payload, 'folderId');
-          if (!hasTitle && !hasArchived && !hasFolder) return respond(res, 400, { error: 'Provide a title, archived status, or folderId' });
+          if (!hasTitle && !hasArchived && !hasPinned && !hasFolder) return respond(res, 400, { error: 'Provide a title, archived status, pinned status, or folderId' });
           if (hasTitle && (typeof payload.title !== 'string' || !payload.title.trim() || payload.title.trim().length > 80)) return respond(res, 400, { error: 'Provide a title (max 80 characters)' });
           if (hasArchived && typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
+          if (hasPinned && typeof payload.pinned !== 'boolean') return respond(res, 400, { error: 'Pinned must be true or false' });
           if (hasFolder && payload.folderId !== null && typeof payload.folderId !== 'string') return respond(res, 400, { error: 'folderId must be a folder id or null' });
           if (hasArchived && runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving this conversation.' });
           if (hasTitle) {
@@ -645,6 +647,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             delete room.autoTitle;
           }
           if (hasArchived) room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+          if (hasPinned) {
+            if (payload.pinned) room.pinnedAt = room.pinnedAt || new Date().toISOString();
+            else delete room.pinnedAt;
+          }
           if (hasFolder) setConversationFolder(storage.data, room, payload.folderId);
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });

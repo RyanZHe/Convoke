@@ -78,6 +78,28 @@ test('renaming persists, validates titles, and preserves conversation contents a
   } finally { await new Promise(resolve => app.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('pin and unpin persist and validate', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-pin-'));
+  const filename = path.join(dir, 'state.json');
+  const store = new Store(filename);
+  store.data = seededData();
+  store.save();
+  const app = createApp({ store, env: {} });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const base = 'http://127.0.0.1:' + app.address().port + '/api/conversations/test-room';
+  const patch = body => fetch(base, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    assert.equal((await patch({ pinned: 'yes' })).status, 400);
+    assert.equal((await patch({ pinned: true })).status, 200);
+    const pinnedAt = new Store(filename).data.conversations[0].pinnedAt;
+    assert.ok(pinnedAt);
+    assert.equal((await patch({ pinned: true })).status, 200);
+    assert.equal(new Store(filename).data.conversations[0].pinnedAt, pinnedAt);
+    assert.equal((await patch({ pinned: false })).status, 200);
+    assert.equal(new Store(filename).data.conversations[0].pinnedAt, undefined);
+  } finally { await new Promise(resolve => app.close(resolve)); fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('running conversations can be renamed but cannot be archived or deleted', async () => {
   let finish, started;
   const began = new Promise(resolve => { started = resolve; });
