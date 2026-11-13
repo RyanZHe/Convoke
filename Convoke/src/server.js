@@ -31,6 +31,7 @@ const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/message-features.js', ['message-features.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/scroll-indicator.js', ['scroll-indicator.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/inline-visuals.js', ['inline-visuals.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/mermaid.js', ['../node_modules/mermaid/dist/mermaid.min.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/markdown.js', ['markdown.js', 'text/javascript; charset=utf-8']);

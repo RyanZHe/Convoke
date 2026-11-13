@@ -1,4 +1,5 @@
 import { enhanceMessage, renderStarred } from './message-features.js';
+import './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
@@ -2655,15 +2656,6 @@ function updateJumpButton() {
 }
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
-// Scrollbars stay hidden until hovered; this also reveals them briefly for keyboard or programmatic scrolling.
-const scrollTimers = new WeakMap();
-document.addEventListener('scroll', event => {
-  const target = event.target === document ? document.documentElement : event.target;
-  if (!(target instanceof Element)) return;
-  target.classList.add('is-scrolling');
-  clearTimeout(scrollTimers.get(target));
-  scrollTimers.set(target, setTimeout(() => target.classList.remove('is-scrolling'), 900));
-}, { capture: true, passive: true });
 // Shortcut hints name the modifier the keydown handler below actually accepts on this platform.
 if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
 document.addEventListener('keydown', event => {

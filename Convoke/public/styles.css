@@ -691,19 +691,18 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .inline-visual + details > summary { cursor: pointer; font-size: 12px; margin: 8px 0; }
 @media print { .content-folded { max-height: none !important; overflow: visible !important; mask-image: none; } .message-tools { display: none !important; } }
 
-/* Scrollbars: hidden until the area is hovered or scrolling, then shown as a small dot at the thumb's
-   position. The thumb keeps its full hit area, and grows into a slim bar while hovered or dragged.
-   Chromium ignores these pseudo-elements when scrollbar-width/scrollbar-color are set, so avoid those. */
-:root{--scroll-dot:color-mix(in srgb,var(--theme-text-muted,#7d889c) 75%,transparent);--scroll-bar:color-mix(in srgb,var(--theme-text-muted,#7d889c) 45%,transparent)}
-::-webkit-scrollbar{width:10px;height:10px;background:transparent}
+/* Vertical scrolling uses the custom indicator from scroll-indicator.js: a dot moving between two bound ticks.
+   Native vertical scrollbars are hidden; horizontal ones stay as a slim bar that appears on hover. */
+::-webkit-scrollbar{width:0;height:8px;background:transparent}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
-::-webkit-scrollbar-thumb{min-width:10px;min-height:10px;border-radius:999px;background:transparent}
-:hover::-webkit-scrollbar-thumb,.is-scrolling::-webkit-scrollbar-thumb{background:radial-gradient(circle,var(--scroll-dot) 0 2.5px,transparent 3px) center/100% 100% no-repeat}
-::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{border:3px solid transparent;background:var(--scroll-bar) padding-box}
-
-/* Panels keep their headers and footers in place; only the lists between them scroll. */
-.sidebar{overflow:hidden}
-.sidebar>.sidebar-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -6px;padding:0 6px}
-#inspectorWorkspace{overflow:hidden}
-.inspector-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;margin:0 -20px;padding:0 20px 8px}
-#inspectorWorkspace>.inspector-bottom{flex-shrink:0}
+::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:transparent padding-box}
+:hover::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,var(--theme-text-muted,#7d889c) 45%,transparent)}
+::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:color-mix(in srgb,var(--theme-text-muted,#7d889c) 70%,transparent)}
+.scroll-indicator{position:fixed;z-index:50;width:12px;cursor:pointer;touch-action:none;--scroll-mark:color-mix(in srgb,var(--theme-text-muted,#7d889c) 55%,transparent)}
+.scroll-indicator[hidden]{display:none}
+.scroll-indicator::before,.scroll-indicator::after{content:"";position:absolute;left:2.5px;width:7px;height:2px;border-radius:1px;background:var(--scroll-mark)}
+.scroll-indicator::before{top:0}
+.scroll-indicator::after{bottom:0}
+.scroll-dot{position:absolute;top:0;left:3px;width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,var(--theme-text-muted,#7d889c) 85%,transparent);transition:transform .06s linear}
+.scroll-indicator:hover .scroll-dot,.scroll-indicator.dragging .scroll-dot{background:var(--theme-accent-text,#c1b2ff);transition:none}
+@media print{.scroll-indicator{display:none!important}}
