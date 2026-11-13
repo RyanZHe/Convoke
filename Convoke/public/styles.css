@@ -691,7 +691,7 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .inline-visual + details > summary { cursor: pointer; font-size: 12px; margin: 8px 0; }
 @media print { .content-folded { max-height: none !important; overflow: visible !important; mask-image: none; } .message-tools { display: none !important; } }
 
-/* Vertical scrolling uses the custom indicator from scroll-indicator.js: a dot moving between two bound ticks.
+/* Vertical scrolling uses the custom indicator from scroll-indicator.js: a bar moving between two bound ticks.
    Native vertical scrollbars are hidden; horizontal ones stay as a slim bar that appears on hover. */
 ::-webkit-scrollbar{width:0;height:8px;background:transparent}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
@@ -703,8 +703,8 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .scroll-indicator::before,.scroll-indicator::after{content:"";position:absolute;left:2.5px;width:7px;height:2px;border-radius:1px;background:var(--scroll-mark)}
 .scroll-indicator::before{top:0}
 .scroll-indicator::after{bottom:0}
-.scroll-dot{position:absolute;top:0;left:3px;width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,var(--theme-text-muted,#7d889c) 85%,transparent);transition:transform .06s linear}
-.scroll-indicator:hover .scroll-dot,.scroll-indicator.dragging .scroll-dot{background:var(--theme-accent-text,#c1b2ff);transition:none}
+.scroll-bar{position:absolute;top:0;left:3.5px;width:5px;border-radius:999px;background:color-mix(in srgb,var(--theme-text-muted,#7d889c) 85%,transparent);transition:transform .06s linear}
+.scroll-indicator:hover .scroll-bar,.scroll-indicator.dragging .scroll-bar{background:var(--theme-accent-text,#c1b2ff);transition:none}
 @media print{.scroll-indicator{display:none!important}}
 
 /* Panels keep their headers and footers in place; only the lists between them scroll. */
