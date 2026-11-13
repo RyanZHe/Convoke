@@ -37,3 +37,20 @@ test('sortConversations does not mutate the input list', () => {
   assert.deepEqual(rooms.map(r => r.id), ['b', 'a']);
   assert.deepEqual(sorted.map(r => r.id), ['a', 'b']);
 });
+
+test('sortConversations keeps pinned conversations above unpinned ones', () => {
+  const rooms = [
+    room('a', 'Zebra', '2026-01-01T00:00:00Z'),
+    { ...room('b', 'apple', '2026-03-01T00:00:00Z'), pinnedAt: '2026-04-01T00:00:00Z' },
+    room('c', 'Banana', '2026-02-01T00:00:00Z'),
+    { ...room('d', 'mango', '2026-01-15T00:00:00Z'), pinnedAt: '2026-04-02T00:00:00Z' },
+  ];
+  const times = new Map([
+    ['a', Date.parse('2026-05-01T00:00:00Z')],
+    ['b', Date.parse('2026-03-01T00:00:00Z')],
+    ['c', Date.parse('2026-04-01T00:00:00Z')],
+    ['d', Date.parse('2026-02-01T00:00:00Z')],
+  ]);
+  assert.deepEqual(sortConversations(rooms, 'recent', times).map(r => r.id), ['b', 'd', 'a', 'c']);
+  assert.deepEqual(sortConversations(rooms, 'title-asc').map(r => r.id), ['b', 'd', 'c', 'a']);
+});

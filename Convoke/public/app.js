@@ -1172,6 +1172,27 @@ function syncNavTime(node, c, running, times) {
   if (node.textContent !== text) node.textContent = text;
   node.title = running ? 'Running' : Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : '';
 }
+function navPinMark() {
+  const mark = elem('span', 'nav-pin');
+  mark.setAttribute('aria-hidden', 'true');
+  mark.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor" aria-hidden="true"><path d="M16 3a1 1 0 0 1 1 1v1.17l1.45.36a2 2 0 0 1 1.4 2.45l-.7 2.8a2 2 0 0 1-1.52 1.46L15 12.7V19a1 1 0 1 1-2 0v-6.3l-2.63-.66a2 2 0 0 1-1.52-1.46l-.7-2.8a2 2 0 0 1 1.4-2.45L11 5.17V4a1 1 0 0 1 1-1h4z"/></svg>';
+  return mark;
+}
+function syncConversationNavPin(button, c) {
+  const pinned = Boolean(c.pinnedAt);
+  button.classList.toggle('pinned', pinned);
+  let pin = button.querySelector('.nav-pin');
+  if (pinned) {
+    if (!pin) {
+      const mark = navPinMark();
+      const meta = button.querySelector('.item-meta');
+      if (meta) meta.prepend(mark);
+      else button.querySelector('.item-name')?.before(mark);
+    }
+  } else {
+    pin?.remove();
+  }
+}
 function conversationNavButton(c, times = conversationActivityTimes()) {
   const button = elem('button', 'nav-item');
   button.dataset.roomId = c.id;
@@ -1180,7 +1201,9 @@ function conversationNavButton(c, times = conversationActivityTimes()) {
   if (c.id === currentRoomId) button.classList.add('active');
   const running = state.operations?.some(operation => operation.conversationId === c.id);
   const metadata = child(button, 'div', 'item-meta');
+  if (c.pinnedAt) metadata.append(navPinMark());
   child(metadata, 'span', 'item-name', c.title);
+  button.classList.toggle('pinned', Boolean(c.pinnedAt));
   syncNavTime(child(button, 'span', 'nav-time'), c, running, times);
   button.onclick = () => setRoom(c.id);
   return button;
@@ -1207,8 +1230,8 @@ function navigationStructureKey(conversations = filterConversations(state.conver
   // Sorted ids are part of the key so Recent reorders when activity moves a chat.
   return JSON.stringify({
     folders: (state.folders || []).map(folder => [folder.id, folder.name]),
-    rooms: active.map(c => [c.id, c.folderId || '']),
-    archived: archived.map(c => c.id),
+    rooms: active.map(c => [c.id, c.folderId || '', c.pinnedAt || '']),
+    archived: archived.map(c => [c.id, c.pinnedAt || '']),
     sort: conversationSort,
     search: conversationSearch,
     current: currentRoomId,
@@ -1222,6 +1245,7 @@ function conversationNavNode(c) {
 function syncConversationNavStatus(button, c, times) {
   const running = state.operations?.some(operation => operation.conversationId === c.id);
   button.classList.toggle('active', c.id === currentRoomId);
+  syncConversationNavPin(button, c);
   const time = button.querySelector('.nav-time');
   if (time) syncNavTime(time, c, running, times);
   const name = button.querySelector('.item-name');
@@ -1353,10 +1377,12 @@ function renderNavigation() {
   if (searching) $('archivedRooms').open = archived.length > 0;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
   for (const c of archived) {
-    const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : ''));
+    const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : '') + (c.pinnedAt ? ' pinned' : ''));
     button.dataset.roomId = c.id;
     button.title = c.title;
-    child(button, 'span', 'nav-icon', '▤'); child(button, 'span', 'item-name', c.title);
+    child(button, 'span', 'nav-icon', '▤');
+    if (c.pinnedAt) button.append(navPinMark());
+    child(button, 'span', 'item-name', c.title);
     button.onclick = () => setRoom(c.id);
   }
   // The Agent status button shows each chat agent's logo, dimmed when that agent can't be used.
@@ -1577,8 +1603,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
     const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
-    const name = (msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId));
-    child(heading, 'span', 'message-name', name);
+    child(heading, 'span', 'message-name', senderName(msg));
     child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
@@ -1807,6 +1832,8 @@ function render() {
   if (!selected || selected.draft || conversationMutation) $('roomActionsMenu').hidePopover();
   $('moveRoom').disabled = $('renameRoom').disabled = conversationMutation;
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
+  $('pinRoom').textContent = selected?.pinnedAt ? 'Unpin' : 'Pin';
+  $('pinRoom').disabled = conversationMutation;
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = state.operations?.some(operation => operation.conversationId === selected?.id);
   $('archiveRoom').disabled = $('deleteRoom').disabled = busy || conversationMutation || running;
@@ -1877,6 +1904,8 @@ function syncConversationContextMenu() {
   const selected = contextConversation();
   if (!selected || conversationMutation) { menu.hidePopover(); return; }
   $('contextRenameRoom').disabled = conversationMutation;
+  $('contextPinRoom').textContent = selected.pinnedAt ? 'Unpin' : 'Pin';
+  $('contextPinRoom').disabled = conversationMutation;
   $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
   $('contextArchiveRoom').disabled = Boolean(conversationArchiveBlocked(selected));
 }
@@ -1910,12 +1939,28 @@ $('contextRenameRoom').onclick = () => {
   closeConversationContextMenu();
   openRenameConversation(selected);
 };
+$('contextPinRoom').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  pinConversation(selected);
+};
 $('contextArchiveRoom').onclick = () => {
   const selected = contextConversation();
   closeConversationContextMenu();
   archiveConversation(selected);
 };
 window.addEventListener('resize', () => $('conversationContextMenu').hidePopover());
+async function pinConversation(selected) {
+  if (!selected || selected.draft || conversationMutation) return;
+  const pinned = !selected.pinnedAt;
+  conversationMutation = true; render();
+  try {
+    await request('/api/conversations/' + selected.id, { method: 'PATCH', body: JSON.stringify({ pinned }) });
+    toast(pinned ? 'Conversation pinned' : 'Conversation unpinned');
+  } catch (error) { toast(error.message); }
+  finally { conversationMutation = false; render(); }
+}
+$('pinRoom').onclick = () => pinConversation(room());
 let pendingRenameId = null;
 function openRenameConversation(selected) {
   if (!selected || selected.draft || conversationMutation) return;
@@ -2726,9 +2771,13 @@ function quoteToComposer(text) {
   if (!composerQuotes.includes(text)) setComposerQuotes([...composerQuotes, text]);
   input.focus();
 }
+function senderName(msg) {
+  const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
+  return msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId);
+}
 function renderCurrentStars() {
-  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), id => {
+  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), { senderName, renderMarkdown, jump: id => {
     const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id);
     message?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  });
+  } });
 }
