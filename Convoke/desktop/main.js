@@ -256,8 +256,8 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.querySelector('[data-room-id="smoke-artifacts"]').click();
       await frame();
       const reply = document.querySelector('[data-message-id="smoke-artifact-reply"]');
-      const actions = [...reply.querySelectorAll('.reply-actions button')].map(button => button.textContent.trim());
-      if (actions.join(',') !== 'Copy,Regenerate') throw new Error('Unexpected reply actions: ' + actions);
+      const actions = [...reply.querySelectorAll('.reply-actions button')].map(button => button.getAttribute('aria-label') || button.textContent.trim());
+      if (actions.join(',') !== 'Copy,Regenerate,Star') throw new Error('Unexpected reply actions: ' + actions);
       if (document.querySelector('[data-message-id="smoke-artifact-prompt"] .reply-actions')) throw new Error('Prompt got reply actions');
       reply.querySelector('.preview-action').click();
       await frame();
@@ -562,9 +562,12 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.querySelector('[data-breakdown="model"]').click(); document.querySelector('[data-metric="tokens"]').click();
       filter.value = 'all'; filter.dispatchEvent(new Event('change'));
       if (document.querySelectorAll('#usageChart svg path').length < 6) throw new Error('Provider chart series missing');
-      document.querySelector('#usageMetricTabs [popovertarget]').click();
-      if (!document.getElementById('planUsage').matches(':popover-open')) throw new Error('Usage limits did not open');
-      document.getElementById('planUsage').hidePopover();
+      document.querySelector('[data-metric="limits"]').click(); await frame();
+      const limits = document.getElementById('usageLimits');
+      if (limits.hidden || !document.getElementById('tokenTotals').closest('section').hidden) throw new Error('Usage limits view did not open');
+      if (!limits.querySelector('.usage-limits-provider, .usage-limits-empty')) throw new Error('Usage limits view is empty');
+      document.querySelector('[data-metric="tokens"]').click(); await frame();
+      if (!limits.hidden || document.getElementById('tokenTotals').closest('section').hidden) throw new Error('Usage limits view did not close');
       const point = document.querySelector('.usage-chart-point'); point.focus(); point.dispatchEvent(new Event('focus'));
       if (!document.getElementById('usageChartHint').textContent.includes('tokens')) throw new Error('Chart inspection failed');
       const period = document.getElementById('tokenPeriod'); period.value = '90'; period.dispatchEvent(new Event('change'));

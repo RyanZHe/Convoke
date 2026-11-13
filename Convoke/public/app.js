@@ -1,7 +1,7 @@
 import { enhanceMessage, renderStarred } from './message-features.js';
 import './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
-import { installTokenUsage, renderTokenUsage } from './token-usage.js';
+import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
@@ -428,6 +428,7 @@ function refreshAccountUsage(runtimeId) {
   loadPlanUsage(true);
 }
 function renderPlanUsage() {
+  setUsageLimits(planUsage, { loading: Boolean(usageTask) && !planUsage.length });
   const cards = $('planUsageCards'); cards.replaceChildren();
   for (const agent of planUsage) {
     const name = chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
@@ -527,16 +528,17 @@ function loadPlanUsage(refresh = false) {
   if (usageTask) { usageRefreshPending ||= refresh; return usageTask; }
   const generation = usageGeneration;
   $('refreshPlanUsage').disabled = true;
+  if (location.hash === '#usage' && document.querySelector('#usageMetricTabs [data-metric="limits"]')?.classList.contains('selected')) $('refreshTokenUsage').disabled = true;
   usageTask = (async () => {
     try {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
       if (generation !== usageGeneration) return;
-      planUsage = result.agents; renderPlanUsage();
+      planUsage = result.agents; renderPlanUsage(); setUsageLimits(planUsage);
       $('planUsageUpdated').hidden = true;
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
-    } catch { $('planUsageUpdated').hidden = false; $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; }
+    } catch { $('planUsageUpdated').hidden = false; $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; setUsageLimits(planUsage, { error: 'Could not check plan limits. Try Refresh.' }); }
     finally {
-      $('refreshPlanUsage').disabled = false; usageTask = null;
+      $('refreshPlanUsage').disabled = false; $('refreshTokenUsage').disabled = false; usageTask = null;
       if (usageRefreshPending) { usageRefreshPending = false; loadPlanUsage(true); }
     }
   })();
@@ -550,6 +552,7 @@ $('resetAgentMemory').onclick = async () => {
 };
 
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
+document.addEventListener('usage-limits-open', event => loadPlanUsage(Boolean(event.detail?.refresh)));
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
 setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
 // Keep the sidebar's relative times current while nothing else re-renders it.

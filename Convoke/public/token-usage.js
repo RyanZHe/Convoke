@@ -1,4 +1,5 @@
 import { drawUsageChart } from './usage-chart.js';
+import { renderUsageLimits } from './usage-limits.js';
 const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
@@ -22,6 +23,22 @@ function summary(parent, total) {
 }
 let latest, onOpen, request, refreshPending;
 let metric = 'tokens', breakdown = 'model', pricingLoaded = false;
+let limits = { agents: [], loading: true, error: '' };
+// app.js owns plan-usage polling and hands each result here.
+export function setUsageLimits(agents, { loading = false, error = '' } = {}) {
+  limits = { agents: agents || [], loading, error };
+  if (metric === 'limits' && location.hash === '#usage') renderLimits();
+}
+function renderLimits() {
+  selectButtons('usageMetricTabs', 'metric', metric);
+  renderUsageLimits($('usageLimits'), limits.agents, { provider: $('usageProvider').value, loading: limits.loading, error: limits.error });
+}
+function showView() {
+  const showLimits = metric === 'limits';
+  for (const element of $('usageLimits').parentElement.children) element.hidden = showLimits ? element.id !== 'usageLimits' : element.id === 'usageLimits';
+  $('usagePeriodTabs').hidden = showLimits; $('tokenPeriod').hidden = showLimits;
+  return showLimits;
+}
 async function refreshUsage(force = false) {
   if (refreshPending) return refreshPending;
   $('refreshTokenUsage').disabled = true;
@@ -39,9 +56,9 @@ export function installTokenUsage(api, openConversation) {
     button.onclick = () => { $('tokenPeriod').value = value; renderDashboard(); };
   }
   $('tokenPeriod').onchange = renderDashboard; $('usageProvider').onchange = renderDashboard;
-  for (const button of $('usageMetricTabs').querySelectorAll('[data-metric]')) button.onclick = () => { metric = button.dataset.metric; renderDashboard(); };
+  for (const button of $('usageMetricTabs').querySelectorAll('[data-metric]')) button.onclick = () => { metric = button.dataset.metric; if (metric === 'limits') document.dispatchEvent(new CustomEvent('usage-limits-open')); renderDashboard(); };
   for (const button of $('usageBreakdownTabs').querySelectorAll('button')) button.onclick = () => { breakdown = button.dataset.breakdown; renderDashboard(); };
-  $('refreshTokenUsage').onclick = () => refreshUsage(true);
+  $('refreshTokenUsage').onclick = () => metric === 'limits' ? document.dispatchEvent(new CustomEvent('usage-limits-open', { detail: { refresh: true } })) : refreshUsage(true);
   $('addTokenPrice').onclick = () => priceRow({});
   $('tokenPricingForm').onsubmit = async event => {
     event.preventDefault();
@@ -72,6 +89,7 @@ function providerName(parent, id) {
   node(parent, 'span', info.name);
 }
 function renderDashboard() {
+  if (showView()) return renderLimits();
   const analytics = latest?.tokenAnalytics; if (!analytics) return;
   const selectedProvider = $('usageProvider').value;
   const available = analytics.periods.all?.providers || [];
