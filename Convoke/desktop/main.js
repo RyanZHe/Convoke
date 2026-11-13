@@ -52,7 +52,7 @@ async function openWindow() {
   window.webContents.on('will-navigate', (event, url) => {
     if (new URL(url).origin !== baseUrl) event.preventDefault();
   });
-  window.webContents.session.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+  window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
   window.once('ready-to-show', () => {
     if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
     if (!smokeTest) window.show();
@@ -575,6 +575,10 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (!limits.querySelector('.usage-limits-provider, .usage-limits-empty')) throw new Error('Usage limits view is empty');
       document.querySelector('[data-metric="tokens"]').click(); await frame();
       if (!limits.hidden || document.getElementById('tokenTotals').closest('section').hidden) throw new Error('Usage limits view did not close');
+      document.getElementById('openUsageReceipt').click();
+      const receipt = document.getElementById('usageReceiptCanvas');
+      if (!document.getElementById('usageReceiptDialog').open || receipt.width !== 1200 || receipt.height < 1200) throw new Error('Usage receipt did not render');
+      document.getElementById('closeUsageReceipt').click();
       const point = document.querySelector('.usage-chart-point'); point.focus(); point.dispatchEvent(new Event('focus'));
       if (!document.getElementById('usageChartHint').textContent.includes('tokens')) throw new Error('Chart inspection failed');
       const period = document.getElementById('tokenPeriod'); period.value = '90'; period.dispatchEvent(new Event('change'));

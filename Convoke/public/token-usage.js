@@ -1,5 +1,6 @@
 import { drawUsageChart } from './usage-chart.js';
 import { renderUsageLimits } from './usage-limits.js';
+import { drawReceipt, receiptData } from './usage-receipt.js';
 const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
@@ -36,7 +37,7 @@ function renderLimits() {
 function showView() {
   const showLimits = metric === 'limits';
   for (const element of $('usageLimits').parentElement.children) element.hidden = showLimits ? element.id !== 'usageLimits' : element.id === 'usageLimits';
-  $('usagePeriodTabs').hidden = showLimits; $('tokenPeriod').hidden = showLimits;
+  $('usagePeriodTabs').hidden = showLimits; $('tokenPeriod').hidden = showLimits; $('openUsageReceipt').hidden = showLimits;
   return showLimits;
 }
 async function refreshUsage(force = false) {
@@ -59,12 +60,36 @@ export function installTokenUsage(api, openConversation) {
   for (const button of $('usageMetricTabs').querySelectorAll('[data-metric]')) button.onclick = () => { metric = button.dataset.metric; if (metric === 'limits') document.dispatchEvent(new CustomEvent('usage-limits-open')); renderDashboard(); };
   for (const button of $('usageBreakdownTabs').querySelectorAll('button')) button.onclick = () => { breakdown = button.dataset.breakdown; renderDashboard(); };
   $('refreshTokenUsage').onclick = () => metric === 'limits' ? document.dispatchEvent(new CustomEvent('usage-limits-open', { detail: { refresh: true } })) : refreshUsage(true);
+  installReceipt();
   $('addTokenPrice').onclick = () => priceRow({});
   $('tokenPricingForm').onsubmit = async event => {
     event.preventDefault();
     const pricing = [...$('tokenPriceRows').children].map(row => Object.fromEntries([...row.querySelectorAll('input')].map(input => [input.name, ['runtimeId', 'model'].includes(input.name) ? input.value : Number(input.value)])));
     try { latest.tokenAnalytics = await request('/api/usage/pricing', { method: 'PUT', body: JSON.stringify({ pricing }) }); renderDashboard(); $('tokenUsageStatus').textContent = 'Prices saved. Estimates updated.'; }
     catch (error) { $('tokenUsageStatus').textContent = error.message; }
+  };
+}
+function receiptBlob() { return new Promise((resolve, reject) => $('usageReceiptCanvas').toBlob(blob => blob ? resolve(blob) : reject(new Error('Could not create the receipt image.')), 'image/png')); }
+function installReceipt() {
+  const dialog = $('usageReceiptDialog'), status = $('usageReceiptStatus');
+  $('openUsageReceipt').onclick = () => {
+    const analytics = latest?.tokenAnalytics; if (!analytics) return;
+    const colors = id => { const color = providerInfo(id).color; return color === '#e8e8e8' || color === '#aaa' ? '#23201c' : color; };
+    drawReceipt($('usageReceiptCanvas'), receiptData(analytics, { period: $('tokenPeriod').value, provider: $('usageProvider').value, now: new Date(), providerName: id => providerInfo(id).name }), { colors });
+    status.textContent = ''; dialog.showModal();
+  };
+  $('closeUsageReceipt').onclick = () => dialog.close();
+  dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close(); });
+  $('saveUsageReceipt').onclick = async () => {
+    try {
+      const url = URL.createObjectURL(await receiptBlob()); const link = document.createElement('a');
+      link.href = url; link.download = `convoke-usage-receipt-${new Date().toISOString().slice(0, 10)}.png`; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60000); status.textContent = 'Receipt saved.';
+    } catch (error) { status.textContent = error.message; }
+  };
+  $('copyUsageReceipt').onclick = async () => {
+    try { await navigator.clipboard.write([new ClipboardItem({ 'image/png': receiptBlob() })]); status.textContent = 'Receipt copied to clipboard.'; }
+    catch { status.textContent = 'Could not copy the image. Use Save PNG instead.'; }
   };
 }
 function priceRow(price) {
