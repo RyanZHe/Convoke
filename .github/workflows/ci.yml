@@ -2,7 +2,7 @@ name: CI and release
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -20,20 +20,58 @@ defaults:
     shell: bash
 
 jobs:
+  changes:
+    name: Check changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run-tests: ${{ steps.filter.outputs.run-tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect documentation-only changes
+        id: filter
+        working-directory: .
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          const { EVENT_NAME, REF, BASE_SHA, HEAD_SHA, GITHUB_OUTPUT } = process.env;
+          let runTests = true;
+          if (EVENT_NAME !== 'workflow_dispatch' && !REF.startsWith('refs/tags/') &&
+              BASE_SHA && !/^0+$/.test(BASE_SHA)) {
+            try {
+              const range = EVENT_NAME === 'pull_request' ? BASE_SHA + '...' + HEAD_SHA : BASE_SHA + '..' + HEAD_SHA;
+              const files = execFileSync('git', ['diff', '--name-only', '-z', range], { encoding: 'utf8' })
+                .split('\0').filter(Boolean);
+              // Limit exclusions to known documentation locations; fixtures still run tests.
+              const docsOnly = path => /^(?:docs\/|Convoke\/docs\/)/.test(path) ||
+                /^(?:Convoke\/)?(?:README|CONTRIBUTING|CHANGELOG|CODE_OF_CONDUCT|SECURITY)(?:\.(?:md|rst|txt))?$/i.test(path);
+              runTests = files.length === 0 || !files.every(docsOnly);
+            } catch {
+              // If comparison is unavailable, keep validation enabled.
+            }
+          }
+          appendFileSync(GITHUB_OUTPUT, 'run-tests=' + runTests + '\n');
+          NODE
+
   test:
-    # Skipped while Actions runners are blocked by account billing/spending limits.
-    if: false
+    needs: changes
+    if: needs.changes.outputs.run-tests == 'true'
     name: Tests (${{ matrix.os }}, Node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        node: ['24']
-        include:
-          - os: ubuntu-latest
-            node: '22'
+      # Cross-platform validation is reserved for releases and manual builds.
+      matrix: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '{"include":[{"os":"ubuntu-latest","node":"24"},{"os":"ubuntu-latest","node":"22"},{"os":"windows-latest","node":"24"},{"os":"macos-latest","node":"24"}]}' || '{"include":[{"os":"ubuntu-latest","node":"24"},{"os":"ubuntu-latest","node":"22"}]}') }}
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
@@ -65,6 +103,7 @@ jobs:
       - run: npm test
 
   build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     name: Desktop (${{ matrix.platform }}-${{ matrix.arch }})
     needs: test
     runs-on: ${{ matrix.os }}
@@ -108,7 +147,7 @@ jobs:
             Convoke/dist/*.dmg
             Convoke/dist/*.zip
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release:
     name: Publish GitHub release
