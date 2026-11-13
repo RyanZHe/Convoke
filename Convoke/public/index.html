@@ -43,7 +43,7 @@
       <header class="usage-toolbar">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Toggle left panel">&#9703;</button>
         <h1 id="tokenUsageTitle">Usage</h1><span class="usage-slash">/</span>
-        <select id="usageProvider" aria-label="Filter usage by provider"><option value="all">All providers</option></select>
+        <select id="usageProvider" aria-label="Filter usage by provider" hidden><option value="all">All providers</option></select><button type="button" id="usageProviderButton" class="usage-picker-button" popovertarget="usageProviderMenu" aria-haspopup="menu" aria-expanded="false"><span id="usageProviderLabel">All providers</span><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div id="usageProviderMenu" class="usage-picker-menu" popover role="menu" aria-label="Filter usage by provider"></div>
         <div class="usage-toolbar-actions">
           <div id="usagePeriodTabs" class="usage-segments" aria-label="Usage period"></div>
           <select id="tokenPeriod" aria-label="Usage period" class="usage-mobile-period"><option value="1">Past 24h</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="all">All time</option></select>

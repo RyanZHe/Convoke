@@ -562,6 +562,13 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.querySelector('[data-breakdown="model"]').click(); document.querySelector('[data-metric="tokens"]').click();
       filter.value = 'all'; filter.dispatchEvent(new Event('change'));
       if (document.querySelectorAll('#usageChart svg path').length < 6) throw new Error('Provider chart series missing');
+      document.getElementById('usageProviderButton').click();
+      const picker = document.getElementById('usageProviderMenu');
+      if (!picker.matches(':popover-open')) throw new Error('Provider picker did not open');
+      [...picker.querySelectorAll('.usage-picker-item')].find(item => item.textContent.includes('Codex')).click();
+      if (filter.value !== 'codex' || picker.matches(':popover-open') || document.getElementById('usageProviderLabel').textContent !== 'Codex') throw new Error('Provider picker did not filter');
+      filter.value = 'all'; filter.dispatchEvent(new Event('change'));
+      if (document.getElementById('usageProviderLabel').textContent !== 'All providers') throw new Error('Provider picker label did not sync');
       document.querySelector('[data-metric="limits"]').click(); await frame();
       const limits = document.getElementById('usageLimits');
       if (limits.hidden || !document.getElementById('tokenTotals').closest('section').hidden) throw new Error('Usage limits view did not open');

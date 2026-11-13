@@ -55,7 +55,7 @@ export function installTokenUsage(api, openConversation) {
     const button = node($('usagePeriodTabs'), 'button', label); button.type = 'button'; button.dataset.period = value;
     button.onclick = () => { $('tokenPeriod').value = value; renderDashboard(); };
   }
-  $('tokenPeriod').onchange = renderDashboard; $('usageProvider').onchange = renderDashboard;
+  $('tokenPeriod').onchange = renderDashboard; $('usageProvider').onchange = renderDashboard; installProviderPicker();
   for (const button of $('usageMetricTabs').querySelectorAll('[data-metric]')) button.onclick = () => { metric = button.dataset.metric; if (metric === 'limits') document.dispatchEvent(new CustomEvent('usage-limits-open')); renderDashboard(); };
   for (const button of $('usageBreakdownTabs').querySelectorAll('button')) button.onclick = () => { breakdown = button.dataset.breakdown; renderDashboard(); };
   $('refreshTokenUsage').onclick = () => metric === 'limits' ? document.dispatchEvent(new CustomEvent('usage-limits-open', { detail: { refresh: true } })) : refreshUsage(true);
@@ -88,7 +88,44 @@ function providerName(parent, id) {
   if (info.icon) { const icon = node(parent, 'img', ''); icon.src = `/icons/${info.icon}.svg`; icon.alt = ''; icon.width = icon.height = 17; }
   node(parent, 'span', info.name);
 }
+// Styled stand-in for the hidden provider <select>, which stays the source of truth.
+function syncProviderPicker() {
+  const select = $('usageProvider'), menu = $('usageProviderMenu');
+  const options = [...select.options];
+  const key = options.map(option => option.value).join('|') + '#' + select.value;
+  $('usageProviderLabel').textContent = select.selectedOptions[0]?.textContent || 'All providers';
+  if (menu.dataset.key === key) return;
+  menu.dataset.key = key; menu.replaceChildren();
+  for (const option of options) {
+    const item = node(menu, 'button', '', 'usage-picker-item'); item.type = 'button';
+    item.setAttribute('role', 'menuitemradio'); item.setAttribute('aria-checked', String(option.value === select.value));
+    const info = option.value === 'all' ? null : providerInfo(option.value);
+    if (info?.icon) { const icon = node(item, 'img', ''); icon.src = `/icons/${info.icon}.svg`; icon.alt = ''; icon.width = icon.height = 15; }
+    else if (info) { const dot = node(item, 'span', '', 'usage-dot'); dot.style.background = info.color; }
+    else node(item, 'span', '', 'usage-picker-all');
+    node(item, 'span', option.textContent);
+    const check = node(item, 'span', '✓', 'usage-picker-check'); check.setAttribute('aria-hidden', 'true');
+    item.onclick = () => { menu.hidePopover(); if (select.value !== option.value) { select.value = option.value; select.dispatchEvent(new Event('change')); } $('usageProviderButton').focus(); };
+  }
+}
+function installProviderPicker() {
+  const menu = $('usageProviderMenu'), button = $('usageProviderButton');
+  const items = () => [...menu.querySelectorAll('.usage-picker-item')];
+  menu.addEventListener('toggle', event => {
+    const open = event.newState === 'open';
+    button.setAttribute('aria-expanded', String(open));
+    if (open) (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0])?.focus();
+  });
+  menu.addEventListener('keydown', event => {
+    const list = items(), index = list.indexOf(document.activeElement);
+    const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: list.length - 1 }[event.key];
+    if (next === undefined) return;
+    event.preventDefault(); list[(next + list.length) % list.length]?.focus();
+  });
+  button.addEventListener('keydown', event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.showPopover(); } });
+}
 function renderDashboard() {
+  syncProviderPicker();
   if (showView()) return renderLimits();
   const analytics = latest?.tokenAnalytics; if (!analytics) return;
   const selectedProvider = $('usageProvider').value;
@@ -98,6 +135,7 @@ function renderDashboard() {
     $('usageProvider').replaceChildren(); const all = node($('usageProvider'), 'option', 'All providers'); all.value = 'all';
     for (const provider of available) { const option = node($('usageProvider'), 'option', providerInfo(provider.runtimeId).name); option.value = provider.runtimeId; }
     $('usageProvider').value = available.some(provider => provider.runtimeId === selectedProvider) ? selectedProvider : 'all'; $('usageProvider').dataset.key = key;
+    syncProviderPicker();
   }
   const full = analytics.periods[$('tokenPeriod').value];
   const filtered = $('usageProvider').value !== 'all';
