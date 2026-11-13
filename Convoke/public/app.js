@@ -1679,7 +1679,7 @@ function renderMessages({ preserveScroll = true } = {}) {
         await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${msg.id}/retry-synthesis`, {});
       };
     }
-    enhanceMessage(wrap, msg, { quote: quoteToComposer, refreshStars: renderCurrentStars, notify: toast });
+    enhanceMessage(wrap, msg, { quote: quoteToComposer, setStarred });
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of active) {
@@ -2668,6 +2668,7 @@ try {
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   render();
+  migrateLocalStars();
   loadChatRuntimes();
   loadChatModels();
   loadPlanUsage();
@@ -2776,6 +2777,36 @@ function quoteToComposer(text) {
 function senderName(msg) {
   const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
   return msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId);
+}
+async function setStarred(id, starred) {
+  const msg = state?.messages?.find(item => item.id === id);
+  if (!msg) return;
+  const previous = msg.starredAt;
+  // Show the change at once; the server's state replaces it when the request returns.
+  if (starred) msg.starredAt = previous || new Date().toISOString(); else delete msg.starredAt;
+  renderCurrentStars();
+  try { await request(`/api/conversations/${encodeURIComponent(msg.conversationId)}/messages/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ starred }) }); }
+  catch (error) {
+    const current = state?.messages?.find(item => item.id === id);
+    if (current) { if (previous) current.starredAt = previous; else delete current.starredAt; }
+    toast(error.message);
+  }
+  renderCurrentStars();
+}
+// Stars used to live in localStorage; move any that this origin still has onto the server once.
+async function migrateLocalStars() {
+  let ids;
+  try { ids = JSON.parse(localStorage.getItem('convoke-stars') || 'null'); } catch { ids = null; }
+  if (!Array.isArray(ids)) return;
+  const known = new Map((state?.messages || []).map(msg => [msg.id, msg]));
+  for (const id of ids) {
+    const msg = known.get(id);
+    if (!msg || msg.starredAt) continue;
+    try { await request(`/api/conversations/${encodeURIComponent(msg.conversationId)}/messages/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ starred: true }) }); }
+    catch { return; }
+  }
+  try { localStorage.removeItem('convoke-stars'); } catch {}
+  render();
 }
 function renderCurrentStars() {
   renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), { senderName, renderMarkdown, jump: id => {

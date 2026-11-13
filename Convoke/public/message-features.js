@@ -2,8 +2,8 @@
 import { iconButton } from './rich-content.js';
 const $ = id => document.getElementById(id);
 const expanded = new Set();
-let stars;
-try { stars = new Set(JSON.parse(localStorage.getItem('convoke-stars') || '[]')); } catch { stars = new Set(); }
+// Mirrors the server's starredAt flags for the open conversation, so cached message nodes can update in place.
+const stars = new Set();
 export function foldContent(content, key, long) {
   if (!long) return;
   const toggle = iconButton('expand', 'Show more', 'prompt-action fold-toggle', { iconOnly: true });
@@ -15,7 +15,7 @@ export function foldContent(content, key, long) {
   }
   content.after(toggle); sync();
 }
-export function enhanceMessage(wrap, msg, { quote, refreshStars, notify }) {
+export function enhanceMessage(wrap, msg, { quote, setStarred }) {
   const bubble = wrap.querySelector('.message-body > .bubble');
   if (bubble) foldContent(bubble, `message:${msg.id}`, msg.body?.length > 4000 || msg.body?.split('\n').length > 45);
   // Share the prompt/reply action row when there is one so the tools sit on a single line.
@@ -23,11 +23,7 @@ export function enhanceMessage(wrap, msg, { quote, refreshStars, notify }) {
   let actions = body.querySelector(':scope > .prompt-actions');
   if (!actions) { actions = document.createElement('div'); actions.className = 'prompt-actions message-tools'; body.append(actions); }
   const star = iconButton('star', 'Star', 'prompt-action star-action', { iconOnly: true });
-  star.onclick = () => {
-    stars.has(msg.id) ? stars.delete(msg.id) : stars.add(msg.id);
-    try { localStorage.setItem('convoke-stars', JSON.stringify([...stars])); } catch { notify('Could not save stars'); }
-    syncStars(); refreshStars();
-  };
+  star.onclick = () => setStarred(msg.id, !stars.has(msg.id));
   star.dataset.starId = msg.id; actions.append(star); syncStar(star);
   if (msg.body && bubble) bubble.addEventListener('contextmenu', event => openQuoteMenu(event, bubble, quote));
 }
@@ -86,7 +82,9 @@ function syncStar(node) {
 function syncStars() { for (const node of document.querySelectorAll('[data-star-id]')) syncStar(node); }
 export function renderStarred(messages, { senderName, renderMarkdown, jump }) {
   const list = $('starredMessages'); list.replaceChildren();
-  const saved = messages.filter(msg => stars.has(msg.id));
+  const saved = messages.filter(msg => msg.starredAt);
+  stars.clear(); for (const msg of saved) stars.add(msg.id);
+  syncStars();
   if (!saved.length) { list.textContent = 'Star messages to keep them here.'; list.className = 'starred-empty'; return; }
   list.className = 'starred-list';
   for (const msg of saved) {
