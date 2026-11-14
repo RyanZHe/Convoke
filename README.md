@@ -14,6 +14,33 @@ A local workspace for chatting with Codex, Claude, Cursor, and Antigravity ACP, 
 - Provider capabilities are declared centrally and returned in state/runtime APIs. The backend checks project and web-search capabilities before executing. No native failure silently retries through a CLI, switches providers, or replays a tool-capable turn. A failed or cancelled native turn invalidates its session mapping; the next explicit request starts from saved messages.
 - Conversation archive/restore, sidebar folders for organizing chats, panel layout, project selection, status, and settings remain available. Deleting a sidebar folder keeps its conversations and ungroups them. Attaching a Git repository as the project folder files the chat under a sidebar folder named after the repository (its origin remote, or the work tree's directory), unless you already placed it in a folder. The right panel can be resized by dragging its left edge (double-click resets it) and switches between **Workspace** and **Git diff**, which shows the attached project folder's uncommitted changes against `HEAD` (staged, unstaged, and untracked text files) and refreshes while agents are working. Chats have no persistent personas, autonomous task assignment, scheduler, or business-management workflow.
 
+## Desktop avatars
+
+In the desktop app, each enabled chat agent has a small character standing on your desktop, outside the Convoke window, so you can see what your agents are doing while you work elsewhere.
+
+| Agent | Character |
+| --- | --- |
+| Codex | GPT, a white dragon girl |
+| Claude | Claude, with long orange hair and a sunburst flower |
+| Antigravity | Gemini, a star cat girl |
+| Cursor | Grok, a blonde vampire girl |
+
+- **Moods:** an avatar works while its agent is replying, raises a hand and shows "Needs you!" when an approval request is waiting, cheers when a reply finishes, looks upset when one fails, and dozes off after five minutes without activity. A reply you stop yourself gets no reaction. Hover over an avatar for the conversation it is talking about.
+- **Controls:** drag an avatar anywhere, on any display; click to pet it; double-click to open Convoke on the conversation its agent last worked in; right-click for size, **Line up avatars**, and **Hide avatars**. The space around a character does not block clicks. On Linux the whole avatar window takes clicks.
+- **Settings:** **Settings > Desktop avatars** turns them on or off, sets the size, and lines them up again along the bottom-right of the primary display. Avatars are on by default, follow the agents enabled in Settings, and close with the main window.
+
+Avatars do not walk or interact with each other yet.
+
+### Avatar artwork and licence
+
+The avatars are fan art, not official characters, and Convoke is not affiliated with or endorsed by OpenAI, Anthropic, Google, xAI, or Cursor.
+
+- The character designs are by **ZipZipPipe (胖次狐)**, who publishes them for non-commercial use with credit.
+- The chibi style follows the turnarounds collected in [AI Moe Atlas](https://github.com/SelinLee/ai-moe-atlas), and the designs were referenced from [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets), whose completion work is licensed [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+- The pose sheets in `Convoke/pet-art/sheets/` were generated with image models from those references. `Convoke/pet-art/build-sprites.py` cuts them into the sprite strips in `Convoke/public/pet/`.
+
+These images are derivatives of those designs, so they carry the same terms: **non-commercial use only**, keep the credit to ZipZipPipe and the sources above, and share adapted versions under CC BY-NC-SA 4.0. This applies to the artwork in `pet-art/` and `public/pet/`, not to Convoke's code. Do not sell Convoke, or use it commercially, with this artwork included; replace the files in `public/pet/` with your own art first.
+
 ## Native provider connections
 
 | Provider | Default connection | Authentication | Project access |

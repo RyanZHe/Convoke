@@ -1,5 +1,14 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// An avatar on the desktop can ask the main window to show the conversation its agent is working in.
+contextBridge.exposeInMainWorld('convokeNavigation', {
+  onOpenConversation(listener) {
+    const handler = (_event, conversationId) => listener(conversationId);
+    ipcRenderer.on('desktop:open-conversation', handler);
+    return () => ipcRenderer.removeListener('desktop:open-conversation', handler);
+  },
+});
+
 if (process.platform === 'win32') {
   contextBridge.exposeInMainWorld('convokeDesktop', {
     minimize() { ipcRenderer.send('desktop:minimize'); },

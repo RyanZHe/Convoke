@@ -9,6 +9,7 @@ import { Store } from '../src/core.js';
 import { recordTokenUsage } from '../src/token-usage.js';
 import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
+import { createDesktopAvatars } from './avatars.js';
 
 app.setName('Convoke');
 const smokeTest = process.argv.includes('--smoke-test');
@@ -16,6 +17,7 @@ app.setPath('userData', smokeTest ? path.join(app.getPath('temp'), `convoke-smok
 let server;
 let window;
 let baseUrl;
+let desktopAvatars;
 let closing = false;
 const integratedTitleBar = process.platform === 'win32';
 
@@ -32,6 +34,15 @@ ipcMain.on('desktop:toggle-maximize', event => {
 });
 ipcMain.on('desktop:close', event => desktopWindow(event)?.close());
 ipcMain.handle('desktop:is-maximized', event => desktopWindow(event)?.isMaximized() ?? false);
+
+// Brings the main window forward, optionally on one conversation. Avatars and a second launch use it.
+function showMain(conversationId) {
+  if (!window) return;
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  if (conversationId) window.webContents.send('desktop:open-conversation', conversationId);
+}
 
 async function openWindow() {
   window = new BrowserWindow({
@@ -57,9 +68,51 @@ async function openWindow() {
     if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
     if (!smokeTest) window.show();
   });
-  window.on('closed', () => { window = null; });
+  // The avatars belong to the main window: closing it closes them, so the app still quits.
+  window.on('closed', () => { window = null; desktopAvatars?.closeAll(); });
   await window.loadURL(baseUrl);
+  await desktopAvatars.sync();
   if (smokeTest) {
+    const avatarWindows = desktopAvatars.windows();
+    if ([...avatarWindows.keys()].join(',') !== 'codex,claude,cursor-agent') throw new Error('Desktop avatars do not match the enabled agents: ' + [...avatarWindows.keys()]);
+    for (const [id, avatarWindow] of avatarWindows) {
+      if (avatarWindow.webContents.isLoading()) await new Promise(resolve => avatarWindow.webContents.once('did-finish-load', resolve));
+      const avatar = await avatarWindow.webContents.executeJavaScript(`(async () => {
+        const deadline = Date.now() + 5000;
+        while (!document.body.dataset.ready) {
+          if (Date.now() > deadline) return { error: 'sprite did not load' };
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+        const strip = document.getElementById('strip'), box = document.getElementById('avatar').getBoundingClientRect();
+        return {
+          agent: document.body.dataset.agent, pose: document.body.dataset.pose,
+          cells: strip.naturalWidth / strip.naturalHeight / (box.width / box.height),
+          fits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && Math.abs(box.bottom - innerHeight) < 1,
+          bridge: typeof convokeAvatar?.dragStart === 'function',
+          nodeAvailable: typeof process !== 'undefined' || typeof require !== 'undefined',
+        };
+      })()`);
+      if (avatar.error || avatar.agent !== id || avatar.pose !== 'idle' || Math.abs(avatar.cells - 8) > .05 || !avatar.fits || !avatar.bridge || avatar.nodeAvailable) throw new Error(`Desktop avatar ${id} failed: ${JSON.stringify(avatar)}`);
+    }
+    // Dragging reports no coordinates from the page: the window follows the cursor and its place is saved.
+    const dragged = avatarWindows.get('codex');
+    await dragged.webContents.executeJavaScript(`convokeAvatar.dragStart(); convokeAvatar.drag(); convokeAvatar.dragEnd(); new Promise(resolve => setTimeout(resolve, 150))`);
+    const [draggedX, draggedY] = dragged.getPosition();
+    const savedPosition = server.avatars.settings().positions.codex;
+    if (savedPosition?.x !== draggedX || savedPosition?.y !== draggedY) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify(savedPosition));
+    const heightBefore = dragged.getBounds().height, bottomBefore = dragged.getBounds().y + heightBefore;
+    server.avatars.update({ size: 'large' });
+    await desktopAvatars.sync();
+    const resized = dragged.getBounds();
+    if (resized.height <= heightBefore || resized.y + resized.height !== bottomBefore) throw new Error('Resizing avatars did not keep the dragged one in place: ' + JSON.stringify(resized));
+    server.avatars.update({ size: 'medium', lineUp: true });
+    await desktopAvatars.sync();
+    const lined = [...desktopAvatars.windows().values()].map(item => item.getBounds());
+    if (lined.some(item => item.y !== lined[0].y) || !(lined[0].x > lined[1].x && lined[1].x > lined[2].x)) throw new Error('Avatars did not line up: ' + JSON.stringify(lined));
+    const hidden = await window.webContents.executeJavaScript(`fetch('/api/settings/pet', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) }).then(response => response.ok)`);
+    await desktopAvatars.sync();
+    if (!hidden || desktopAvatars.windows().size) throw new Error('Turning avatars off left their windows open');
+    console.log('Desktop avatar windows, sprites, dragging, sizes and on/off setting passed');
     if (process.platform !== 'darwin' && window.isMenuBarVisible()) throw new Error('Menu bar is still visible');
     if (integratedTitleBar) {
       const [contentWidth, contentHeight] = window.getContentSize();
@@ -760,9 +813,7 @@ Also \(x_i^2\) and \[y = x + 1\].
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (window) { if (window.isMinimized()) window.restore(); window.show(); window.focus(); }
-  });
+  app.on('second-instance', () => showMain());
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.convoke.workspace');
     const dataDir = smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-${process.pid}`) : app.getPath('userData');
@@ -795,7 +846,7 @@ if (!app.requestSingleInstanceLock()) {
       fixture.save();
     }
     const accessToken = randomBytes(32).toString('hex');
-    server = createApp({ env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
+    server = createApp({ desktopAvatars: true, env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
       // The renderer is sandboxed and has no file access, so the native folder dialog is opened from here.
       pickFolderImpl: async () => {
         const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };
@@ -834,6 +885,7 @@ if (!app.requestSingleInstanceLock()) {
       { role: 'editMenu' },
       { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
     ]));
+    desktopAvatars = createDesktopAvatars({ server, baseUrl, openMain: showMain, show: !smokeTest });
     await openWindow();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow().catch(fail); });
   }).catch(fail);

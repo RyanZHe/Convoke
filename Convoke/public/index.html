@@ -86,6 +86,21 @@
         </label>
         <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
       </section>
+      <section id="avatarSettings" class="settings-content avatar-settings" aria-labelledby="avatarSettingsTitle" hidden>
+        <div class="settings-section-title"><h2 id="avatarSettingsTitle">Desktop avatars</h2></div>
+        <label class="avatar-toggle"><input id="avatarsEnabled" type="checkbox"> Show an avatar on the desktop for each enabled agent</label>
+        <div class="avatar-settings-row">
+          <label class="settings-field" for="avatarSize">Size
+            <select id="avatarSize">
+              <option value="small">Small</option>
+              <option value="medium">Medium</option>
+              <option value="large">Large</option>
+            </select>
+          </label>
+          <button id="avatarLineUp" type="button" class="secondary-button">Line up avatars</button>
+        </div>
+        <p id="avatarSettingsHelp" class="settings-help">Avatars show when their agent is working, finished, or waiting for you. Drag to move, double-click to open its chat, right-click for options.</p>
+      </section>
       <form id="runtimeSettingsForm" class="settings-content">
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
         <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>

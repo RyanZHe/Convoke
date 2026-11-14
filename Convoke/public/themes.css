@@ -38,6 +38,16 @@
 .appearance-settings .settings-field { max-width: 320px; }
 .appearance-settings .settings-help { margin-bottom: 0; }
 
+.avatar-settings { padding-top: 34px; padding-bottom: 0; }
+.avatar-settings .settings-section-title { margin-top: 0; }
+.avatar-settings h2 { font-size: 18px; margin: 0 0 20px; }
+.avatar-toggle { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--theme-text, #e7eaf1); cursor: pointer; }
+.avatar-toggle input { width: 16px; height: 16px; accent-color: var(--theme-accent-border, #a898ec); }
+.avatar-settings-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
+.avatar-settings-row .settings-field { width: 200px; }
+.avatar-settings-row button:disabled, .avatar-settings-row select:disabled { opacity: .5; cursor: default; }
+.avatar-settings .settings-help { margin-bottom: 0; }
+
 /* All monochrome provider marks, including the compact usage dials. */
 img[src$="gemini.svg"] { filter: brightness(0) invert(.9); }
 :root[data-theme="light"] img:is([src$="openai.svg"], [src$="cursor.svg"], [src$="gemini.svg"]) { filter: brightness(0) opacity(.8); }
