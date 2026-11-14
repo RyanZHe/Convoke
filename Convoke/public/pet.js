@@ -1,0 +1,110 @@
+import { avatarMood } from '/pet-mood.js';
+
+// The desktop shell opens this page once per agent: /pet?agent=<runtime id>&name=<display name>.
+const params = new URLSearchParams(location.search);
+const agent = /^[\w-]{1,40}$/.test(params.get('agent') || '') ? params.get('agent') : 'claude';
+const agentName = (params.get('name') || 'Agent').slice(0, 40);
+const bridge = globalThis.convokeAvatar;
+const avatar = document.getElementById('avatar');
+const bubble = document.getElementById('bubble');
+const strip = document.getElementById('strip');
+const BUBBLE_MS = 4500;
+const DRAG_SLOP = 4;
+
+document.body.dataset.agent = agent;
+avatar.setAttribute('aria-label', `${agentName} avatar`);
+strip.addEventListener('load', () => { document.body.dataset.ready = 'true'; });
+strip.src = `/pet/${agent}.webp`;
+
+const state = { activity: undefined, reaction: null, pettedAt: 0, hovering: false, lastActiveAt: Date.now() };
+let seenOutcome = null;
+let lastConversationId = null;
+let shownText = '';
+let bubbleTimer;
+
+function showBubble(next) {
+  clearTimeout(bubbleTimer);
+  bubble.textContent = next.text;
+  bubble.hidden = false;
+  if (!next.sticky) bubbleTimer = setTimeout(() => { bubble.hidden = true; }, BUBBLE_MS);
+}
+function render() {
+  const now = Date.now();
+  const mood = avatarMood(state, now);
+  if (mood.pose !== 'idle' && mood.pose !== 'sleeping') state.lastActiveAt = now;
+  document.body.dataset.pose = mood.pose;
+  const text = mood.bubble?.text || '';
+  if (text !== shownText) {
+    shownText = text;
+    if (mood.bubble) showBubble(mood.bubble);
+    else { clearTimeout(bubbleTimer); bubble.hidden = true; }
+  }
+  avatar.title = mood.bubble ? `${agentName}: ${mood.bubble.detail}` : agentName;
+}
+async function poll() {
+  try {
+    const response = await fetch('/api/pet');
+    if (!response.ok) return;
+    const { activity } = await response.json();
+    state.activity = activity.agents[agent];
+    if (state.activity) lastConversationId = state.activity.conversationId;
+    const outcome = activity.outcomes[agent];
+    // Replies that ended before this window opened are old news.
+    if (seenOutcome !== null && outcome && outcome.seq !== seenOutcome) {
+      state.reaction = { outcome: outcome.outcome, title: outcome.title, at: Date.now() };
+      lastConversationId = outcome.conversationId;
+    }
+    seenOutcome = outcome?.seq ?? 0;
+    render();
+  } catch { /* the app is closing or restarting */ }
+}
+poll();
+setInterval(poll, 1000);
+setInterval(render, 500);
+
+// The window ignores the mouse except over the character or its bubble, so the desktop behind stays clickable.
+let interactive = false;
+let pointer = null;
+function setInteractive(next) {
+  if (next === interactive) return;
+  interactive = next;
+  bridge?.setInteractive(next);
+}
+addEventListener('mousemove', event => {
+  const over = Boolean(event.target instanceof Element && event.target.closest('#avatar, #bubble'));
+  if (over !== state.hovering) { state.hovering = over; render(); }
+  setInteractive(over || Boolean(pointer));
+});
+document.documentElement.addEventListener('mouseleave', () => {
+  if (state.hovering) { state.hovering = false; render(); }
+  if (!pointer) setInteractive(false);
+});
+
+avatar.addEventListener('pointerdown', event => {
+  if (event.button !== 0) return;
+  avatar.setPointerCapture(event.pointerId);
+  pointer = { id: event.pointerId, x: event.screenX, y: event.screenY, dragging: false };
+});
+avatar.addEventListener('pointermove', event => {
+  if (!pointer || event.pointerId !== pointer.id) return;
+  if (!pointer.dragging && Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) > DRAG_SLOP) {
+    pointer.dragging = true;
+    bridge?.dragStart();
+  }
+  if (pointer.dragging) bridge?.drag();
+});
+let justDragged = false;
+function endPointer(event) {
+  if (!pointer || event.pointerId !== pointer.id) return;
+  if (pointer.dragging) { bridge?.dragEnd(); justDragged = true; setTimeout(() => { justDragged = false; }, 0); }
+  pointer = null;
+}
+avatar.addEventListener('pointerup', endPointer);
+avatar.addEventListener('pointercancel', endPointer);
+avatar.addEventListener('click', () => {
+  if (justDragged) return;
+  state.pettedAt = Date.now();
+  render();
+});
+avatar.addEventListener('dblclick', () => bridge?.open(lastConversationId));
+addEventListener('contextmenu', event => { event.preventDefault(); bridge?.menu(); });

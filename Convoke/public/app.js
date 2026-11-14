@@ -2663,7 +2663,26 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
 installTokenUsage(request, setRoom);
-window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+// Desktop avatars: the setting lives on the server so the avatars' own menu and this page stay in step.
+async function loadAvatarSettings() {
+  if (!state?.capabilities.desktopAvatars) return;
+  $('avatarSettings').hidden = false;
+  try { showAvatarSettings((await request('/api/pet')).settings); } catch { /* keep the last values shown */ }
+}
+function showAvatarSettings(settings) {
+  $('avatarsEnabled').checked = settings.enabled;
+  $('avatarSize').value = settings.size;
+  $('avatarSize').disabled = $('avatarLineUp').disabled = !settings.enabled;
+}
+async function saveAvatarSettings(patch) {
+  try { showAvatarSettings((await request('/api/settings/pet', { method: 'PUT', body: JSON.stringify(patch) })).settings); }
+  catch (error) { toast('Could not change avatars: ' + error.message); loadAvatarSettings(); }
+}
+$('avatarsEnabled').addEventListener('change', event => saveAvatarSettings({ enabled: event.target.checked }));
+$('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
+$('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
+globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
+window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') loadAvatarSettings(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
@@ -2675,7 +2694,7 @@ try {
   loadChatRuntimes();
   loadChatModels();
   loadPlanUsage();
-  if (location.hash === '#settings') scanRuntimes();
+  if (location.hash === '#settings') { scanRuntimes(); loadAvatarSettings(); }
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
 

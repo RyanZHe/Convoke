@@ -10,7 +10,7 @@ import { Store, VALID_MODES, newConversation, newFolder, setConversationFolder, 
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels } from './synthesis-models.js';
-import { runDiscussion } from './discussion.js';
+import { runDiscussion, isPass } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
@@ -24,6 +24,7 @@ import { createAntigravity, antigravityRoot } from './antigravity.js';
 import { createProviderHub } from './provider-hub.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 import { generateConversationTitle } from './titles.js';
+import { petSettings, validatePetSettings, petActivity } from './pet.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -57,6 +58,12 @@ allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
 for (const name of ['openai', 'claude', 'cursor', 'gemini']) {
   allowedAssets.set(`/icons/${name}.svg`, [`icons/${name}.svg`, 'image/svg+xml']);
 }
+// Desktop avatars: one small window per agent loads this page with its own sprite strip.
+allowedAssets.set('/pet', ['pet.html', 'text/html; charset=utf-8']);
+allowedAssets.set('/pet.css', ['pet.css', 'text/css; charset=utf-8']);
+allowedAssets.set('/pet.js', ['pet.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/pet-mood.js', ['pet-mood.js', 'text/javascript; charset=utf-8']);
+for (const id of CHAT_RUNTIME_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.webp`, 'image/webp']);
 allowedAssets.set('/rich-content.js', ['rich-content.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/highlight.js', ['../node_modules/@highlightjs/cdn-assets/es/highlight.min.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', 'text/javascript; charset=utf-8']);
@@ -96,7 +103,7 @@ async function readRawBody(req, limit) {
   }
   return Buffer.concat(chunks);
 }
-function responseState(store, env, { folderPicker = false } = {}) {
+function responseState(store, env, { folderPicker = false, desktopAvatars = false } = {}) {
   return {
     tokenAnalytics: tokenAnalytics(store.data),
     folders: store.data.folders || [],
@@ -104,7 +111,7 @@ function responseState(store, env, { folderPicker = false } = {}) {
     messages: store.data.messages,
     tasks: store.data.tasks,
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
-    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, providers: PROVIDER_CAPABILITIES, folderPicker },
+    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, providers: PROVIDER_CAPABILITIES, folderPicker, desktopAvatars },
   };
 }
 function getRoom(store, roomId) {
@@ -117,7 +124,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   store.save();
   return message;
 }
-async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, synthesisRetry, openSubagents }) {
+async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, synthesisRetry, openSubagents, onAgentDone }) {
   const roomId = room.id;
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const pickedRuntime = mode !== 'ask' ? null : selectChatRuntime(runtimes, runtimeId);
@@ -158,10 +165,13 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         if (metadata.rateLimitEvent) recordUsage([metadata.rateLimitEvent]);
       } });
       recordUsage(result.rateLimitEvents || []);
+      // An agent that stays silent in a discussion has nothing to celebrate.
+      if (!(phase === 'discussion' && isPass(result.content))) onAgentDone?.(runtime.id, 'done');
       return { ...result, requestedModel: runtime.model || null, requestedEffort: runtime.effort || null, webSearch: Boolean(runtime.webSearch) };
     } catch (error) {
       // A turn that failed or was stopped may already have changed files; keep the record of what it did.
       if (agent.activity) error.activity = finalizeActivity(agent.activity);
+      if (!signal?.aborted) onAgentDone?.(runtime.id, 'failed');
       throw error;
     } finally { subagents?.close(); approvals?.cancel(agent); operation.agents = operation.agents.filter(item => item !== agent); }
   };
@@ -279,7 +289,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   migrateTokenUsage(storage.data);
   storage.save();
@@ -356,7 +366,30 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       storage.save();
     })().catch(() => {});
   }
-  const publicState = () => responseState(storage, env, { folderPicker: Boolean(pickFolderImpl) });
+  const publicState = () => responseState(storage, env, { folderPicker: Boolean(pickFolderImpl), desktopAvatars });
+  // Desktop avatars. The desktop shell listens for 'avatars-changed' to open, close and move their windows.
+  const avatarOutcomes = {};
+  let avatarOutcomeSeq = 0;
+  const avatars = {
+    settings: () => petSettings(storage.data.petSettings),
+    update(patch) {
+      storage.data.petSettings = validatePetSettings(patch, storage.data.petSettings);
+      storage.save();
+      server.emit('avatars-changed');
+      return avatars.settings();
+    },
+    setPosition(id, position) {
+      const settings = avatars.settings();
+      storage.data.petSettings = { ...settings, positions: { ...settings.positions, [id]: position } };
+      storage.save();
+    },
+    // Every enabled chat agent has an avatar, in the order the app lists agents.
+    async agents() {
+      const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
+      return CHAT_RUNTIME_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled).map(runtime => ({ id: runtime.id, name: runtime.name }));
+    },
+  };
+  const publicAvatarSettings = () => { const { enabled, size } = avatars.settings(); return { enabled, size }; };
   const getState = () => ({ ...publicState(), operations: [...operations.values()] });
   async function discoverModels(runtimes, { synthesis = false } = {}) {
     const models = await discoverChatModelsImpl({ runtimes, env, includeConfigured: !synthesis });
@@ -564,6 +597,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         ]);
         return respond(res, 200, { agents: [codex, claude, cursor, google] });
       }
+      if (req.method === 'GET' && pathname === '/api/pet') {
+        return respond(res, 200, { settings: publicAvatarSettings(), activity: petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes }) });
+      }
+      if (req.method === 'PUT' && pathname === '/api/settings/pet') {
+        avatars.update(await readBody(req));
+        return respond(res, 200, { settings: publicAvatarSettings() });
+      }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
         const { leftCollapsed, rightCollapsed, rightWidth, leftWidth } = await readBody(req);
         if (typeof leftCollapsed !== 'boolean' || typeof rightCollapsed !== 'boolean') throw new Error('Panel visibility settings must be booleans.');
@@ -597,6 +637,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         modelCatalog = null;
         invalidateCodexUsage(); subscriptionUsage.clear();
         storage.save();
+        server.emit('avatars-changed');
         return respond(res, 200, result);
       }
       if (req.method === 'POST' && pathname === '/api/folders') {
@@ -845,7 +886,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
         };
         try {
-          await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents });
+          await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, openSubagents,
+            onAgentDone: (agentId, outcome) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id }; } });
           operations.delete(room.id);
           await refreshTitle();
           return respond(res, 200, { state: publicState() });
@@ -865,6 +907,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       respond(res, 400, { error: err.message || 'Unexpected error' });
     }
   });
+  server.avatars = avatars;
   server.cancelRuns = () => { subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
   server.once('close', () => { subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
