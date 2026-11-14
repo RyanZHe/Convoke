@@ -140,6 +140,29 @@ async function openWindow() {
       const shell = document.querySelector('.shell');
       if (document.getElementById('chatHero').hidden || !document.getElementById('heroTitle').textContent.includes('Convoke')) throw new Error('Launch did not open the new-chat screen');
       if (!shell.classList.contains('left-collapsed') || !shell.classList.contains('right-collapsed')) throw new Error('New-chat screen shows side panels');
+      if (document.documentElement.classList.contains('desktop-frame')) {
+        const header = document.querySelector('#chatPage .chat-header');
+        const actions = document.querySelector('#chatPage .header-actions');
+        const carve = getComputedStyle(header, '::after');
+        const controls = document.getElementById('windowControls').getBoundingClientRect();
+        const box = header.getBoundingClientRect();
+        const carveLeft = box.right - parseFloat(carve.right) - parseFloat(carve.width);
+        const titleBar = {
+          headerDrag: getComputedStyle(header).webkitAppRegion,
+          actionsDrag: getComputedStyle(actions).webkitAppRegion,
+          carveWidth: parseFloat(carve.width),
+          carveLeft, controlsLeft: controls.left,
+          reachable: ['windowMinimize', 'windowMaximize', 'windowClose'].every(id => {
+            const button = document.getElementById(id), rect = button.getBoundingClientRect();
+            return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+          }),
+        };
+        // Collapsed panels leave only the chat header as a title bar; it must drag without covering ×.
+        if (titleBar.headerDrag !== 'drag' || titleBar.actionsDrag === 'drag') throw new Error('Chat header is not a window drag region: ' + JSON.stringify(titleBar));
+        if (!titleBar.reachable || !(titleBar.carveWidth >= 100) || titleBar.carveLeft > titleBar.controlsLeft + 1) {
+          throw new Error('Title-bar drag overlaps window controls: ' + JSON.stringify(titleBar));
+        }
+      }
       if (getComputedStyle(document.getElementById('modeSwitch')).display === 'none') throw new Error('New-chat screen hides the mode picker');
       document.getElementById('modelPill').click();
       if (!document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Model pill did not open the pickers');

@@ -358,9 +358,14 @@ html.desktop-frame.desktop-maximized .glyph-max{display:none}
 html.desktop-frame.desktop-maximized .glyph-restore{display:block}
 html.desktop-frame .sidebar{padding-top:0}
 html.desktop-frame .brand{padding-top:27px;-webkit-app-region:drag;app-region:drag}
-html.desktop-frame .chat-header,html.desktop-frame .inspector-heading{-webkit-app-region:no-drag;app-region:no-drag}
-html.desktop-frame .room-ident,html.desktop-frame .inspector-heading>span{-webkit-app-region:drag;app-region:drag}
-html.desktop-frame .chat-header :is(button,a),html.desktop-frame .inspector-heading button{-webkit-app-region:no-drag;app-region:no-drag}
+/* Title bar: drag the header, keep controls/buttons clickable, and never cover the fixed window buttons. */
+html.desktop-frame .chat-header{position:relative;-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .usage-toolbar{-webkit-app-region:drag;app-region:drag}
+html.desktop-frame .inspector-heading{-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .chat-header :is(button,a,input,select,textarea),html.desktop-frame .chat-header .header-actions,
+html.desktop-frame .usage-toolbar :is(button,a,input,select,textarea),html.desktop-frame .usage-toolbar-actions,
+html.desktop-frame .inspector-heading button{-webkit-app-region:no-drag;app-region:no-drag}
+html.desktop-frame .chat-header::after,html.desktop-frame .usage-toolbar::after{content:'';position:absolute;top:0;right:0;width:var(--window-controls-width);height:var(--window-controls-height);-webkit-app-region:no-drag;app-region:no-drag}
 /* Keep actions clear of the fixed controls even when the right column is already zero-width. */
 html.desktop-frame main .chat-header{padding-right:calc(var(--window-controls-width) + 16px)}
 html.desktop-frame .inspector{padding-top:var(--window-controls-height)}
