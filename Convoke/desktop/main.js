@@ -100,6 +100,13 @@ async function openWindow() {
     const [draggedX, draggedY] = dragged.getPosition();
     const savedPosition = server.avatars.settings().positions.codex;
     if (savedPosition?.x !== draggedX || savedPosition?.y !== draggedY) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify(savedPosition));
+    const greeting = await dragged.webContents.executeJavaScript(`({ scene: document.body.dataset.scene, text: document.getElementById('bubble').textContent })`);
+    if (greeting.scene !== 'wave' || greeting.text !== 'Hello!') throw new Error('Nearby avatars did not greet after dragging: ' + JSON.stringify(greeting));
+    server.avatars.update({ interactions: false });
+    await desktopAvatars.sync();
+    const stopped = await dragged.webContents.executeJavaScript(`document.body.dataset.scene`);
+    if (stopped) throw new Error('Disabling avatar interactions did not clear the scene');
+    server.avatars.update({ interactions: true });
     const heightBefore = dragged.getBounds().height, bottomBefore = dragged.getBounds().y + heightBefore;
     server.avatars.update({ size: 'large' });
     await desktopAvatars.sync();

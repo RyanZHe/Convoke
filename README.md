@@ -27,7 +27,8 @@ In the desktop app, each enabled chat agent has a small character standing on yo
 
 - **Moods:** an avatar works while its agent is replying, raises a hand and shows "Needs you!" when an approval request is waiting, cheers when a reply finishes, looks upset when one fails, and dozes off after five minutes without activity. A reply you stop yourself gets no reaction. Hover over an avatar for the conversation it is talking about.
 - **Controls:** drag an avatar anywhere, on any display; click to pet it; double-click to open Convoke on the conversation its agent last worked in; right-click for size, **Line up avatars**, and **Hide avatars**. The space around a character does not block clicks. On Linux the whole avatar window takes clicks.
-- **Settings:** **Settings > Desktop avatars** turns them on or off, sets the size, and lines them up again along the bottom-right of the primary display. Avatars are on by default, follow the agents enabled in Settings, and close with the main window.
+- **Interactions:** nearby free avatars encourage working agents, draw attention to approvals, celebrate completed replies, and offer comfort after failures. Drag an avatar near another to exchange greetings; pet one and a neighbor may ask for attention. Short gestures use the existing artwork without moving the windows. Only neighbors on the same display participate, with a 12-second cooldown; working, approval and result poses take priority.
+- **Settings:** **Settings > Desktop avatars** turns them on or off, toggles interactions, sets the size, and lines them up again along the bottom-right of the primary display. Interactions can also be toggled from an avatar's right-click menu. Avatars are on by default, follow the agents enabled in Settings, and close with the main window.
 
 Avatars do not walk or interact with each other yet.
 

@@ -372,6 +372,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   let avatarOutcomeSeq = 0;
   const avatars = {
     settings: () => petSettings(storage.data.petSettings),
+    activity: () => petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes }),
     update(patch) {
       storage.data.petSettings = validatePetSettings(patch, storage.data.petSettings);
       storage.save();
@@ -389,7 +390,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       return CHAT_RUNTIME_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled).map(runtime => ({ id: runtime.id, name: runtime.name }));
     },
   };
-  const publicAvatarSettings = () => { const { enabled, size } = avatars.settings(); return { enabled, size }; };
+  const publicAvatarSettings = () => { const { enabled, size, interactions } = avatars.settings(); return { enabled, size, interactions }; };
   const getState = () => ({ ...publicState(), operations: [...operations.values()] });
   async function discoverModels(runtimes, { synthesis = false } = {}) {
     const models = await discoverChatModelsImpl({ runtimes, env, includeConfigured: !synthesis });

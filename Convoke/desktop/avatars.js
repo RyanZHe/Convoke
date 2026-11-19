@@ -2,12 +2,33 @@ import { BrowserWindow, ipcMain, Menu, screen } from 'electron';
 import { fileURLToPath } from 'node:url';
 import { PET_SIZES, petHomePosition, petWindowSize, placePetWindow } from '../src/pet.js';
 
+import { createPetInteractions } from '../src/pet-interactions.js';
+
 // Desktop avatars: a small transparent always-on-top window per enabled chat agent.
 // `server.avatars` holds their settings; the server emits 'avatars-changed' when settings or agents change.
 export function createDesktopAvatars({ server, baseUrl, openMain, show = true }) {
   // agent id -> { window, name }
   const avatars = new Map();
   let drag = null;
+  const director = createPetInteractions();
+  const cast = () => Object.fromEntries([...avatars].filter(([, item]) => !item.window.isDestroyed()).map(([id, item]) => {
+    const rect = item.window.getBounds();
+    return [id, { ...rect, name: item.name, display: screen.getDisplayMatching(rect).id }];
+  }));
+  function deliver(cues) {
+    for (const cue of cues) {
+      const window = avatars.get(cue.id)?.window;
+      if (window && !window.isDestroyed()) window.webContents.send('avatar:scene', cue);
+    }
+  }
+  function gesture(kind, id) {
+    if (settings().interactions) deliver(director.gesture(kind, id, server.avatars.activity(), cast(), Date.now()));
+  }
+  const sceneTimer = setInterval(() => {
+    deliver(director.update(server.avatars.activity(), cast(), Date.now(), settings().interactions));
+  }, 500);
+  sceneTimer.unref();
+  server.once('close', () => clearInterval(sceneTimer));
   let syncing = Promise.resolve();
   // Linux cannot forward mouse moves through an ignored window, so avatars there stay fully clickable.
   const clickThrough = process.platform !== 'linux';
@@ -62,6 +83,9 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
   // Opens, closes and places windows to match the settings and the enabled agents.
   async function apply() {
     const current = settings();
+    if (!current.interactions) for (const { window } of avatars.values()) {
+      if (!window.isDestroyed()) window.webContents.send('avatar:scene', null);
+    }
     const agents = current.enabled ? await server.avatars.agents() : [];
     for (const id of [...avatars.keys()]) if (!agents.some(agent => agent.id === id)) close(id);
     agents.forEach((agent, index) => {
@@ -110,6 +134,11 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
     drag = null;
     const [x, y] = found[1].window.getPosition();
     server.avatars.setPosition(found[0], { x, y });
+    gesture('greeting', found[0]);
+  });
+  ipcMain.on('avatar:petted', event => {
+    const found = find(event);
+    if (found) gesture('petted', found[0]);
   });
   ipcMain.on('avatar:open', (event, conversationId) => {
     if (find(event)) openMain(typeof conversationId === 'string' && /^[\w-]{1,100}$/.test(conversationId) ? conversationId : null);
@@ -125,6 +154,7 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
         label: size[0].toUpperCase() + size.slice(1), type: 'radio', checked: current.size === size,
         click: () => server.avatars.update({ size }),
       })) },
+      { label: 'Avatar interactions', type: 'checkbox', checked: current.interactions, click: () => server.avatars.update({ interactions: !current.interactions }) },
       { label: 'Line up avatars', click: () => server.avatars.update({ lineUp: true }) },
       { type: 'separator' },
       { label: 'Hide avatars', click: () => server.avatars.update({ enabled: false }) },
