@@ -17,6 +17,7 @@ OUT = HERE.parent / 'public' / 'pet'
 AGENTS = ['codex', 'claude', 'antigravity', 'cursor-agent']
 POSES = 8
 CELL_HEIGHT = 400   # output pixels; the largest avatar is drawn at half this
+CELL_WIDTH = 315    # keep the frame aspect used by src/pet.js and public/pet.css
 PADDING = 6
 
 def clean(pixels):
@@ -68,8 +69,8 @@ def main():
         cut[agent] = figures(pixels)
     width = max(f.shape[1] for poses in cut.values() for f in poses)
     height = max(f.shape[0] for poses in cut.values() for f in poses)
-    scale = (CELL_HEIGHT - 2 * PADDING) / height
-    cell_w = round(width * scale) + 2 * PADDING
+    scale = min((CELL_HEIGHT - 2 * PADDING) / height, (CELL_WIDTH - 2 * PADDING) / width)
+    cell_w = CELL_WIDTH
     OUT.mkdir(parents=True, exist_ok=True)
     for agent, poses in cut.items():
         strip = Image.new('RGBA', (cell_w * POSES, CELL_HEIGHT))
