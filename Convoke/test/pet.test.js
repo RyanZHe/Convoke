@@ -7,18 +7,20 @@ import { PET_SIZES, petActivity, petHomePosition, petSettings, petWindowSize, pl
 import { avatarMood, POSES, REACTION_MS, SLEEP_AFTER_MS } from '../public/pet-mood.js';
 
 test('avatar settings fall back to defaults and keep only valid positions', () => {
-  assert.deepEqual(petSettings(undefined), { enabled: true, size: 'medium', positions: {} });
+  assert.deepEqual(petSettings(undefined), { enabled: true, size: 'medium', interactions: true, positions: {} });
   assert.deepEqual(petSettings({ enabled: 'yes', size: 'huge', positions: { claude: { x: 10.4, y: 20 }, codex: { x: 'left' }, '../x': { x: 1, y: 1 } } }),
-    { enabled: true, size: 'medium', positions: { claude: { x: 10, y: 20 } } });
+    { enabled: true, size: 'medium', interactions: true, positions: { claude: { x: 10, y: 20 } } });
 });
 
 test('avatar setting changes are validated and lining up forgets dragged positions', () => {
   const saved = { enabled: true, size: 'small', positions: { claude: { x: 5, y: 6 } } };
-  assert.deepEqual(validatePetSettings({ size: 'large' }, saved), { enabled: true, size: 'large', positions: { claude: { x: 5, y: 6 } } });
-  assert.deepEqual(validatePetSettings({ lineUp: true, enabled: false }, saved), { enabled: false, size: 'small', positions: {} });
+  assert.deepEqual(validatePetSettings({ size: 'large' }, saved), { enabled: true, size: 'large', interactions: true, positions: { claude: { x: 5, y: 6 } } });
+  assert.deepEqual(validatePetSettings({ lineUp: true, enabled: false }, saved), { enabled: false, size: 'small', interactions: true, positions: {} });
   assert.throws(() => validatePetSettings({ size: 'giant' }, saved), /Invalid avatar size/);
   assert.throws(() => validatePetSettings({ positions: {} }, saved), /Unknown avatar setting/);
   assert.throws(() => validatePetSettings([], saved), /must be an object/);
+  assert.equal(petSettings(validatePetSettings({ interactions: false }, saved)).interactions, false);
+  assert.throws(() => validatePetSettings({ interactions: 'yes' }, saved), /Invalid avatar interactions/);
 });
 
 test('activity reports each working agent and prefers the conversation waiting on the user', () => {
@@ -86,12 +88,12 @@ test('avatar API saves settings, lists enabled agents and reports how each reply
     let changes = 0;
     app.on('avatars-changed', () => { changes++; });
     const saved = await fetch(base + '/api/settings/pet', { method: 'PUT', headers: json, body: JSON.stringify({ size: 'large' }) });
-    assert.deepEqual(await saved.json(), { settings: { enabled: true, size: 'large' } });
+    assert.deepEqual(await saved.json(), { settings: { enabled: true, size: 'large', interactions: true } });
     assert.equal((await fetch(base + '/api/settings/pet', { method: 'PUT', headers: json, body: JSON.stringify({ size: 'vast' }) })).status, 400);
     assert.equal(changes, 1);
     app.avatars.setPosition('claude', { x: 40, y: 50 });
     assert.deepEqual(app.avatars.settings().positions, { claude: { x: 40, y: 50 } });
-    assert.deepEqual(await (await fetch(base + '/api/pet')).json(), { settings: { enabled: true, size: 'large' }, activity: { agents: {}, outcomes: {} } });
+    assert.deepEqual(await (await fetch(base + '/api/pet')).json(), { settings: { enabled: true, size: 'large', interactions: true }, activity: { agents: {}, outcomes: {} } });
 
     const send = () => fetch(base + '/api/conversations/test-chat/messages', { method: 'POST', headers: json, body: JSON.stringify({ body: 'Hello', mode: 'ask', runtimeId: 'claude', model: '', effort: '', webSearch: false }) });
     assert.equal((await send()).status, 200);

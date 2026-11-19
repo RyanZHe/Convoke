@@ -33,6 +33,8 @@ function render() {
   const mood = avatarMood(state, now);
   if (mood.pose !== 'idle' && mood.pose !== 'sleeping') state.lastActiveAt = now;
   document.body.dataset.pose = mood.pose;
+  document.body.dataset.scene = mood.motion || '';
+  document.body.style.setProperty('--peer-direction', mood.direction || 1);
   const text = mood.bubble?.text || '';
   if (text !== shownText) {
     shownText = text;
@@ -41,12 +43,14 @@ function render() {
   }
   avatar.title = mood.bubble ? `${agentName}: ${mood.bubble.detail}` : agentName;
 }
+bridge?.onScene(cue => { state.interaction = cue; render(); });
 async function poll() {
   try {
     const response = await fetch('/api/pet');
     if (!response.ok) return;
     const { activity } = await response.json();
     state.activity = activity.agents[agent];
+    if (state.activity) state.interaction = null;
     if (state.activity) lastConversationId = state.activity.conversationId;
     const outcome = activity.outcomes[agent];
     // Replies that ended before this window opened are old news.
@@ -89,6 +93,8 @@ avatar.addEventListener('pointermove', event => {
   if (!pointer || event.pointerId !== pointer.id) return;
   if (!pointer.dragging && Math.hypot(event.screenX - pointer.x, event.screenY - pointer.y) > DRAG_SLOP) {
     pointer.dragging = true;
+    state.interaction = null;
+    render();
     bridge?.dragStart();
   }
   if (pointer.dragging) bridge?.drag();
@@ -104,6 +110,7 @@ avatar.addEventListener('pointercancel', endPointer);
 avatar.addEventListener('click', () => {
   if (justDragged) return;
   state.pettedAt = Date.now();
+  bridge?.pet();
   render();
 });
 avatar.addEventListener('dblclick', () => bridge?.open(lastConversationId));

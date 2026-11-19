@@ -2672,6 +2672,8 @@ async function loadAvatarSettings() {
 function showAvatarSettings(settings) {
   $('avatarsEnabled').checked = settings.enabled;
   $('avatarSize').value = settings.size;
+  $('avatarInteractions').checked = settings.interactions;
+  $('avatarInteractions').disabled = !settings.enabled;
   $('avatarSize').disabled = $('avatarLineUp').disabled = !settings.enabled;
 }
 async function saveAvatarSettings(patch) {
@@ -2679,6 +2681,7 @@ async function saveAvatarSettings(patch) {
   catch (error) { toast('Could not change avatars: ' + error.message); loadAvatarSettings(); }
 }
 $('avatarsEnabled').addEventListener('change', event => saveAvatarSettings({ enabled: event.target.checked }));
+$('avatarInteractions').addEventListener('change', event => saveAvatarSettings({ interactions: event.target.checked }));
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
