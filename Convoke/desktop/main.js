@@ -120,9 +120,27 @@ async function openWindow() {
     await desktopAvatars.sync();
     const lined = [...desktopAvatars.windows().values()].map(item => item.getBounds());
     if (lined.some(item => item.y !== lined[0].y) || !(lined[0].x > lined[1].x && lined[1].x > lined[2].x)) throw new Error('Avatars did not line up: ' + JSON.stringify(lined));
-    const hidden = await window.webContents.executeJavaScript(`fetch('/api/settings/pet', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) }).then(response => response.ok)`);
+    // Turn avatars off the way a person does: the switch on the Settings page.
+    const hidden = await window.webContents.executeJavaScript(`(async () => {
+      location.hash = '#settings';
+      const wait = test => new Promise((resolve, reject) => { const start = Date.now(); const tick = () => test() ? resolve() : Date.now() - start > 5000 ? reject(new Error('timed out')) : setTimeout(tick, 50); tick(); });
+      const toggle = document.getElementById('avatarsEnabled');
+      await wait(() => !document.getElementById('avatarSettings').hidden && toggle.checked);
+      const before = { visible: toggle.getBoundingClientRect().width > 0, options: !document.getElementById('avatarOptions').hidden };
+      toggle.click();
+      await wait(() => document.getElementById('avatarsEnabledState').textContent === 'Off');
+      return { ...before, optionsAfter: !document.getElementById('avatarOptions').hidden, saved: (await (await fetch('/api/pet')).json()).settings.enabled };
+    })()`);
     await desktopAvatars.sync();
-    if (!hidden || desktopAvatars.windows().size) throw new Error('Turning avatars off left their windows open');
+    if (!hidden.visible || !hidden.options || hidden.optionsAfter || hidden.saved !== false || desktopAvatars.windows().size) throw new Error('The Settings switch did not turn avatars off: ' + JSON.stringify({ ...hidden, windows: desktopAvatars.windows().size }));
+    // And back on again from the same switch.
+    await window.webContents.executeJavaScript(`document.getElementById('avatarsEnabled').click(); new Promise(resolve => setTimeout(resolve, 300))`);
+    await desktopAvatars.sync();
+    if (desktopAvatars.windows().size !== 3) throw new Error('The Settings switch did not turn avatars back on');
+    await window.webContents.executeJavaScript(`document.getElementById('avatarsEnabled').click(); new Promise(resolve => setTimeout(resolve, 300))`);
+    await desktopAvatars.sync();
+    if (desktopAvatars.windows().size) throw new Error('Turning avatars off again left their windows open');
+    await window.webContents.executeJavaScript(`location.hash = '#chat'`);
     console.log('Desktop avatar windows, sprites, dragging, sizes and on/off setting passed');
     if (process.platform !== 'darwin' && window.isMenuBarVisible()) throw new Error('Menu bar is still visible');
     if (integratedTitleBar) {
