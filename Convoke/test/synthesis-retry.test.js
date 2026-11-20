@@ -35,15 +35,40 @@ async function fixture(t) {
   return { calls, runtimes, catalogs, store, post, retry, answer, fail: fn => { failure = fn; }, block: fn => { block = fn; } };
 }
 
-test('Claude credit exhaustion does not block synthesis with available providers', async t => {
-  const { calls, post, answer, fail, store } = await fixture(t);
+test('Claude tries every advertised model before falling back to another provider', async t => {
+  const { calls, catalogs, post, answer, fail, store } = await fixture(t);
+  catalogs.claude = ['fable', 'opus', 'sonnet', 'haiku'].map(id => ({ id }));
   fail(options => options.runtime.id === 'claude' && 'Insufficient credits');
   assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
   assert.equal(answer('local:claude').kind, 'error');
   assert.equal(answer('fusion').runtimeId, 'codex');
   assert.equal(store.data.messages[0].synthesisConfig.synthesizer.id, 'codex');
-  assert.equal(calls.filter(call => call.runtime.id === 'claude').length, 1);
+  assert.deepEqual(calls.filter(call => call.runtime.id === 'claude').map(call => call.runtime.model), ['fable', 'opus', 'sonnet', 'haiku']);
   assert.doesNotMatch(calls.at(-1).messages[1].content, /Insufficient credits/);
+});
+
+test('Fable quota exhaustion falls back to Opus for generation and keeps Opus for synthesis and retries', async t => {
+  const { calls, catalogs, post, retry, answer, fail, store } = await fixture(t);
+  catalogs.claude = ['haiku', 'sonnet', 'fable', 'opus'].map(id => ({ id }));
+  fail(options => options.runtime.id === 'claude' && options.runtime.model === 'fable' && "You've hit your limit");
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  assert.deepEqual(calls.filter(call => call.runtime.id === 'claude').map(call => call.runtime.model), ['fable', 'opus', 'opus']);
+  assert.equal(answer('local:claude').requestedModel, 'opus');
+  assert.equal(answer('fusion').runtimeId, 'claude');
+  assert.equal(answer('fusion').requestedModel, 'opus');
+  assert.equal(store.data.messages[0].synthesisConfig.participants.find(runtime => runtime.id === 'claude').model, 'opus');
+  assert.equal(store.data.messages[0].synthesisConfig.synthesizer.model, 'opus');
+  assert.equal((await retry(answer('local:claude'))).status, 200);
+  assert.deepEqual(calls.slice(-2).map(call => call.runtime.model), ['opus', 'opus']);
+});
+
+test('Fable quota exhaustion during the final step tries Opus before switching providers', async t => {
+  const { calls, catalogs, post, answer, fail } = await fixture(t);
+  catalogs.claude = ['fable', 'opus', 'sonnet'].map(id => ({ id }));
+  fail(options => options.runtime.id === 'claude' && options.runtime.model === 'fable' && options.messages[0].content.startsWith('Synthesize') && 'Quota exceeded');
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  assert.deepEqual(calls.map(call => [call.runtime.id, call.runtime.model]), [['codex', 'gpt-astra'], ['claude', 'fable'], ['claude', 'fable'], ['claude', 'opus']]);
+  assert.equal(answer('fusion').requestedModel, 'opus');
 });
 
 test('final synthesis switches provider only for quota failures and saves the successful choice', async t => {
