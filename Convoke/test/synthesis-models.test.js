@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectSynthesisModels } from '../src/synthesis-models.js';
+import { selectSynthesisModels, rankModels, synthesisUnavailable } from '../src/synthesis-models.js';
 
 const runtime = id => ({ id, name: id, model: 'cheap-default' });
 const catalog = (...ids) => ids.map(id => ({ id }));
@@ -19,7 +19,7 @@ test('synthesis selects top families, newest versions and strongest Cursor varia
   assert.equal(synthesizer.model, 'fable');
   assert.ok(runtimes.every(r => r.model === 'cheap-default'));
   delete catalogs.claude;
-  assert.throws(() => selectSynthesisModels(runtimes.filter(r => r.id !== 'claude'), catalogs), /requires Claude Fable/);
+  assert.equal(selectSynthesisModels(runtimes.filter(r => r.id !== 'claude'), catalogs).synthesizer.id, 'codex');
 });
 
 test('synthesis ranks labels, preserves provider order for unknown families, and rejects missing catalogs', () => {
@@ -32,14 +32,24 @@ test('synthesis ranks labels, preserves provider order for unknown families, and
   }
 });
 
-test('synthesis requires Grok for Cursor and Fable from enabled Claude', () => {
+test('synthesis requires Grok for Cursor but can use other Claude families or providers', () => {
   const runtimes = [runtime('cursor-agent'), runtime('claude')];
   const catalogs = { 'cursor-agent': catalog('grok-4.7-high'), claude: catalog('fable') };
   for (const cursor of [[], catalog('auto', 'composer-2.5', 'claude-fable')]) {
     assert.throws(() => selectSynthesisModels(runtimes, { ...catalogs, 'cursor-agent': cursor }), /no Grok model/);
   }
-  for (const claude of [[], catalog('opus')]) {
-    assert.throws(() => selectSynthesisModels(runtimes, { ...catalogs, claude }), /requires Claude Fable/);
-  }
-  assert.throws(() => selectSynthesisModels([runtime('cursor-agent'), { ...runtime('claude'), enabled: false }], catalogs), /requires Claude Fable/);
+  assert.throws(() => selectSynthesisModels(runtimes, { ...catalogs, claude: [] }), /no model catalog/);
+  assert.equal(selectSynthesisModels(runtimes, { ...catalogs, claude: catalog('opus') }).synthesizer.model, 'opus');
+  assert.equal(selectSynthesisModels([runtime('cursor-agent'), { ...runtime('claude'), enabled: false }], catalogs).synthesizer.id, 'cursor-agent');
+});
+
+test('new Gemini families outrank legacy Flash and Pro using advertised IDs and labels', () => {
+  assert.deepEqual(rankModels(catalog('gemini-3.8-flash', 'gemini-hydrogen', 'gemini-3.8-pro', 'gemini-argon', 'gemini-neon')).map(model => model.id), ['gemini-neon', 'gemini-argon', 'gemini-hydrogen', 'gemini-3.8-pro', 'gemini-3.8-flash']);
+  assert.equal(rankModels([{ id: 'new-id', label: 'Gemini Neon' }, { id: 'gemini-3.8-flash' }])[0].id, 'new-id');
+});
+
+test('fallback is limited to explicit quota and model-access failures', () => {
+  for (const message of ['Credit balance is exhausted', 'Insufficient credits', 'Quota exceeded', 'Rate limit reached', "You've hit your limit", 'This model is not available to your Antigravity account.']) assert.ok(synthesisUnavailable(new Error(message)), message);
+  assert.ok(synthesisUnavailable({ code: 429 }));
+  for (const message of ['Temporary failure', 'Stopped', 'Connection timed out', 'Could not read quota service', 'Permission denied']) assert.equal(synthesisUnavailable(new Error(message)), false, message);
 });

@@ -1,9 +1,9 @@
 import { validModelId, parseCursorVariant } from './models.js';
 
-// Capability policy, consistent with the Ultra preset. Catalog order breaks ties
+// Capability policy, with the user's Gemini preference Neon > Argon > Hydrogen. Catalog order breaks ties
 // for unfamiliar families; only IDs advertised by the provider are eligible.
 const FAMILIES = [
-  /\bfable\b/i, /\bastra\b/i, /\bopus\b/i, /\bgemini.*\bpro\b/i,
+  /\bfable\b/i, /\bastra\b/i, /\bneon\b/i, /\bargon\b/i, /\bhydrogen\b/i, /\bopus\b/i, /\bgemini.*\bpro\b/i,
   /\bterra\b/i, /\bgrok\b/i, /\bcomposer\b/i, /\bsol\b/i,
   /\bsonnet\b/i, /\bflash\b/i, /\bluna\b/i, /\bhaiku\b/i,
 ];
@@ -28,23 +28,32 @@ export function rankModels(models) {
 }
 export const bestModel = models => rankModels(models)[0] || null;
 
+// Only explicit capacity/access failures permit automatic fallback. Network,
+// cancellation, tool and other unexpected failures still require a retry.
+export function synthesisUnavailable(error) {
+  const code = String(error?.code || '');
+  const message = typeof error === 'string' ? error : error?.message || '';
+  return /^(?:429|rate_limit_error|rate_limit_exceeded|insufficient_quota|resource_exhausted|model_not_found)$/i.test(code)
+    || /\b(?:quota|credits?|usage limit|rate limit|resource_exhausted|insufficient_quota)\b.*\b(?:exhausted|exceeded|reached|depleted|insufficient|out of|limit|unavailable|too low|left)\b|\b(?:out of|insufficient|exhausted)\s+(?:\w+\s+){0,2}(?:credits?|quota)\b|\b(?:hit|reached) your limit\b|\btoo many requests\b|\bmodel\b.*\b(?:not available|not found|not supported|access denied)\b/i.test(message);
+}
+
+export function synthesisCandidates(runtime, catalogs) {
+  let models = rankModels(catalogs[runtime.id] || []);
+  if (runtime.id === 'cursor-agent') models = models.filter(model => /\bgrok\b/i.test(`${model.id} ${model.label || ''}`));
+  return models.map(model => ({ ...runtime, model: model.id }));
+}
+
 export function selectSynthesisModels(runtimes, catalogs) {
-  const claude = runtimes.find(runtime => runtime.id === 'claude' && runtime.enabled !== false);
-  if (!claude) throw new Error('Synthesize requires Claude Fable for the final answer. Enable Claude and check sign-in in Settings.');
-  const participants = runtimes.map(runtime => {
+  const participants = runtimes.filter(runtime => runtime.enabled !== false).map(runtime => {
     let candidates = (catalogs[runtime.id] || []).filter(model => model.id && validModelId(model.id) && !/^(auto|default)$/i.test(model.id));
     if (runtime.id === 'cursor-agent') {
       candidates = candidates.filter(model => /\bgrok\b/i.test(`${model.id} ${model.label || ''}`));
       if (!candidates.length) throw new Error('Cannot choose the best Cursor Grok model: no Grok model is available. Refresh models or check sign-in in Settings.');
     }
-    if (runtime.id === 'claude') {
-      candidates = candidates.filter(model => /\bfable\b/i.test(`${model.id} ${model.label || ''}`));
-      if (!candidates.length) throw new Error('Synthesize requires Claude Fable for the final answer. Refresh models or check sign-in in Settings.');
-    }
     const best = [...candidates].sort(compareModels)[0];
     if (!best) throw new Error(`Cannot choose the best ${runtime.name} model: no model catalog is available. Refresh models or check sign-in in Settings.`);
     return { ...runtime, model: best.id };
   });
-  const synthesizer = participants.find(runtime => runtime.id === 'claude');
+  const synthesizer = participants.find(runtime => runtime.id === 'claude') || participants[0];
   return { participants, synthesizer };
 }
