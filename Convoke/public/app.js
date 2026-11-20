@@ -1455,7 +1455,9 @@ function typingCard(parent, agent, waiting = false) {
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
   // In a discussion an agent may answer with the pass marker; that is not shown as a draft reply.
-  const entries = (agent.activity?.entries || []).filter(entry => !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
+  // The avatar line an agent may end with is removed from the saved reply; hide it while it streams too.
+  const entries = (agent.activity?.entries || []).map(entry => entry.kind === 'text' ? { ...entry, text: entry.text.replace(/\s*<!--\s*avatar\b[\s\S]*$/i, '') } : entry)
+    .filter(entry => !(entry.kind === 'text' && !entry.text.trim()) && !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
   if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true });
   const asking = agent.approvals?.length > 0;
   const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
@@ -2674,6 +2676,8 @@ function showAvatarSettings(settings) {
   $('avatarSize').value = settings.size;
   $('avatarInteractions').checked = settings.interactions;
   $('avatarInteractions').disabled = !settings.enabled;
+  $('avatarExpressions').checked = settings.expressions;
+  $('avatarExpressions').disabled = !settings.enabled;
   $('avatarSize').disabled = $('avatarLineUp').disabled = !settings.enabled;
 }
 async function saveAvatarSettings(patch) {
@@ -2682,6 +2686,7 @@ async function saveAvatarSettings(patch) {
 }
 $('avatarsEnabled').addEventListener('change', event => saveAvatarSettings({ enabled: event.target.checked }));
 $('avatarInteractions').addEventListener('change', event => saveAvatarSettings({ interactions: event.target.checked }));
+$('avatarExpressions').addEventListener('change', event => saveAvatarSettings({ expressions: event.target.checked }));
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });

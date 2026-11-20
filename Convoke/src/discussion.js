@@ -3,7 +3,7 @@
 // (or @all) obliges a reply. Agents take the floor one at a time so later ones see earlier replies.
 
 const DISCUSSION_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
-const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
+export const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
 // Agent messages allowed after each user message before the chat waits for the user again.
 const MAX_AGENT_MESSAGES = 8;
 const PASS = '[pass]';

@@ -155,6 +155,7 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
         click: () => server.avatars.update({ size }),
       })) },
       { label: 'Avatar interactions', type: 'checkbox', checked: current.interactions, click: () => server.avatars.update({ interactions: !current.interactions }) },
+      { label: 'Agent-chosen expressions', type: 'checkbox', checked: current.expressions, click: () => server.avatars.update({ expressions: !current.expressions }) },
       { label: 'Line up avatars', click: () => server.avatars.update({ lineUp: true }) },
       { type: 'separator' },
       { label: 'Hide avatars', click: () => server.avatars.update({ enabled: false }) },

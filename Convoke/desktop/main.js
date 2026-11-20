@@ -102,6 +102,10 @@ async function openWindow() {
     if (savedPosition?.x !== draggedX || savedPosition?.y !== draggedY) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify(savedPosition));
     const greeting = await dragged.webContents.executeJavaScript(`({ scene: document.body.dataset.scene, text: document.getElementById('bubble').textContent })`);
     if (greeting.scene !== 'wave' || greeting.text !== 'Hello!') throw new Error('Nearby avatars did not greet after dragging: ' + JSON.stringify(greeting));
+    // An avatar another agent turned to shows its answer mark and move, even over its own pose.
+    dragged.webContents.send('avatar:scene', { pose: 'done', motion: 'wiggle', mark: '🎉', priority: true, until: Date.now() + 3500, bubble: null, direction: 1 });
+    const answered = await dragged.webContents.executeJavaScript(`new Promise(resolve => setTimeout(() => resolve({ pose: document.body.dataset.pose, scene: document.body.dataset.scene, mark: document.getElementById('mark').textContent, shown: getComputedStyle(document.getElementById('mark')).display, dots: getComputedStyle(document.querySelector('.dots')).display }), 100))`);
+    if (answered.pose !== 'done' || answered.scene !== 'wiggle' || answered.mark !== '🎉' || answered.shown !== 'flex' || answered.dots !== 'none') throw new Error('An agent-chosen avatar expression did not show: ' + JSON.stringify(answered));
     server.avatars.update({ interactions: false });
     await desktopAvatars.sync();
     const stopped = await dragged.webContents.executeJavaScript(`document.body.dataset.scene`);
