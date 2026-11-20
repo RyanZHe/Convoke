@@ -7,13 +7,16 @@ async function fixture(t) {
   const runtimes = ['codex', 'claude'].map(id => ({ id, name: id, enabled: true, installed: true, executablePath: process.execPath, model: 'default' }));
   const store = { data: { conversations: [{ id: 'room', title: 'Chat' }], messages: [], tasks: [] }, save() {} };
   let failure, block;
+  const catalogs = { codex: [{ id: 'gpt-astra' }], claude: [{ id: 'fable' }], antigravity: [] };
   const app = createApp({ store, env: {},
+    antigravityImpl: { catalog: async () => ({ models: catalogs.antigravity }), close() {} },
     detectRuntimesImpl: async () => ({ runtimes }),
-    discoverChatModelsImpl: async () => ({ codex: [{ id: 'gpt-astra' }], claude: [{ id: 'fable' }] }),
+    discoverChatModelsImpl: async () => catalogs,
     runLocalAgentImpl: async options => {
       calls.push(options);
       if (block) await block(options);
-      if (failure?.(options)) throw new Error('Temporary failure');
+      const failed = failure?.(options);
+      if (failed) throw new Error(typeof failed === 'string' ? failed : 'Temporary failure');
       return { content: `Answer ${calls.length}`, runtimeId: options.runtime.id, runtimeName: options.runtime.name };
     },
   });
@@ -27,8 +30,40 @@ async function fixture(t) {
   };
   const retry = message => post(`messages/${message.id}/retry-synthesis`);
   const answer = id => store.data.messages.find(message => message.senderId === id);
-  return { calls, runtimes, store, post, retry, answer, fail: fn => { failure = fn; }, block: fn => { block = fn; } };
+  return { calls, runtimes, catalogs, store, post, retry, answer, fail: fn => { failure = fn; }, block: fn => { block = fn; } };
 }
+
+test('Claude credit exhaustion does not block synthesis with available providers', async t => {
+  const { calls, post, answer, fail, store } = await fixture(t);
+  fail(options => options.runtime.id === 'claude' && 'Insufficient credits');
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  assert.equal(answer('local:claude').kind, 'error');
+  assert.equal(answer('fusion').runtimeId, 'codex');
+  assert.equal(store.data.messages[0].synthesisConfig.synthesizer.id, 'codex');
+  assert.equal(calls.filter(call => call.runtime.id === 'claude').length, 1);
+  assert.doesNotMatch(calls.at(-1).messages[1].content, /Insufficient credits/);
+});
+
+test('final synthesis switches provider only for quota failures and saves the successful choice', async t => {
+  const { calls, post, retry, answer, fail, store } = await fixture(t);
+  fail(options => options.runtime.id === 'claude' && options.messages[0].content.startsWith('Synthesize') && 'Quota exceeded');
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'claude', 'codex']);
+  assert.equal(store.data.messages[0].synthesisConfig.synthesizer.id, 'codex');
+  assert.equal((await retry(answer('fusion'))).status, 200);
+  assert.equal(calls.at(-1).runtime.id, 'codex');
+});
+
+test('Gemini refresh picks upgraded models and falls back through advertised families', async t => {
+  const { runtimes, catalogs, post, answer, fail, calls, store } = await fixture(t);
+  runtimes.push({ id: 'antigravity', name: 'Antigravity', enabled: true });
+  catalogs.antigravity = ['gemini-3.8-flash', 'gemini-hydrogen', 'gemini-argon', 'gemini-neon'].map(id => ({ id }));
+  fail(options => options.runtime.id === 'antigravity' && ['gemini-neon', 'gemini-argon'].includes(options.runtime.model) && 'Quota exceeded');
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  assert.deepEqual(calls.filter(call => call.runtime.id === 'antigravity').map(call => call.runtime.model), ['gemini-neon', 'gemini-argon', 'gemini-hydrogen']);
+  assert.equal(answer('local:antigravity').kind, 'comparison');
+  assert.equal(store.data.messages[0].synthesisConfig.participants.find(runtime => runtime.id === 'antigravity').model, 'gemini-hydrogen');
+});
 
 test('individual synthesis retry preserves peers, model choices, original context and later turns', async t => {
   const { calls, runtimes, store, post, retry, answer } = await fixture(t);
