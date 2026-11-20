@@ -87,8 +87,12 @@
         <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
       </section>
       <section id="avatarSettings" class="settings-content avatar-settings" aria-labelledby="avatarSettingsTitle" hidden>
-        <div class="settings-section-title"><h2 id="avatarSettingsTitle">Desktop avatars</h2></div>
-        <label class="avatar-toggle"><input id="avatarsEnabled" type="checkbox"> Show an avatar on the desktop for each enabled agent</label>
+        <div class="settings-section-title">
+          <h2 id="avatarSettingsTitle">Desktop avatars</h2>
+          <label class="avatar-switch"><input id="avatarsEnabled" type="checkbox" role="switch" aria-describedby="avatarsEnabledState"><span id="avatarsEnabledState">On</span></label>
+        </div>
+        <p id="avatarsOffHelp" class="settings-help" hidden>Avatars are off. Turn them on to show a character on the desktop for each enabled agent.</p>
+        <div id="avatarOptions">
         <label class="avatar-toggle"><input id="avatarInteractions" type="checkbox"> Let nearby avatars greet and encourage each other</label>
         <label class="avatar-toggle"><input id="avatarExpressions" type="checkbox"> Let agents choose their avatar's expression and who it turns to</label>
         <div class="avatar-settings-row">
@@ -102,6 +106,7 @@
           <button id="avatarLineUp" type="button" class="secondary-button">Line up avatars</button>
         </div>
         <p id="avatarSettingsHelp" class="settings-help">Avatars show when their agent is working, finished, or waiting for you. Drag to move, double-click to open its chat, right-click for options.</p>
+        </div>
       </section>
       <form id="runtimeSettingsForm" class="settings-content">
         <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>

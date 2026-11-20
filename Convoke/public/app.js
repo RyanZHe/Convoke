@@ -2673,6 +2673,10 @@ async function loadAvatarSettings() {
 }
 function showAvatarSettings(settings) {
   $('avatarsEnabled').checked = settings.enabled;
+  $('avatarsEnabledState').textContent = settings.enabled ? 'On' : 'Off';
+  // While avatars are off, their other options have nothing to apply to.
+  $('avatarOptions').hidden = !settings.enabled;
+  $('avatarsOffHelp').hidden = settings.enabled;
   $('avatarSize').value = settings.size;
   $('avatarInteractions').checked = settings.interactions;
   $('avatarInteractions').disabled = !settings.enabled;

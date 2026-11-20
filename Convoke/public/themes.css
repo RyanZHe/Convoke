@@ -41,6 +41,16 @@
 .avatar-settings { padding-top: 34px; padding-bottom: 0; }
 .avatar-settings .settings-section-title { margin-top: 0; }
 .avatar-settings h2 { font-size: 18px; margin: 0 0 20px; }
+.avatar-switch { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 600; color: var(--theme-text, #e7eaf1); cursor: pointer; }
+.avatar-switch input { appearance: none; -webkit-appearance: none; position: relative; width: 38px; height: 22px; margin: 0; border-radius: 11px; background: var(--theme-border, #364154); cursor: pointer; transition: background .15s; }
+.avatar-switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; }
+.avatar-switch input:checked { background: var(--theme-accent-border, #a898ec); }
+.avatar-switch input:checked::after { transform: translateX(16px); }
+.avatar-switch input:focus-visible { outline: 2px solid var(--theme-accent-border, #a898ec); outline-offset: 3px; }
+.avatar-settings .settings-section-title { margin-bottom: 18px; }
+.avatar-settings .settings-section-title h2 { margin: 0; }
+#avatarOptions { display: grid; gap: 10px; }
+#avatarOptions[hidden] { display: none; }
 .avatar-toggle { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--theme-text, #e7eaf1); cursor: pointer; }
 .avatar-toggle input { width: 16px; height: 16px; accent-color: var(--theme-accent-border, #a898ec); }
 .avatar-settings-row { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
