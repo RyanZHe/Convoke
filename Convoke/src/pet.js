@@ -4,7 +4,7 @@
 // Sprite height in pixels for each size. Sprites are PET_ASPECT wide (see pet-art/build-sprites.py).
 export const PET_SIZES = { small: 110, medium: 150, large: 200 };
 export const PET_ASPECT = 315 / 400;
-export const DEFAULT_PET_SETTINGS = { enabled: true, size: 'medium', interactions: true };
+export const DEFAULT_PET_SETTINGS = { enabled: true, size: 'medium', interactions: true, expressions: true };
 // Room above the sprite for the speech bubble.
 const BUBBLE_HEIGHT = 40;
 const EDGE_MARGIN = 16;
@@ -17,6 +17,7 @@ function validPosition(position) {
 export function petSettings(saved) {
   const settings = { ...DEFAULT_PET_SETTINGS, positions: {} };
   if (typeof saved?.interactions === 'boolean') settings.interactions = saved.interactions;
+  if (typeof saved?.expressions === 'boolean') settings.expressions = saved.expressions;
   if (typeof saved?.enabled === 'boolean') settings.enabled = saved.enabled;
   if (Object.hasOwn(PET_SIZES, saved?.size)) settings.size = saved.size;
   for (const [id, position] of Object.entries(saved?.positions || {})) {
@@ -31,10 +32,11 @@ export function validatePetSettings(patch, current) {
   const next = petSettings(current);
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'interactions' && typeof value === 'boolean') next.interactions = value;
+    else if (key === 'expressions' && typeof value === 'boolean') next.expressions = value;
     else if (key === 'enabled' && typeof value === 'boolean') next.enabled = value;
     else if (key === 'size' && Object.hasOwn(PET_SIZES, value)) next.size = value;
     else if (key === 'lineUp' && value === true) next.positions = {};
-    else throw new Error(['enabled', 'size', 'lineUp', 'interactions'].includes(key) ? `Invalid avatar ${key}.` : `Unknown avatar setting: ${key}`);
+    else throw new Error(['enabled', 'size', 'lineUp', 'interactions', 'expressions'].includes(key) ? `Invalid avatar ${key}.` : `Unknown avatar setting: ${key}`);
   }
   return next;
 }

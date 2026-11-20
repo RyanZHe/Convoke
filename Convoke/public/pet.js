@@ -8,6 +8,7 @@ const bridge = globalThis.convokeAvatar;
 const avatar = document.getElementById('avatar');
 const bubble = document.getElementById('bubble');
 const strip = document.getElementById('strip');
+const mark = document.getElementById('mark');
 const BUBBLE_MS = 4500;
 const DRAG_SLOP = 4;
 
@@ -35,6 +36,8 @@ function render() {
   document.body.dataset.pose = mood.pose;
   document.body.dataset.scene = mood.motion || '';
   document.body.style.setProperty('--peer-direction', mood.direction || 1);
+  mark.textContent = mood.mark || '';
+  document.body.toggleAttribute('data-marked', Boolean(mood.mark));
   const text = mood.bubble?.text || '';
   if (text !== shownText) {
     shownText = text;
@@ -50,12 +53,12 @@ async function poll() {
     if (!response.ok) return;
     const { activity } = await response.json();
     state.activity = activity.agents[agent];
-    if (state.activity) state.interaction = null;
+    if (state.activity && !state.interaction?.priority) state.interaction = null;
     if (state.activity) lastConversationId = state.activity.conversationId;
     const outcome = activity.outcomes[agent];
     // Replies that ended before this window opened are old news.
     if (seenOutcome !== null && outcome && outcome.seq !== seenOutcome) {
-      state.reaction = { outcome: outcome.outcome, title: outcome.title, at: Date.now() };
+      state.reaction = { outcome: outcome.outcome, title: outcome.title, expression: outcome.expression, at: Date.now() };
       lastConversationId = outcome.conversationId;
     }
     seenOutcome = outcome?.seq ?? 0;

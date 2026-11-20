@@ -17,11 +17,15 @@ function quote(title) {
 export function avatarMood({ activity, reaction, interaction, pettedAt = 0, hovering = false, lastActiveAt = 0 }, now) {
   if (activity?.state === 'waiting') return { pose: 'alert', bubble: { text: 'Needs you!', detail: `Waiting for your approval in ${quote(activity.title)}`, sticky: true } };
   if (now - pettedAt < PETTED_MS) return { pose: 'petted', bubble: null };
+  // An avatar another agent turned to looks up even from its work.
+  if (interaction?.priority && now < interaction.until) return interaction;
   if (activity?.state === 'working') return { pose: 'working', bubble: { text: 'Working…', detail: `Working on ${quote(activity.title)}`, sticky: false } };
   if (reaction && now - reaction.at < REACTION_MS) {
-    return reaction.outcome === 'failed'
-      ? { pose: 'failed', bubble: { text: 'It failed…', detail: `Something went wrong in ${quote(reaction.title)}`, sticky: false } }
-      : { pose: 'done', bubble: { text: 'Done!', detail: `Finished in ${quote(reaction.title)}`, sticky: false } };
+    if (reaction.outcome === 'failed') return { pose: 'failed', bubble: { text: 'It failed…', detail: `Something went wrong in ${quote(reaction.title)}`, sticky: false } };
+    // The agent may have chosen its own look, move, mark and words for this reply.
+    const chosen = reaction.expression || {};
+    return { pose: chosen.pose || 'done', ...(chosen.motion ? { motion: chosen.motion } : {}), ...(chosen.mark ? { mark: chosen.mark } : {}),
+      bubble: { text: chosen.say || 'Done!', detail: `Finished in ${quote(reaction.title)}${chosen.say ? `: ${chosen.say}` : ''}`, sticky: false } };
   }
   if (interaction && now < interaction.until) return interaction;
   if (hovering) return { pose: 'greeting', bubble: null };

@@ -75,14 +75,32 @@ body[data-pose="working"] .dots, body[data-pose="alert"] .badge, body[data-pose=
 .snore i:nth-child(3) { font-size: 17px; animation-delay: 1.6s; }
 @keyframes float { from { transform: translateY(6px); opacity: 0; } 30% { opacity: 1; } to { transform: translateY(-10px); opacity: 0; } }
 
+/* An emoji the agent chose, or one that answers another avatar. It replaces the pose's own mark. */
+.mark { font: 20px/1 "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif; text-shadow: 0 0 2px #fff, 0 0 2px #fff; animation: mark-in .35s ease-out, pulse 1.4s ease-in-out .35s infinite; }
+body[data-marked] .effect { display: none; }
+body[data-marked] .effect.mark { display: flex; }
+@keyframes mark-in { from { transform: translateY(8px) scale(.4); opacity: 0; } }
+
 /* Lean toward the other window without flipping the character's artwork. */
 body[data-scene="listen"] .sprite { animation: peer-listen 1.1s ease-in-out infinite; }
 body[data-scene="wave"] .sprite { animation: peer-wave .8s ease-in-out infinite; }
 body[data-scene="cheer"] .sprite { animation: hop .65s ease-out infinite; }
+/* Moves an agent may choose for its own avatar (MOVES in src/pet-expressions.js). */
+body[data-scene="hop"] .sprite { animation: hop .65s ease-out infinite; }
+body[data-scene="nod"] .sprite { animation: nod .7s ease-in-out infinite; }
+body[data-scene="shake"] .sprite { animation: shake .45s ease-in-out infinite; }
+body[data-scene="wiggle"] .sprite { animation: wiggle .4s ease-in-out infinite; }
+body[data-scene="sway"] .sprite { animation: sway .9s ease-in-out infinite; }
+body[data-scene="bob"] .sprite { animation: bob 1s ease-in-out infinite; }
+body[data-scene="droop"] .sprite { animation: droop 2.6s ease-in-out infinite; }
+body[data-scene="squish"] .sprite { animation: squish .5s ease-in-out infinite; }
+@keyframes nod { 50% { transform: translateY(2%) scaleY(.97); } }
+@keyframes shake { 25% { transform: translateX(-3%); } 75% { transform: translateX(3%); } }
+@keyframes wiggle { 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
 @keyframes peer-listen { 50% { transform: rotate(calc(var(--peer-direction) * 2deg)) scaleY(.98); } }
 @keyframes peer-wave { 25%, 75% { transform: rotate(calc(var(--peer-direction) * 2deg)) translateY(-2%); } }
 
 @media (prefers-reduced-motion: reduce) {
-  .sprite, .effect i, .badge, .bubble { animation: none !important; }
+  .sprite, .effect i, .badge, .mark, .bubble { animation: none !important; }
   .snore i, .hearts i { opacity: 1; }
 }
