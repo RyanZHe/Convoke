@@ -239,12 +239,27 @@ test('an Antigravity turn can ask for a longer deadline than chat replies', asyn
   assert.deepEqual(deadlines, [180000, 12 * 60000]);
 }));
 
+test('Antigravity preserves the reply timeout phase after sanitizing the error', async () => fixture(async ({ root, runtime }) => {
+  let closed = false;
+  const service = createAntigravity({ root, openAcpImpl: () => ({
+    async request(method) {
+      if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
+      if (method === 'session/new') return session;
+      if (method === 'session/prompt') throw Object.assign(new Error('Antigravity timed out waiting for a reply.'), { code: ACP_TIMEOUT, method });
+      return {};
+    },
+    async close() { closed = true; },
+  }) });
+  await assert.rejects(service.run({ runtime, messages: [] }), { code: ACP_TIMEOUT, method: 'session/prompt' });
+  assert.equal(closed, true);
+}));
+
 test('ACP reply timeouts identify the pending phase', async () => fixture(async ({ root }) => {
   const rpc = openAcp({ executablePath: process.execPath, cwd: root, env: process.env, timeoutMs: 100,
     spawnImpl: (fileName, args, options) => spawn(fileName, ['-e', 'process.stdin.resume()'], options) });
   try {
     await assert.rejects(rpc.request('session/prompt'), {
-      code: ACP_TIMEOUT, message: 'Antigravity timed out waiting for a reply. Retry the agent or try a shorter request.',
+      code: ACP_TIMEOUT, method: 'session/prompt', message: 'Antigravity timed out waiting for a reply. Retry the agent or try a shorter request.',
     });
   } finally { await rpc.close(); }
 }));

@@ -268,7 +268,8 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
           if (phase === 'comparison' && saved) saved.model = candidate.model;
           return { ...result, requestedModel: result.requestedModel || candidate.model };
         } catch (error) {
-          if (signal?.aborted || !synthesisUnavailable(error)) throw error;
+          const replyTimedOut = initial.id === 'antigravity' && error.code === ACP_TIMEOUT && error.method === 'session/prompt';
+          if (signal?.aborted || !(synthesisUnavailable(error) || replyTimedOut)) throw error;
           lastError = error;
         }
       }
