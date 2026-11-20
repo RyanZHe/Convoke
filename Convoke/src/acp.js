@@ -37,7 +37,7 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
   const timedOut = () => {
     const method = pending.values().next().value?.method;
     const message = timeoutMessages[method] || 'Antigravity timed out. Retry the request.';
-    fail(Object.assign(new Error(message), { code: ACP_TIMEOUT }));
+    fail(Object.assign(new Error(message), { code: ACP_TIMEOUT, method }));
   };
   let deadlineAt = Date.now() + timeoutMs;
   let deadline = setTimeout(timedOut, timeoutMs);

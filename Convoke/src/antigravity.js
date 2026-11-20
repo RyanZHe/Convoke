@@ -271,7 +271,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         return { content: content.length > 10000 ? content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : content, usage, model, sessionId, requestedModel: runtime.model || null, runtimeId: 'antigravity', runtimeName: 'Antigravity', activity: finalizeActivity(activity) };
       } catch (error) {
         const safe = new Error(safeError(error));
-        if (error.code === ACP_TIMEOUT) safe.code = ACP_TIMEOUT;
+        if (error.code === ACP_TIMEOUT) { safe.code = ACP_TIMEOUT; safe.method = error.method; }
         safe.activity = activity;
         throw safe;
       }
