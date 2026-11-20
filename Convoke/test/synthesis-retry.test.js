@@ -1,6 +1,7 @@
 ﻿import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../src/server.js';
+import { ACP_TIMEOUT } from '../src/acp.js';
 
 async function fixture(t) {
   const calls = [];
@@ -16,6 +17,7 @@ async function fixture(t) {
       calls.push(options);
       if (block) await block(options);
       const failed = failure?.(options);
+      if (failed instanceof Error) throw failed;
       if (failed) throw new Error(typeof failed === 'string' ? failed : 'Temporary failure');
       return { content: `Answer ${calls.length}`, runtimeId: options.runtime.id, runtimeName: options.runtime.name };
     },
@@ -63,6 +65,28 @@ test('Gemini refresh picks upgraded models and falls back through advertised fam
   assert.deepEqual(calls.filter(call => call.runtime.id === 'antigravity').map(call => call.runtime.model), ['gemini-neon', 'gemini-argon', 'gemini-hydrogen']);
   assert.equal(answer('local:antigravity').kind, 'comparison');
   assert.equal(store.data.messages[0].synthesisConfig.participants.find(runtime => runtime.id === 'antigravity').model, 'gemini-hydrogen');
+});
+
+test('an Antigravity timeout lets synthesis finish using saved peer answers', async t => {
+  const { calls, runtimes, catalogs, post, retry, answer, fail } = await fixture(t);
+  runtimes.push({ id: 'antigravity', name: 'Antigravity', enabled: true, installed: true, executablePath: process.execPath });
+  catalogs.antigravity = [{ id: 'gemini-neon' }, { id: 'gemini-argon' }];
+  fail(({ runtime }) => runtime.id === 'antigravity'
+    && Object.assign(new Error('Antigravity timed out waiting for a reply.'), { code: ACP_TIMEOUT }));
+  assert.equal((await post('messages', { body: 'Prompt', mode: 'fusion' })).status, 200);
+  const timedOut = answer('local:antigravity');
+  assert.equal(timedOut.kind, 'error');
+  assert.equal(timedOut.synthesisUnavailable, true);
+  assert.deepEqual(calls.filter(call => call.runtime.id === 'antigravity').map(call => call.runtime.model), ['gemini-neon']);
+  assert.equal(answer('fusion').kind, 'fusion');
+  assert.doesNotMatch(calls.at(-1).messages[1].content, /Antigravity|timed out/);
+  assert.equal((await retry(answer('fusion'))).status, 200);
+  assert.deepEqual(answer('local:antigravity'), timedOut);
+  assert.equal(calls.filter(call => call.runtime.id === 'antigravity').length, 1);
+  fail(null);
+  assert.equal((await retry(timedOut)).status, 200);
+  assert.equal(answer('local:antigravity').kind, 'comparison');
+  assert.match(calls.at(-1).messages[1].content, /Antigravity:/);
 });
 
 test('individual synthesis retry preserves peers, model choices, original context and later turns', async t => {

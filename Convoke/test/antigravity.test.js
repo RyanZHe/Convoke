@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { openAcp } from '../src/acp.js';
+import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
 import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile } from '../src/antigravity.js';
 import { installAntigravity, runtimeMembers, installedAntigravity, acpFilename, harnessFilename } from '../src/antigravity-install.js';
 import { detectRuntimes } from '../src/runtimes.js';
@@ -237,6 +237,16 @@ test('an Antigravity turn can ask for a longer deadline than chat replies', asyn
   await service.run({ runtime, messages: [] });
   await service.run({ runtime, messages: [], timeoutMs: 12 * 60000 });
   assert.deepEqual(deadlines, [180000, 12 * 60000]);
+}));
+
+test('ACP reply timeouts identify the pending phase', async () => fixture(async ({ root }) => {
+  const rpc = openAcp({ executablePath: process.execPath, cwd: root, env: process.env, timeoutMs: 100,
+    spawnImpl: (fileName, args, options) => spawn(fileName, ['-e', 'process.stdin.resume()'], options) });
+  try {
+    await assert.rejects(rpc.request('session/prompt'), {
+      code: ACP_TIMEOUT, message: 'Antigravity timed out waiting for a reply. Retry the agent or try a shorter request.',
+    });
+  } finally { await rpc.close(); }
 }));
 
 test('ACP turn deadline pauses while a permission request waits for the user', async () => fixture(async ({ root }) => {

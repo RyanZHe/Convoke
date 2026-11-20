@@ -1,5 +1,15 @@
 import { spawn } from 'node:child_process';
 
+export const ACP_TIMEOUT = 'CONVOKE_ANTIGRAVITY_TIMEOUT';
+
+const timeoutMessages = {
+  initialize: 'Antigravity timed out starting its ACP runtime. Check the runtime in Settings and retry.',
+  authenticate: 'Antigravity timed out verifying sign-in. Check sign-in in Settings and retry.',
+  'session/new': 'Antigravity timed out opening a session. Retry the request.',
+  'session/resume': 'Antigravity timed out resuming its session. Retry the request.',
+  'session/prompt': 'Antigravity timed out waiting for a reply. Retry the agent or try a shorter request.',
+};
+
 // ACP uses newline-delimited JSON-RPC over stdio, with requests in both directions.
 export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn, signal, timeoutMs = 180000, maxBytes = 2 * 1024 * 1024, onUpdate, onAuthorizationUrl, onPermission = () => ({ outcome: { outcome: 'cancelled' } }) }) {
   const child = spawnImpl(executablePath, args, { cwd, env, shell: false, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
@@ -24,7 +34,11 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
     }
   }
   function abort() { fail(new Error('Antigravity request cancelled.')); }
-  const timedOut = () => fail(new Error('Antigravity timed out. Check sign-in in Settings and retry.'));
+  const timedOut = () => {
+    const method = pending.values().next().value?.method;
+    const message = timeoutMessages[method] || 'Antigravity timed out. Retry the request.';
+    fail(Object.assign(new Error(message), { code: ACP_TIMEOUT }));
+  };
   let deadlineAt = Date.now() + timeoutMs;
   let deadline = setTimeout(timedOut, timeoutMs);
   // Time spent waiting for the user's permission answer does not count toward the turn deadline.
@@ -94,7 +108,7 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
     request(method, params = {}) {
       if (closed) return Promise.reject(stopped);
       const id = ++sequence;
-      return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); send({ id, method, params }); });
+      return new Promise((resolve, reject) => { pending.set(id, { method, resolve, reject }); send({ id, method, params }); });
     },
     notify(method, params) { send({ method, params }); },
     async close() { fail(new Error('Antigravity connection closed.')); await exited; },

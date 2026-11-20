@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { openAcp } from './acp.js';
+import { ACP_TIMEOUT, openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
 import { installAntigravity, installedAntigravity, harnessFilename } from './antigravity-install.js';
 import { createAntigravityQuotaReader } from './native-quota.js';
@@ -269,7 +269,12 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         if (result.usage) usage = result.usage;
         if (result.stopReason !== 'end_turn' || !content.trim()) throw new Error(`Antigravity did not complete its answer (${result.stopReason || 'unknown reason'}).`);
         return { content: content.length > 10000 ? content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : content, usage, model, sessionId, requestedModel: runtime.model || null, runtimeId: 'antigravity', runtimeName: 'Antigravity', activity: finalizeActivity(activity) };
-      } catch (error) { const safe = new Error(safeError(error)); safe.activity = activity; throw safe; }
+      } catch (error) {
+        const safe = new Error(safeError(error));
+        if (error.code === ACP_TIMEOUT) safe.code = ACP_TIMEOUT;
+        safe.activity = activity;
+        throw safe;
+      }
       finally { await client.close(); }
     },
     async close() { if (operation) operation.controller.abort(); await Promise.all([...connections].map(client => client.close())); if (operation) await operation.promise; },
