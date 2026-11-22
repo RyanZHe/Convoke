@@ -1,3 +1,5 @@
+import { usagePacing } from './usage-pacing.js';
+
 // Resolve presets only against installed agents and discovered model IDs.
 export const MODEL_PRESETS = [
   { label: 'Light', effort: 'low', description: 'For quick questions and everyday tasks.', models: [['codex', /sol/i], ['claude', /haiku/i], ['cursor-agent', /composer/i]] },
@@ -25,30 +27,68 @@ export function routePreset(presets, text, route = routePrompt) {
   return [...presets.keys()].sort((a, b) => Math.abs(a - want) - Math.abs(b - want) || a - b).map(index => presets[index]).find(Boolean) || null;
 }
 
-export function resolveModelPresets(runtimes, catalogs, { project = false } = {}) {
+export function resolveModelPresets(runtimes, catalogs, { project = false, planUsage = null, now = Date.now() } = {}) {
   const enabled = runtimes.filter(runtime => runtime.enabled
     && (!project || ['codex', 'claude'].includes(runtime.id))
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0));
-  return MODEL_PRESETS.map(preset => {
-    for (const [id, pattern] of preset.models) {
+  const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
+  const paceCache = hasUsage ? new Map() : null;
+  return MODEL_PRESETS.map((preset, presetIndex) => {
+    const matches = [];
+    for (const [rank, [id, pattern]] of preset.models.entries()) {
       if (!enabled.some(runtime => runtime.id === id)) continue;
       const candidates = (catalogs[id] || []).filter(model => pattern.test(model.label + ' ' + model.id));
-      const choice = id === 'cursor-agent'
-        ? candidates.find(model => !model.fast && (model.effort === preset.effort || preset.label === 'Light' && model.effort === ''))
-        : candidates[0];
-      if (choice) return { ...preset, runtimeId: id, model: choice.id, effort: id === 'cursor-agent' ? '' : preset.effort };
+      for (const candidate of candidates) {
+        if (id === 'cursor-agent' && (candidate.fast || !(candidate.effort === preset.effort || preset.label === 'Light' && candidate.effort === ''))) continue;
+        const pacing = hasUsage ? candidatePacing(planUsage, id, candidate.id, now, paceCache) : null;
+        if (pacing?.exhausted) continue;
+        matches.push({ runtimeId: id, model: candidate.id, effort: id === 'cursor-agent' ? '' : preset.effort, pacing, rank });
+        break;
+      }
+    }
+    if (matches.length) {
+      let chosen = matches[0];
+      if (hasUsage && matches.length > 1) {
+        let bestScore = -Infinity;
+        for (const match of matches) {
+          const score = -match.rank * 0.12 + pacingAdjustment(match.pacing, presetIndex);
+          if (score > bestScore + 1e-9) { bestScore = score; chosen = match; }
+        }
+      }
+      const fact = pacingFact(chosen.pacing);
+      return {
+        ...preset,
+        runtimeId: chosen.runtimeId,
+        model: chosen.model,
+        effort: chosen.effort,
+        ...(fact ? { description: `${preset.description} (${fact}).` } : {}),
+        ...(chosen.pacing ? { pacing: chosen.pacing } : {}),
+      };
     }
     // Without a matching catalog family, use an agent's real default and set its thinking level.
     const runtime = ['codex', 'claude', 'antigravity'].map(id => enabled.find(runtime => runtime.id === id)).find(runtime => {
       if (!runtime) return false;
-      if (!Array.isArray(runtime.allowedModels)) return true;
-      return Boolean((runtime.model && runtime.allowedModels.includes(runtime.model)) || catalogs[runtime.id]?.[0]?.id);
+      const fallbackModel = Array.isArray(runtime.allowedModels)
+        ? (runtime.model && runtime.allowedModels.includes(runtime.model) ? runtime.model : catalogs[runtime.id]?.[0]?.id || '')
+        : (runtime.model || '');
+      if (Array.isArray(runtime.allowedModels) && !fallbackModel) return false;
+      if (hasUsage && candidatePacing(planUsage, runtime.id, fallbackModel, now, paceCache)?.exhausted) return false;
+      return true;
     });
     if (!runtime) return null;
     const model = Array.isArray(runtime.allowedModels)
       ? (runtime.model && runtime.allowedModels.includes(runtime.model) ? runtime.model : catalogs[runtime.id]?.[0]?.id || '')
       : (runtime.model || '');
-    return { ...preset, runtimeId: runtime.id, model, effort: runtime.id === 'antigravity' ? '' : preset.effort };
+    const pacing = hasUsage ? candidatePacing(planUsage, runtime.id, model, now, paceCache) : null;
+    const fact = pacingFact(pacing);
+    return {
+      ...preset,
+      runtimeId: runtime.id,
+      model,
+      effort: runtime.id === 'antigravity' ? '' : preset.effort,
+      ...(fact ? { description: `${preset.description} (${fact}).` } : {}),
+      ...(pacing ? { pacing } : {}),
+    };
   });
 }
 
@@ -114,10 +154,109 @@ function quality(entry, score) {
   return known(value) ? { name: score, value } : { name: 'intelligence', value: entry.intelligence };
 }
 // Scale values across the candidates to 0–1. Unknown values sit in the middle.
-function normalizer(values) {
+// minSpan keeps small score gaps between close frontier models from outweighing quota pacing.
+function normalizer(values, minSpan = 0) {
   const present = values.filter(known);
   const min = Math.min(...present), max = Math.max(...present);
-  return value => !known(value) ? 0.5 : max === min ? 1 : (value - min) / (max - min);
+  const span = Math.max(max - min, minSpan);
+  return value => !known(value) ? 0.5 : max === min ? 1 : (value - min) / span;
+}
+
+const GENERIC_CODEX_TOKENS = new Set(['codex', 'gpt', 'openai', 'limit', 'usage']);
+function windowApplies(runtimeId, model, window) {
+  const id = String(window.id || '').toLowerCase();
+  const label = String(window.label || '').toLowerCase();
+  const bucket = String(window.bucket || '').toLowerCase();
+  const m = String(model || '').toLowerCase();
+  if (runtimeId === 'claude') {
+    const text = `${id} ${label}`;
+    if (/\bcowork\b/.test(text)) return false;
+    const family = text.match(/\b(opus|sonnet|haiku|fable)\b/)?.[1];
+    return !family || !m || m.includes(family);
+  }
+  if (runtimeId === 'cursor-agent') {
+    if (!m) return true;
+    const isApiPool = id === 'api' || id === 'apipercentused' || label.includes('api models');
+    const isAutoPool = id === 'auto' || id === 'autopercentused' || label.includes('monthly auto');
+    const usesIncludedPool = /(?:^|[^a-z])(?:grok|composer|auto)(?:[^a-z]|$)/i.test(m);
+    if (usesIncludedPool && isApiPool) return false;
+    if (!usesIncludedPool && isAutoPool) return false;
+    return true;
+  }
+  if (runtimeId === 'antigravity') {
+    if (!m) return true;
+    if (id.startsWith('3p-') || (bucket.includes('claude') && bucket.includes('gpt'))) return /claude|opus|sonnet|haiku|fable|gpt|codex/.test(m);
+    if (id.startsWith('claude-') || bucket === 'claude') return /claude|opus|sonnet|haiku|fable/.test(m);
+    if (id.startsWith('gpt-') || bucket === 'gpt') return /gpt|codex/.test(m);
+    const tierMatch = id.match(/^gemini-(argon|carbon|neon|hydrogen)\b/) || bucket.match(/\b(argon|carbon|neon|hydrogen)\b/);
+    if (tierMatch) return m.includes(tierMatch[1]);
+    if (id.startsWith('gemini') || bucket.includes('gemini')) return m.includes('gemini') || /neon|argon|hydrogen|flash|pro/.test(m);
+    return true;
+  }
+  if (runtimeId === 'codex') {
+    if (!m || !bucket || bucket === 'codex' || id.startsWith('codex-')) return true;
+    const tokens = bucket.split(/[^a-z0-9.]+/).filter(token => token && !GENERIC_CODEX_TOKENS.has(token));
+    return !tokens.length || tokens.every(token => m.includes(token));
+  }
+  return true;
+}
+
+const PACE_WEIGHTS = [0.35, 0.28, 0.20, 0.12];
+function pacingAdjustment(pacing, tier) {
+  if (!pacing || !Number.isFinite(pacing.pressure)) return 0;
+  const weight = PACE_WEIGHTS[tier] ?? PACE_WEIGHTS[1];
+  const p = pacing.pressure;
+  return p > 0 ? -weight * Math.min(1, p / 50) : weight * 0.6 * Math.min(1, -p / 50);
+}
+function pacingFact(pacing) {
+  if (!pacing) return '';
+  if (pacing.difference !== null) {
+    const delta = Math.round(Math.abs(pacing.difference));
+    return delta < 1 ? `on ${pacing.label} pace` : `${delta}% ${pacing.difference > 0 ? 'above' : 'below'} ${pacing.label} pace`;
+  }
+  if (pacing.usedPercent !== null && pacing.usedPercent > 80) {
+    const label = /quota$/i.test(pacing.label) ? pacing.label : `${pacing.label} quota`;
+    return `${Math.round(100 - pacing.usedPercent)}% ${label} left`;
+  }
+  return '';
+}
+
+// Summarizes the most constrained applicable quota window for a provider/model candidate.
+export function candidatePacing(planUsage, runtimeId, model = '', now = Date.now(), paceCache = null) {
+  const agent = Array.isArray(planUsage) ? planUsage.find(item => item?.runtimeId === runtimeId) : null;
+  if (!agent || agent.stale || !Array.isArray(agent.windows) || !agent.windows.length) return null;
+  const windows = agent.windows.filter(window => window && windowApplies(runtimeId, model, window));
+  if (!windows.length) return null;
+  const cached = window => {
+    if (!paceCache) return usagePacing(window, now);
+    if (paceCache.has(window)) return paceCache.get(window);
+    const result = usagePacing(window, now);
+    paceCache.set(window, result);
+    return result;
+  };
+  const rejected = windows.find(window => window.limitStatus === 'rejected' || (Number.isFinite(window.usedPercent) && window.usedPercent >= 98));
+  if (rejected) return { exhausted: true, pressure: 100, difference: null, usedPercent: 100, status: 'Exhausted', label: rejected.label || 'Usage' };
+  let worst = null;
+  for (const window of windows) {
+    const pace = cached(window);
+    const used = Number.isFinite(window.usedPercent) ? Math.max(0, Math.min(100, window.usedPercent)) : null;
+    if (!pace && used === null) continue;
+    // Untouched 0% windows without a reset timer stay neutral; high unpaced usage still adds pressure.
+    const diff = pace ? pace.difference : (used > 50 ? used - 50 : 0);
+    const nearLimit = used !== null && used > 80 ? (used - 80) * 2.5 : -Infinity;
+    const pressure = Math.max(-100, Math.min(100, Math.max(diff, nearLimit)));
+    if (!worst || pressure > worst.pressure) {
+      worst = {
+        exhausted: false,
+        pressure,
+        difference: pace ? pace.difference : null,
+        usedPercent: used,
+        status: pace ? pace.status : (used !== null && used > 80 ? 'Low quota' : 'On pace'),
+        label: window.label || 'Usage',
+      };
+    }
+  }
+  return worst;
 }
 
 // One choice per catalog model that has scores. Cursor encodes thinking level in the model ID, so pick
@@ -135,8 +274,8 @@ function candidatesFor(runtime, catalog, scores, tier) {
 }
 
 // The model Auto sends this draft to, or null when no usable model has scores (Auto then uses presets).
-// `exhausted` lists agents whose plan limit is reached; `webSearchAgents` limits the choice when Web search is on.
-export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [] }) {
+// `exhausted` lists agents whose plan limit is reached; `planUsage` supplies per-window quota pacing.
+export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [], planUsage = null, now = Date.now() }) {
   if (!benchmarks || !Object.keys(benchmarks).length) return null;
   const { category, tier } = classifyPrompt(text, { project, webSearch });
   const profile = WORK_CATEGORIES[category];
@@ -145,27 +284,39 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
     && (!project || ['codex', 'claude'].includes(runtime.id))
     && (!webSearch || !webSearchAgents || webSearchAgents.includes(runtime.id))
     && !exhausted.includes(runtime.id));
-  const candidates = usable.flatMap(runtime => candidatesFor(runtime, catalogs[runtime.id] || [], benchmarks[runtime.id], tier));
+  const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
+  const paceCache = hasUsage ? new Map() : null;
+  const candidates = usable
+    .flatMap(runtime => candidatesFor(runtime, catalogs[runtime.id] || [], benchmarks[runtime.id], tier))
+    .map(item => ({ ...item, pacing: hasUsage ? candidatePacing(planUsage, item.runtimeId, item.model, now, paceCache) : null }))
+    .filter(item => !item.pacing?.exhausted);
   if (!candidates.length) return null;
   // Harder work leans on quality; light work leans on speed and price.
   const shift = (tier - 1) * 0.1;
   const weights = { quality: Math.max(0.05, profile.quality + shift), speed: Math.max(0, profile.speed - shift / 2), cost: Math.max(0, profile.cost - shift / 2) };
-  const q = normalizer(candidates.map(item => quality(item.entry, profile.score).value));
+  const qualities = candidates.map(item => quality(item.entry, profile.score).value);
+  const maxQuality = Math.max(0, ...qualities.filter(known));
+  const q = normalizer(qualities, maxQuality > 1 ? 20 : 0.2);
   const tps = normalizer(candidates.map(item => item.entry.outputSpeed));
   const wait = normalizer(candidates.map(item => item.entry.firstToken));
   const price = normalizer(candidates.map(item => blendedPrice(item.entry)));
   let best = null;
   for (const item of candidates) {
     const speed = (tps(item.entry.outputSpeed) + 1 - wait(item.entry.firstToken)) / 2;
-    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(blendedPrice(item.entry));
+    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(blendedPrice(item.entry)) + pacingAdjustment(item.pacing, tier);
     if (!best || value > best.value + 1e-9) best = { ...item, value };
   }
   const { entry } = best;
   const score = quality(entry, profile.score);
   const cost = blendedPrice(entry);
-  const facts = [`${score.name} score ${Math.round(score.value)}`, entry.outputSpeed ? `${Math.round(entry.outputSpeed)} tokens/s` : '', cost !== null ? `$${cost.toFixed(2)} per million tokens` : ''].filter(Boolean);
+  const facts = [
+    `${score.name} score ${Math.round(score.value)}`,
+    entry.outputSpeed ? `${Math.round(entry.outputSpeed)} tokens/s` : '',
+    cost !== null ? `$${cost.toFixed(2)} per million tokens` : '',
+    pacingFact(best.pacing),
+  ].filter(Boolean);
   return {
-    label: profile.label, category, tier, runtimeId: best.runtimeId, model: best.model, effort: best.effort, benchmark: entry.name,
+    label: profile.label, category, tier, runtimeId: best.runtimeId, model: best.model, effort: best.effort, benchmark: entry.name, pacing: best.pacing || null,
     description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.`,
   };
 }

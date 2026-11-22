@@ -548,6 +548,7 @@ function loadPlanUsage(refresh = false) {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
       if (generation !== usageGeneration) return;
       planUsage = result.agents; renderPlanUsage(); setUsageLimits(planUsage);
+      if (state && !roomBusy() && autoRoute()) renderSinglePicker();
       $('planUsageUpdated').hidden = true;
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     } catch { $('planUsageUpdated').hidden = false; $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; setUsageLimits(planUsage, { error: 'Could not check plan limits. Try Refresh.' }); }
@@ -588,12 +589,8 @@ function autoRoute() {
   if (!state || multiAgent() || autoRouteSelections[room()?.id] !== true) return null;
   const text = $('draft').value;
   // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
-  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchOn(), webSearchAgents: WEB_SEARCH_AGENTS, exhausted: exhaustedAgents() })
-    || routePreset(modelPresets(), text);
-}
-// Agents whose plan limit is reached, so Auto sends elsewhere.
-function exhaustedAgents() {
-  return planUsage.filter(agent => !agent.stale && agent.windows?.some(window => window?.limitStatus === 'rejected' || (Number.isFinite(window?.usedPercent) && window.usedPercent >= 98))).map(agent => agent.runtimeId);
+  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchOn(), webSearchAgents: WEB_SEARCH_AGENTS, planUsage })
+    || routePreset(resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies(), planUsage }), text);
 }
 function chatEffort(id, roomId = room()?.id) {
   if (!id || !THINKING_LEVELS[id]) return '';
