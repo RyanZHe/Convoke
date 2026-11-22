@@ -379,10 +379,15 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.getElementById('previewClose').click();
       if (!tab.hidden || tab.getAttribute('aria-selected') === 'true') throw new Error('Preview tab did not close');
       if (innerWidth >= 1300 && panelWidth() >= 560) throw new Error('Right panel stayed widened after closing the preview');
-      // Later checks expect only the two original conversations; the next state update drops this one.
+      // Later checks expect only the two original conversations; live state updates drop this one.
       const removed = await fetch('/api/conversations/smoke-artifacts', { method: 'DELETE' });
       if (!removed.ok) throw new Error('Could not remove the preview conversation');
-      (document.querySelector('[data-room-id="' + previous + '"]') || document.getElementById('newChat')).click();
+      const dropDeadline = Date.now() + 2000;
+      while (document.querySelector('[data-room-id="smoke-artifacts"]') && Date.now() < dropDeadline) await frame();
+      ((previous && previous !== 'smoke-artifacts' && document.querySelector('[data-room-id="' + previous + '"]'))
+        || document.querySelector('[data-room-id="smoke-room"]')
+        || document.querySelector('#roomList button')
+        || document.getElementById('newChat')).click();
       await frame();
     })()`);
     console.log('Code highlighting, table sorting and sandboxed preview checks passed');
@@ -398,6 +403,7 @@ Also \(x_i^2\) and \[y = x + 1\].
         }
         if (sample.querySelector('script,img,[onerror],[style],[id],a[href^="javascript:"]')) throw new Error('Unsafe message HTML survived');
         if (!sample.querySelector('pre code').textContent.includes('<b>code</b>')) throw new Error('Code escaping failed');
+        document.getElementById('chatPage').classList.remove('is-empty');
         messages.replaceChildren();
         for (let i = 0; i < 35; i++) {
           const article = document.createElement('article'); article.className = 'message';

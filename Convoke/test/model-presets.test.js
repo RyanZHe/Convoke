@@ -64,3 +64,14 @@ test('routePrompt scales the preset with the difficulty of the request', () => {
   assert.equal(routePrompt('Give me a thorough summary of this'), 2);
   assert.equal(routePrompt('Do a thorough audit of the payment flow and design a migration plan'), 3);
 });
+
+test('presets exclude runtimes with empty allowedModels and restrict fallback to allowedModels', () => {
+  const runtimes = [
+    { id: 'codex', enabled: true, model: 'disallowed-model', allowedModels: ['allowed-model'] },
+    { id: 'cursor-agent', enabled: true, allowedModels: [] },
+  ];
+  const catalogs = { codex: [{ id: 'allowed-model', label: 'Allowed' }], 'cursor-agent': [] };
+  const presets = resolveModelPresets(runtimes, catalogs);
+  assert.ok(presets.every(preset => preset.runtimeId === 'codex' && preset.model === 'allowed-model'));
+  assert.deepEqual(resolveModelPresets([{ id: 'codex', enabled: true, model: 'm1', allowedModels: [] }], { codex: [] }), [null, null, null, null]);
+});

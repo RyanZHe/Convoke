@@ -1,10 +1,10 @@
-import { enhanceMessage, renderStarred } from './message-features.js';
+import { enhanceMessage, renderStarred, renderReactionBar } from './message-features.js';
 import './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
-import { MODEL_PRESETS, resolveModelPresets, routePreset } from './model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
@@ -12,6 +12,8 @@ import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSo
 import { filterConversations } from './conversation-search.js';
 import { installConversationDragDrop } from './conversation-drag.js';
 import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles } from './attachments.js';
+import { installMentionAutocomplete } from './mention-autocomplete.js';
+import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -38,9 +40,21 @@ let currentMode = 'ask';
 // Compare and Discuss both send to a chosen list of agents, each with its own model.
 const multiAgent = () => currentMode === 'compare' || currentMode === 'discuss';
 const MENTION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
+// Concurrency is tracked per conversation so other chats and New Chat remain usable while an agent replies.
+const activeRuns = new Map();
+const messageQueues = new Map();
+const composerReplyTo = new Map();
+let mentionController = null;
+let threadFindOpen = false;
+let threadFindQuery = '';
+let threadFindMarks = [];
+let threadFindIndex = -1;
+const roomOperation = (id = room()?.id) => id && id !== DRAFT_ID ? state?.operations?.find(operation => operation.conversationId === id) : null;
+const roomBusy = (id = room()?.id) => Boolean(id && id !== DRAFT_ID && (activeRuns.has(id) || roomOperation(id)));
+const anyRunning = () => activeRuns.size > 0 || Boolean(state?.operations?.length);
+const hasComposerContent = () => $('draft').value.trim().length > 0 || composerFiles.some(file => file.status === 'ready') || composerQuotes.length > 0;
 // A running discussion keeps the composer open: a new message joins the chat the agents are reading.
-const canInterject = () => busy && currentMode === 'discuss' && Boolean(state?.operations?.some(operation => operation.conversationId === room()?.id && operation.mode === 'discuss' && operation.accepting));
-let busy = false;
+const canInterject = (id = room()?.id) => roomBusy(id) && currentMode === 'discuss' && Boolean(roomOperation(id)?.mode === 'discuss' && roomOperation(id)?.accepting);
 let conversationMutation = false;
 let pendingDeleteId;
 let pendingRenameFolderId = null;
@@ -546,7 +560,7 @@ function loadPlanUsage(refresh = false) {
 }
 
 $('resetAgentMemory').onclick = async () => {
-  if (busy || room().draft) return;
+  if (roomBusy() || room().draft) return;
   try { await request(`/api/conversations/${room().id}/sessions`, { method: 'DELETE' }); toast('The next Ask will start a new agent session.'); }
   catch (error) { toast(error.message); }
 };
@@ -572,7 +586,14 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (
 // The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
 function autoRoute() {
   if (!state || multiAgent() || autoRouteSelections[room()?.id] !== true) return null;
-  return routePreset(modelPresets(), $('draft').value);
+  const text = $('draft').value;
+  // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
+  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchOn(), webSearchAgents: WEB_SEARCH_AGENTS, exhausted: exhaustedAgents() })
+    || routePreset(modelPresets(), text);
+}
+// Agents whose plan limit is reached, so Auto sends elsewhere.
+function exhaustedAgents() {
+  return planUsage.filter(agent => !agent.stale && agent.windows?.some(window => window?.limitStatus === 'rejected' || (Number.isFinite(window?.usedPercent) && window.usedPercent >= 98))).map(agent => agent.runtimeId);
 }
 function chatEffort(id, roomId = room()?.id) {
   if (!id || !THINKING_LEVELS[id]) return '';
@@ -602,6 +623,9 @@ let compareSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('teammates-compare-agents')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareSelections = saved; } catch {}
 let compareModelSelections = {};
 let chatModels = {};
+let discoveredChatModels = {};
+// Artificial Analysis scores for catalog models: { [runtimeId]: { [modelId]: scores } }.
+let chatBenchmarks = {}, benchmarkStatus = null;
 try { const saved = JSON.parse(localStorage.getItem('convoke-compare-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareModelSelections = saved; } catch {}
 const validModelId = value => typeof value === 'string' && value.length <= 150 && (!value || /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value));
 function compareModel(id) {
@@ -623,7 +647,17 @@ function saveCompareModel(id, model) {
 }
 let chatModelDefaults = {};
 async function loadChatModels() {
-  try { ({ models: chatModels, defaults: chatModelDefaults = {} } = await request('/api/chat/models')); if (state && !busy) { renderCompareAgents(); renderSinglePicker(); } }
+  try {
+    const payload = await request('/api/chat/models');
+    chatModels = payload.models || {};
+    discoveredChatModels = payload.discoveredModels || chatModels;
+    chatModelDefaults = payload.defaults || {};
+    chatBenchmarks = payload.benchmarks || {};
+    benchmarkStatus = payload.benchmarkInfo || null;
+    if (state && !roomBusy()) { renderCompareAgents(); renderSinglePicker(); }
+    showBenchmarkSettings(benchmarkStatus);
+    refreshRuntimeModelsSections();
+  }
   catch { /* Each agent still supports a default or a custom model ID. */ }
 }
 // Readable name for a model ID, using the catalog label when the ID is a known alias.
@@ -725,7 +759,7 @@ function webSearchTargets() {
 function renderWebSearchToggle() {
   const toggle = $('webSearchToggle');
   const { supported, unsupported } = webSearchTargets();
-  toggle.disabled = busy || !supported.length;
+  toggle.disabled = roomBusy() || !supported.length;
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
   const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
   toggle.title = !supported.length
@@ -782,9 +816,12 @@ function renderModelSlider() {
   const id = resolvedRuntime()?.id;
   const selected = presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
   const preset = presets[selected];
-  const auto = Boolean(autoRoute());
-  const label = auto ? ['Auto', preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
-  const disabled = busy || !presets.some(Boolean);
+  const routed = autoRoute();
+  const auto = Boolean(routed);
+  const byCategory = Boolean(routed?.category);
+  const label = auto ? ['Auto', byCategory ? routed.label : preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
+  const isBusy = roomBusy();
+  const disabled = isBusy || !presets.some(Boolean);
   $('autoRouteToggle').disabled = disabled;
   $('autoRouteToggle').setAttribute('aria-pressed', String(auto));
   // Auto owns the agent, model, and thinking level, so the manual fields are put away.
@@ -803,19 +840,19 @@ function renderModelSlider() {
   $('singleAgentPicker').dataset.custom = String(!preset);
   $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
-  $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`;
+  $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${byCategory ? routed.description : `${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`}`;
   $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex, Claude, or Antigravity ACP in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
   });
-  if ((busy || currentMode === 'compare') && $('singleAgentPicker').matches(':popover-open')) $('singleAgentPicker').hidePopover();
+  if ((isBusy || currentMode === 'compare') && $('singleAgentPicker').matches(':popover-open')) $('singleAgentPicker').hidePopover();
   positionModelPopover();
 }
 function applyModelPreset(index) {
   const preset = modelPresets()[index];
   const roomId = room()?.id;
-  if (busy || !preset || !roomId) { renderModelSlider(); return; }
+  if (roomBusy() || !preset || !roomId) { renderModelSlider(); return; }
   setAutoRoute(false);
   saveChatRuntime(preset.runtimeId);
   chatModelSelections[roomId] = { ...chatModelSelections[roomId], [chatRuntimeId]: preset.model };
@@ -831,7 +868,7 @@ function setAutoRoute(on) {
   localStorage.setItem('convoke-auto-route', JSON.stringify(autoRouteSelections));
 }
 $('autoRouteToggle').onclick = () => {
-  if (busy) return;
+  if (roomBusy()) return;
   setAutoRoute(!autoRouteSelections[room()?.id]);
   renderCompareAgents(); renderInspector(); renderPlanUsage();
 };
@@ -847,6 +884,7 @@ $('singleAgentPicker').addEventListener('toggle', positionModelPopover);
 $('modelCustomDetails').addEventListener('toggle', positionModelPopover);
 window.addEventListener('resize', positionModelPopover);
 function renderSinglePicker() {
+  const isBusy = roomBusy();
   const runtime = resolvedRuntime();
   const id = runtime?.id;
   // Model: catalog for the resolved agent, plus CLI default and a custom ID.
@@ -859,9 +897,9 @@ function renderSinglePicker() {
   appendModelChoices(select, choices);
   if (id) { const other = child(select, 'option', '', 'Custom model…'); other.value = '__custom__'; }
   select.value = model;
-  select.disabled = busy || !runtime?.enabled;
+  select.disabled = isBusy || !runtime?.enabled;
   if (select.value !== '__custom__') custom.hidden = true;
-  custom.disabled = busy;
+  custom.disabled = isBusy;
   // Thinking: per chat and per agent. Cursor encodes it, and speed, in the model ID instead.
   const effortSelect = $('chatEffort');
   const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(select, model, 'Custom model…');
@@ -870,22 +908,23 @@ function renderSinglePicker() {
     // Hide Thinking when the model has no levels to choose from (e.g. Composer 2.5).
     $('chatEffortField').hidden = !variant || cursorEfforts(variant.base).length < 2;
     fillCursorEffortSelect(effortSelect, variant);
-    effortSelect.disabled = busy || !runtime?.enabled || cursorEfforts(variant?.base).length < 2;
+    effortSelect.disabled = isBusy || !runtime?.enabled || cursorEfforts(variant?.base).length < 2;
   } else {
     $('chatEffortField').hidden = !THINKING_LEVELS[id];
     fillEffortSelect(effortSelect, id);
-    effortSelect.disabled = busy || !runtime?.enabled;
+    effortSelect.disabled = isBusy || !runtime?.enabled;
   }
   $('chatFastField').hidden = !variant;
-  renderSpeedTabs($('chatSpeedTabs'), variant, busy || !runtime?.enabled, saveChatModel);
+  renderSpeedTabs($('chatSpeedTabs'), variant, isBusy || !runtime?.enabled, saveChatModel);
   const effort = chatEffort(id);
   // The composer shows one pill summarizing the choices; clicking it opens the pickers.
   const pill = $('modelPill');
   $('resetAgentMemory').hidden = !state || room().draft || currentMode !== 'ask' || runtime?.capabilities?.persistentSessions === false;
-  $('resetAgentMemory').disabled = busy;
+  $('resetAgentMemory').disabled = isBusy;
+  $('chatRuntime').disabled = isBusy;
   $('modelPillText').textContent = runtime?.enabled ? [autoRoute() ? 'Auto' : '', chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
   pill.title = 'Change agent, model, and thinking level for this chat';
-  pill.disabled = busy;
+  pill.disabled = isBusy;
   pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
   $('chatRuntimeHint').textContent = projectBlocked()
     ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude, or detach the folder.`
@@ -948,23 +987,24 @@ window.addEventListener('resize', () => {
 });
 function renderCompareAgents() {
   if (!room()) return;
+  const isBusy = roomBusy();
   const comparing = multiAgent();
   const discussing = currentMode === 'discuss';
   $('singleAgentPicker').hidden = currentMode !== 'ask';
   $('modelPill').hidden = currentMode !== 'ask';
-  if (currentMode !== 'ask' || busy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
+  if (currentMode !== 'ask' || isBusy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
   renderSinglePicker();
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
   const list = $('compareAgentList');
   const openPanel = list.querySelector(':popover-open');
-  const reopen = comparing && !busy && openPanel?.dataset.room === room().id ? openPanel.dataset.agent : null;
+  const reopen = comparing && !isBusy && openPanel?.dataset.room === room().id ? openPanel.dataset.agent : null;
   list.replaceChildren();
   for (const id of ids) {
     const runtime = chatRuntimes.find(r => r.id === id);
     const chip = child(list, 'div', `compare-agent-chip${runtime?.enabled ? '' : ' unavailable'}`);
     const model = compareModel(id);
-    const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = busy;
+    const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = isBusy;
     const icon = child(tab, 'img', 'company-icon'); icon.alt = '';
     icon.dataset.company = agentCompany(id) || '';
     icon.src = `/icons/${icon.dataset.company}.svg`;
@@ -992,7 +1032,7 @@ function renderCompareAgents() {
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
     modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', antigravity: 'Models supplied by your Antigravity account. Sign in and refresh models in Settings.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
     if (id === 'cursor-agent' && runtime?.transport === 'native') modelSelect.title = 'Models available to the Cursor SDK account. Availability and billing depend on that account.';
-    modelSelect.disabled = busy || !runtime?.enabled;
+    modelSelect.disabled = isBusy || !runtime?.enabled;
     const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(modelSelect, model, 'Custom model (billing varies)…');
     if (!cursorSplit) {
       const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
@@ -1020,12 +1060,12 @@ function renderCompareAgents() {
       const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
       effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', 'Cursor thinking level');
       fillCursorEffortSelect(effortSelect, variant, 'Thinking: ');
-      effortSelect.disabled = busy || !runtime?.enabled;
+      effortSelect.disabled = isBusy || !runtime?.enabled;
       effortSelect.onchange = () => saveCompareModel(id, composeCursorModel(variant.base, effortSelect.value, variant.fast));
     }
     if (variant) {
       const speed = child(identity, 'div', 'speed-tabs compare-speed-tabs'); speed.setAttribute('role', 'group'); speed.setAttribute('aria-label', 'Cursor speed');
-      renderSpeedTabs(speed, variant, busy || !runtime?.enabled, choice => saveCompareModel(id, choice));
+      renderSpeedTabs(speed, variant, isBusy || !runtime?.enabled, choice => saveCompareModel(id, choice));
     }
     const applyCustom = () => {
       const value = customInput.value.trim();
@@ -1042,12 +1082,12 @@ function renderCompareAgents() {
       effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} thinking level`);
       effortSelect.title = 'Thinking level for this agent in this chat.';
       fillEffortSelect(effortSelect, id, 'Thinking: ');
-      effortSelect.disabled = busy || !runtime?.enabled;
+      effortSelect.disabled = isBusy || !runtime?.enabled;
       effortSelect.onchange = () => saveChatEffort(id, effortSelect.value);
     }
     if (id === 'cursor-agent' && runtime?.transport !== 'native') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
-    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = busy;
+    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = isBusy;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
     if (reopen === id) { identity.showPopover(); positionComparePopover(identity); }
@@ -1056,17 +1096,17 @@ function renderCompareAgents() {
   const picker = $('compareAddAgent'); picker.replaceChildren();
   const placeholder = child(picker, 'option', '', available.length ? '+ Add agent…' : 'All available agents added'); placeholder.value = '';
   for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
-  picker.disabled = busy || !available.length;
+  picker.disabled = isBusy || !available.length;
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
   $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
   $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
-  $('sendButton').disabled = busy && !canInterject() || comparing && (ids.length < 2 || missing) || projectBlocked();
+  syncSendButton();
   renderPlanUsage();
 }
-$('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !busy) changeCompareAgents([...compareAgentIds(), id]); };
+$('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !roomBusy()) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
 function createAvatar(id, fallbackText) {
@@ -1125,6 +1165,7 @@ function setRoom(id) {
   if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   if (id !== currentRoomId && artifact) closeArtifact();
+  if (id !== currentRoomId && threadFindOpen) closeThreadFind({ restoreFocus: false });
   saveDraft();
   currentRoomId = id;
   restoreDraft();
@@ -1135,7 +1176,7 @@ function setRoom(id) {
 async function request(url, opts = {}) {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const json = await res.json();
-  if (json.state) state = json.state;
+  if (json.state) state = Array.isArray(json.state.operations) ? json.state : { ...json.state, operations: state?.operations || [] };
   if (!res.ok) throw new Error(json.error || 'Request failed');
   return json;
 }
@@ -1417,7 +1458,7 @@ const thinkingTraceOpen = new Map();
 function thinkingTrace(parent, activity, key, { live = false } = {}) {
   const entries = activity?.entries.filter(entry => entry.kind === 'thinking' && entry.text.trim()) || [];
   if (!entries.length) return;
-  const trace = child(parent, 'details', 'thinking-trace');
+  const trace = child(parent, 'details', `thinking-trace${live ? ' is-live' : ''}`);
   trace.dataset.thinkingKey = key;
   trace.open = thinkingTraceOpen.get(key) ?? live;
   child(trace, 'summary', '', 'Thinking trace');
@@ -1561,14 +1602,18 @@ function renderMessages({ preserveScroll = true } = {}) {
   const roomChanged = renderedRoom !== room()?.id;
   if (roomChanged) { messageCache.clear(); liveMessages.replaceChildren(); renderedRoom = room()?.id; }
   if (!room()) return;
+  const currentRoom = room();
+  const isBusy = roomBusy(currentRoom.id);
   const nextCache = new Map();
-  const items = state.messages.filter(m => m.conversationId === room().id);
-  const operation = state.operations?.find(item => item.conversationId === room().id);
+  const items = state.messages.filter(m => m.conversationId === currentRoom.id);
+  const byId = new Map(items.map(item => [item.id, item]));
+  const operation = state.operations?.find(item => item.conversationId === currentRoom.id);
   const active = operation?.agents || [];
-  const segments = agentSegments(conversationTurns(state.messages, room().id, operation));
+  const segments = agentSegments(conversationTurns(state.messages, currentRoom.id, operation));
   renderAgentSwitches(segments);
   const switchBefore = new Map(segments.slice(1).map((segment, index) => [segment.turns[0].id, switchLabel(segments[index], segment)]));
   const comparisonGroups = new Map();
+  const comparisonFooters = new Map();
   let legacyGroup = null;
   function comparisonGroup(id, ids = []) {
     if (!comparisonGroups.has(id)) {
@@ -1580,10 +1625,22 @@ function renderMessages({ preserveScroll = true } = {}) {
         if (operation?.replyToId === id) typingCard(slot, active.find(a => a.runtimeId === runtimeId) || { runtimeId }, !active.some(a => a.runtimeId === runtimeId));
       }
       comparisonGroups.set(id, { group, slots });
+      const prompt = byId.get(id);
+      const hasFusion = items.some(item => item.replyToId === id && item.senderId === 'fusion');
+      const completedAnswers = items.filter(item => item.replyToId === id && item.kind === 'comparison');
+      if (prompt?.mode === 'compare' && completedAnswers.length >= 1 && !hasFusion && operation?.replyToId !== id && !isBusy && !currentRoom.archivedAt) {
+        const footer = child(messages, 'div', 'comparison-footer');
+        const synth = iconButton('sparkle', 'Synthesize these answers', 'synthesize-compare-button');
+        synth.title = 'Combine these completed answers into one synthesized recommendation';
+        synth.onclick = () => synthesizeComparePrompt(prompt.id);
+        footer.append(synth);
+        comparisonFooters.set(id, footer);
+      }
     }
     return comparisonGroups.get(id);
   }
-  renderHero(!items.length && !active.length && !busy);
+  renderHero(!items.length && !active.length && !isBusy);
+  const lastItem = items.at(-1);
   for (const msg of items) {
     let parent = messages;
     if (msg.senderId === 'you') legacyGroup = null;
@@ -1595,7 +1652,8 @@ function renderMessages({ preserveScroll = true } = {}) {
       parent = slots.get(runtimeId); parent.replaceChildren();
     }
     if (switchBefore.get(msg.id)) child(messages, 'div', 'agent-switch', switchBefore.get(msg.id)).setAttribute('role', 'separator');
-    const signature = JSON.stringify([msg, highlightRevision]);
+    const isLastPaused = Boolean(msg.senderId === 'system' && msg.discussPaused && msg === lastItem && !isBusy && !currentRoom.archivedAt);
+    const signature = JSON.stringify([msg, highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId))]);
     const cached = messageCache.get(msg.id);
     if (cached?.signature === signature) {
       const placeholder = child(parent, 'span', ''); placeholder.reusedNode = cached.node;
@@ -1610,13 +1668,32 @@ function renderMessages({ preserveScroll = true } = {}) {
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
     const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
+    if (msg.kind === 'comparison' && msg.runtimeId && agentCompany(msg.runtimeId)) {
+      const company = agentCompany(msg.runtimeId);
+      const badge = child(heading, 'img', 'company-icon comparison-agent-icon');
+      badge.alt = '';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.dataset.company = company;
+      badge.src = `/icons/${company}.svg`;
+    }
     child(heading, 'span', 'message-name', senderName(msg));
-    child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    const timeNode = child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    if (msg.createdAt) { timeNode.dateTime = msg.createdAt; timeNode.title = new Date(msg.createdAt).toLocaleString(); }
     if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
       const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
+    }
+    if (msg.replyToMessageId) {
+      const target = byId.get(msg.replyToMessageId);
+      const ref = child(inner, 'button', 'reply-ref');
+      ref.type = 'button';
+      const excerptText = target?.body ? String(target.body).replace(/\s+/g, ' ').trim() : 'Original message';
+      const clipped = excerptText.length > 90 ? `${excerptText.slice(0, 89).trimEnd()}…` : excerptText;
+      ref.textContent = `↩ ${target ? senderName(target) : 'Message'}: ${clipped}`;
+      ref.title = 'Jump to referenced message';
+      ref.onclick = () => jumpToMessage(msg.replyToMessageId);
     }
     thinkingTrace(inner, msg.activity, `${msg.replyToId || msg.id}:${msg.runtimeId}:${msg.comparisonId || msg.kind === 'comparison' ? 'comparison' : 'answer'}`);
     if (msg.project) {
@@ -1635,9 +1712,16 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
     if (msg.attachments?.length) renderMessageAttachments(inner, msg.attachments);
     const bubble = msg.body || !msg.attachments?.length ? child(inner, 'div', 'bubble') : null;
-    bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: room().project }), { key: msg.id, onPreview: openArtifact }));
+    bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
     if (msg.webSearch && bubble) decorateSources(bubble);
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
+    if (isLastPaused) {
+      const row = child(inner, 'div', 'prompt-actions discuss-continue-row');
+      const cont = child(row, 'button', 'discuss-continue content-action', 'Continue discussion');
+      cont.type = 'button';
+      child(cont, 'span', '', ' →');
+      cont.onclick = () => continueDiscussion();
+    }
     if (msg.senderId === 'you') {
       const actions = child(inner, 'div', 'prompt-actions');
       for (const [action, label, title] of [
@@ -1648,7 +1732,7 @@ function renderMessages({ preserveScroll = true } = {}) {
         const button = iconButton(action, label, 'prompt-action', { iconOnly: true });
         button.title = `${label}: ${title}`;
         actions.append(button);
-        button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+        button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
         button.onclick = () => promptAction(msg, action);
       }
     }
@@ -1665,26 +1749,39 @@ function renderMessages({ preserveScroll = true } = {}) {
         const regenerate = iconButton('retry', 'Regenerate', 'prompt-action', { iconOnly: true });
         replyActions.append(regenerate);
         regenerate.title = 'Regenerate: Run the prompt again with its original agent settings. The current conversation is saved as a separate chat first. Project changes already made are kept.';
-        regenerate.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+        regenerate.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
         regenerate.onclick = () => promptAction(askPrompt, 'retry');
       }
+      if (msg.kind === 'comparison' && msg.runtimeId) {
+        const cont = iconButton('continue', `Continue with ${runtimeName || msg.runtimeId}`, 'prompt-action continue-action');
+        cont.title = `Switch to Ask with ${runtimeName || msg.runtimeId}${msg.model || msg.requestedModel ? ` (${msg.model || msg.requestedModel})` : ''}`;
+        cont.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+        cont.onclick = () => continueWithAgent(msg);
+        replyActions.append(cont);
+      }
     }
-    const synthesisPrompt = msg.replyToId && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && item.mode === 'fusion');
+    const synthesisPrompt = msg.replyToId && items.find(item => item.id === msg.replyToId && item.senderId === 'you' && (item.mode === 'fusion' || (item.mode === 'compare' && item.synthesisConfig)));
     if (synthesisPrompt && (msg.comparisonId === synthesisPrompt.id || msg.senderId === 'fusion')) {
       const actions = replyActions || child(inner, 'div', 'prompt-actions');
       const button = iconButton('retry', msg.senderId === 'fusion' ? 'Retry synthesis' : 'Retry agent', 'prompt-action', { iconOnly: true });
       actions.append(button);
       button.title = msg.senderId === 'fusion' ? 'Retry synthesis: Synthesize the current agent answers again.' : 'Retry agent: Run this agent again, then regenerate the final synthesis using all current answers.';
-      button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+      button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
       button.onclick = async () => {
         const source = room();
-        if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
-        setBusy(true, msg.senderId === 'fusion' ? 'Retrying synthesis...' : 'Retrying agent and refreshing synthesis...');
-        renderMessages({ preserveScroll: true });
-        await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${msg.id}/retry-synthesis`, {});
+        if (roomBusy(source.id) || conversationMutation || source.archivedAt) return;
+        await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${msg.id}/retry-synthesis`, {}, {
+          label: msg.senderId === 'fusion' ? 'Retrying synthesis...' : 'Retrying agent and refreshing synthesis...',
+        });
       };
     }
-    enhanceMessage(wrap, msg, { quote: quoteToComposer, setStarred });
+    enhanceMessage(wrap, msg, {
+      quote: quoteToComposer,
+      setStarred,
+      onReply: setReplyTarget,
+      onReact: toggleReaction,
+      isDiscuss: Boolean(msg.discussion || msg.mode === 'discuss'),
+    });
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of active) {
@@ -1705,9 +1802,13 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
   }
   reconcileThread(liveMessages, messages);
-  for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not([title="Copy this reply as Markdown"])')) button.disabled = busy || conversationMutation || Boolean(operation) || Boolean(room().archivedAt);
+  for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not([title="Copy this reply as Markdown"]):not(.reply-action):not(.react-action):not(.star-action)')) {
+    button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+  }
   messageCache = nextCache;
   liveMessages.scrollTop = preserveScroll && !atBottom && !roomChanged ? previousTop : liveMessages.scrollHeight;
+  if (threadFindOpen) applyThreadFindHighlights({ scroll: false });
+  syncThreadFindVisibility();
   updateJumpButton();
   renderCurrentStars();
 }
@@ -1733,39 +1834,41 @@ function renderModes() {
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Selected local CLI', compare: 'Independent answers ? Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
+  const hints = { ask: 'Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
   $('draft').placeholder = currentMode === 'discuss' ? 'Message the group… @mention an agent to require a reply' : 'Message your agent…';
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
+  if (currentMode !== 'discuss') mentionController?.close();
   renderCompareAgents();
   renderProject();
 }
 function renderProject() {
   const selected = room(); if (!selected) return;
+  const isBusy = roomBusy(selected.id);
   const project = selected.project;
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
   chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude work inside a folder on this computer.';
-  chip.disabled = busy;
+  chip.disabled = isBusy;
   const panel = $('projectPanel'); panel.replaceChildren();
   if (!project) {
     child(panel, 'p', 'project-empty', 'No folder attached. Replies are conversation only.');
-    const attach = child(panel, 'button', 'secondary-button', 'Attach a folder…'); attach.type = 'button'; attach.disabled = busy; attach.onclick = openProjectDialog;
+    const attach = child(panel, 'button', 'secondary-button', 'Attach a folder…'); attach.type = 'button'; attach.disabled = isBusy; attach.onclick = openProjectDialog;
     return;
   }
   child(panel, 'p', 'project-path', project.path).title = project.path;
   const access = child(panel, 'div', 'speed-tabs project-access'); access.setAttribute('role', 'group'); access.setAttribute('aria-label', 'Project access');
   for (const [value, label, title] of [['read', 'Read-only', 'Agents read and search files. They change nothing.'], ['edit', 'Can edit', 'Agents change files and run commands in this folder without asking each time.']]) {
-    const tab = child(access, 'button', 'speed-tab', label); tab.type = 'button'; tab.title = title; tab.disabled = busy;
+    const tab = child(access, 'button', 'speed-tab', label); tab.type = 'button'; tab.title = title; tab.disabled = isBusy;
     tab.setAttribute('aria-pressed', String(project.access === value));
     tab.onclick = () => { if (project.access !== value) saveProject({ path: project.path, access: value }); };
   }
   child(panel, 'p', 'project-empty', project.access === 'edit' ? 'Agents can change files and run commands here.' : 'Agents can read this folder but not change it.');
-  const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = busy; change.onclick = openProjectDialog;
+  const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = isBusy; change.onclick = openProjectDialog;
 }
 async function saveProject(project) {
-  const selected = room(); if (!selected || busy) return false;
+  const selected = room(); if (!selected || roomBusy(selected.id)) return false;
   // The draft has no server record yet; its folder is attached when the chat is created.
   if (selected.draft) { draftProject = project; render(); return true; }
   try {
@@ -1787,7 +1890,7 @@ function setProjectSource(source) {
   $('saveProject').textContent = projectSource === 'git' ? 'Clone & use' : project ? 'Save' : 'Use folder';
 }
 function openProjectDialog() {
-  const project = room()?.project; if (busy || !room()) return;
+  const project = room()?.project; if (roomBusy() || !room()) return;
   $('projectPath').value = project?.path || '';
   $('projectGitUrl').value = '';
   $('projectGitBranch').value = '';
@@ -1842,8 +1945,8 @@ function render() {
   $('pinRoom').textContent = selected?.pinnedAt ? 'Unpin' : 'Pin';
   $('pinRoom').disabled = conversationMutation;
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
-  const running = state.operations?.some(operation => operation.conversationId === selected?.id);
-  $('archiveRoom').disabled = $('deleteRoom').disabled = busy || conversationMutation || running;
+  const running = roomBusy(selected?.id);
+  $('archiveRoom').disabled = $('deleteRoom').disabled = conversationMutation || running;
   syncConversationContextMenu();
   if (!selected) {
     renderHero(false);
@@ -1853,9 +1956,18 @@ function render() {
     $('messages').replaceChildren();
     const empty = child($('messages'), 'div', 'empty');
     child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
-    $('participants').replaceChildren(); return;
+    $('participants').replaceChildren();
+    syncOperationState();
+    renderQueueTray();
+    renderReplyBanner();
+    syncThreadFindVisibility();
+    return;
   }
   renderModes(); renderInspector(); renderMessages();
+  syncOperationState();
+  renderQueueTray();
+  renderReplyBanner();
+  syncSendButton();
   if (selected.archivedAt) {
     $('roomSubtitle').textContent = 'Archived conversation · Restore to continue chatting';
     $('roomSubtitle').hidden = false;
@@ -1903,7 +2015,7 @@ function contextConversation() {
   return state?.conversations.find(conversation => conversation.id === contextConversationId);
 }
 function conversationArchiveBlocked(conversation) {
-  return conversationMutation || (busy && conversation.id === currentRoomId) || state.operations?.some(operation => operation.conversationId === conversation.id);
+  return conversationMutation || roomBusy(conversation.id);
 }
 function syncConversationContextMenu() {
   const menu = $('conversationContextMenu');
@@ -2010,7 +2122,7 @@ async function archiveConversation(selected) {
 }
 $('archiveRoom').onclick = () => archiveConversation(room());
 $('deleteRoom').onclick = () => {
-  const selected = room(); if (!selected || selected.draft || busy || conversationMutation) return;
+  const selected = room(); if (!selected || selected.draft || roomBusy(selected.id) || conversationMutation) return;
   pendingDeleteId = selected.id;
   $('deleteRoomDescription').textContent = 'Delete “' + selected.title + '”? This cannot be undone.';
   $('deleteRoomDialog').showModal(); $('cancelDeleteRoom').focus();
@@ -2028,25 +2140,174 @@ $('deleteRoomForm').onsubmit = async event => {
   } catch (error) { toast(error.message); }
   finally { conversationMutation = false; $('confirmDeleteRoom').disabled = false; render(); }
 };
-function setBusy(value, message = '') {
-  busy = value; $('sendButton').disabled = value && !canInterject(); $('addRoom').disabled = value; $('addFolder').disabled = value;
-  $('chatRuntime').disabled = value;
-  $('operationState').hidden = !value;
-  $('operationText').textContent = message;
-  $('stopRun').disabled = false;
-  // Leave the hero as soon as a message is sent, so the reply appears in the thread.
-  if (value) renderHero(false);
+function formatElapsed(ms) {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  const mins = Math.floor(seconds / 60);
+  return `${mins}:${String(seconds % 60).padStart(2, '0')}`;
+}
+let elapsedTimer = null;
+function syncElapsedTicker() {
+  if (anyRunning() && !elapsedTimer) {
+    elapsedTimer = setInterval(() => {
+      const current = room();
+      const run = current && activeRuns.get(current.id);
+      if (run && !$('operationState').hidden) {
+        $('operationElapsed').textContent = formatElapsed(Date.now() - run.startedAt);
+        $('operationElapsed').hidden = false;
+      }
+      if (!anyRunning()) { clearInterval(elapsedTimer); elapsedTimer = null; }
+    }, 1000);
+  } else if (!anyRunning() && elapsedTimer) {
+    clearInterval(elapsedTimer);
+    elapsedTimer = null;
+  }
+}
+function formatOperationStatus(operation, fallbackLabel) {
+  if (operation?.agents?.length) {
+    return operation.agents.map(agent => `${agentWorkName(agent)} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`).join(' · ');
+  }
+  if (operation?.mode === 'discuss') return 'Waiting for the next agent…';
+  return fallbackLabel || 'Preparing response…';
+}
+function syncOperationState() {
+  const selected = room();
+  const id = selected?.id;
+  const run = id ? activeRuns.get(id) : null;
+  const operation = roomOperation(id);
+  const running = Boolean(id && id !== DRAFT_ID && (run || operation));
+  $('operationState').hidden = !running;
+  if (!running) {
+    $('operationText').textContent = '';
+    $('operationElapsed').hidden = true;
+    $('operationElapsed').textContent = '';
+    $('stopRun').disabled = false;
+    syncElapsedTicker();
+    return;
+  }
+  $('operationText').textContent = run?.stopping ? 'Stopping…' : formatOperationStatus(operation, run?.label);
+  $('stopRun').disabled = Boolean(run?.stopping);
+  if (run?.startedAt) {
+    $('operationElapsed').textContent = formatElapsed(Date.now() - run.startedAt);
+    $('operationElapsed').hidden = false;
+  } else {
+    $('operationElapsed').hidden = true;
+  }
+  syncElapsedTicker();
+}
+function syncSendButton() {
+  const selected = room();
+  const running = roomBusy(selected?.id);
+  const interject = canInterject(selected?.id);
+  const comparing = multiAgent();
+  const ids = comparing ? compareAgentIds() : [];
+  const missing = comparing && ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
+  const blocked = Boolean((comparing && (ids.length < 2 || missing)) || projectBlocked());
+  const button = $('sendButton');
+  if (running && !interject) {
+    if (hasComposerContent() && !blocked) {
+      button.disabled = false;
+      button.innerHTML = 'Queue <span>&#8599;</span>';
+      button.classList.add('is-queue');
+      button.title = 'Queue this message to send when the current reply finishes';
+    } else {
+      button.disabled = true;
+      button.innerHTML = 'Send <span>&#8599;</span>';
+      button.classList.remove('is-queue');
+      button.title = '';
+    }
+    return;
+  }
+  button.disabled = blocked;
+  button.innerHTML = 'Send <span>&#8599;</span>';
+  button.classList.remove('is-queue');
+  button.title = '';
+}
+function syncRoomControls(conversationId) {
+  if (room()?.id !== conversationId) return;
+  if (roomBusy(conversationId)) renderHero(false);
   renderCompareAgents();
-  if (state && room()) renderProject();
+  renderProject();
+  syncOperationState();
+  syncSendButton();
+  renderQueueTray();
+  renderMessages({ preserveScroll: true });
 }
 $('modeSwitch').addEventListener('click', event => {
   const button = event.target.closest('[data-mode]'); if (!button) return;
   currentMode = button.dataset.mode; renderModes(); renderInspector();
 });
-let chatPollTimer;
 let chatPollTask;
+let eventSource = null;
+let sseConnected = false;
+let sseRenderQueued = 0;
+let sseNeedFullRender = false;
+let fallbackPollTimer = null;
 function refreshChatProgress() {
   return chatPollTask ||= pollChatProgress().finally(() => { chatPollTask = null; });
+}
+function scheduleSseFrame(fullState = false) {
+  if (fullState) sseNeedFullRender = true;
+  if (sseRenderQueued) return;
+  sseRenderQueued = requestAnimationFrame(() => {
+    sseRenderQueued = 0;
+    const full = sseNeedFullRender;
+    sseNeedFullRender = false;
+    if (!state) return;
+    if (full) {
+      renderNavigation();
+      renderMessages({ preserveScroll: true });
+      renderApprovals();
+      renderProject();
+      renderTokenUsage(state, currentRoomId);
+      syncOperationState();
+      syncSendButton();
+      syncDiff();
+    } else {
+      syncNavigationProgress();
+      renderMessages({ preserveScroll: true });
+      renderApprovals();
+      syncOperationState();
+      syncSendButton();
+    }
+  });
+}
+function syncFallbackPoll() {
+  const needPoll = !sseConnected && anyRunning();
+  if (needPoll && !fallbackPollTimer) fallbackPollTimer = setInterval(refreshChatProgress, 600);
+  else if (!needPoll && fallbackPollTimer) { clearInterval(fallbackPollTimer); fallbackPollTimer = null; }
+}
+function connectEvents() {
+  if (typeof EventSource !== 'function' || eventSource) return;
+  eventSource = new EventSource('/api/events');
+  eventSource.addEventListener('open', () => {
+    sseConnected = true;
+    syncFallbackPoll();
+  });
+  eventSource.addEventListener('error', () => {
+    sseConnected = false;
+    syncFallbackPoll();
+  });
+  eventSource.addEventListener('operations', event => {
+    if (!state) return;
+    try {
+      const data = JSON.parse(event.data);
+      if (Array.isArray(data?.operations)) {
+        state.operations = data.operations;
+        scheduleSseFrame(false);
+        syncFallbackPoll();
+      }
+    } catch {}
+  });
+  eventSource.addEventListener('state', event => {
+    try {
+      const next = JSON.parse(event.data);
+      if (next && Array.isArray(next.conversations)) {
+        state = next;
+        scheduleSseFrame(true);
+        syncFallbackPoll();
+      }
+    } catch {}
+  });
 }
 // Approval cards are rebuilt only when the set of pending requests changes, so polling never replaces a button mid-click.
 const APPROVAL_OPTION_LABELS = { allow_once: 'Allow once', allow_always: 'Allow for this chat', reject_once: 'Deny', reject_always: 'Always deny' };
@@ -2084,14 +2345,20 @@ async function pollChatProgress() {
   try {
     state = await request('/api/state');
     syncNavigationProgress(); renderMessages({ preserveScroll: true }); renderApprovals();
-    const operation = state.operations?.find(item => item.conversationId === room().id);
-    $('operationText').textContent = operation?.agents.length ? operation.agents.map(agent => `${agentWorkName(agent)} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`).join(' · ') : operation?.mode === 'discuss' ? 'Waiting for the next agent…' : 'Preparing response…';
-    if (busy) $('sendButton').disabled = !canInterject();
+    syncOperationState();
+    syncSendButton();
   } catch { /* The submit request reports connection errors. */ }
 }
-// Stopping closes the request; the server ends the agent process when its client disconnects.
-let runAbort;
-$('stopRun').onclick = () => { $('stopRun').disabled = true; $('operationText').textContent = 'Stopping…'; runAbort?.abort(); };
+// Stopping aborts the client request and signals the server to end that conversation's run.
+$('stopRun').onclick = () => {
+  const id = room()?.id;
+  if (!id || id === DRAFT_ID) return;
+  const run = activeRuns.get(id);
+  if (run) { run.stopping = true; run.abortController.abort(); }
+  $('stopRun').disabled = true;
+  $('operationText').textContent = 'Stopping…';
+  void fetch(`/api/conversations/${encodeURIComponent(id)}/stop`, { method: 'POST' }).catch(() => {});
+};
 // Files waiting in the composer. Each uploads as soon as it is added; the message sends their ids.
 let composerFiles = [];
 let composerFileKey = 0;
@@ -2114,7 +2381,7 @@ function renderAttachmentTray() {
     remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
   }
 }
-function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); }
+function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); syncSendButton(); }
 // Quoted excerpts wait above the textarea and become Markdown blockquotes only when the message is sent.
 let composerQuotes = [];
 function renderQuoteTray() {
@@ -2130,7 +2397,76 @@ function renderQuoteTray() {
     remove.onclick = () => { setComposerQuotes(composerQuotes.filter((_, i) => i !== index)); $('draft').focus(); };
   });
 }
-function setComposerQuotes(items) { composerQuotes = items; renderQuoteTray(); saveDraft(); }
+function setComposerQuotes(items) { composerQuotes = items; renderQuoteTray(); saveDraft(); syncSendButton(); }
+function renderReplyBanner() {
+  const target = composerReplyTo.get(room()?.id);
+  const banner = $('replyBanner');
+  banner.hidden = !target;
+  if (target) $('replyBannerText').textContent = `Replying to ${target.senderName}: ${target.excerpt}`;
+}
+function setReplyTarget(msg) {
+  const id = room()?.id;
+  if (!id || id === DRAFT_ID || room()?.archivedAt) return;
+  const clean = String(msg.body || '').replace(/\s+/g, ' ').trim();
+  const excerpt = clean.length > 90 ? `${clean.slice(0, 89).trimEnd()}…` : clean || 'Attachment';
+  composerReplyTo.set(id, { id: msg.id, senderName: senderName(msg), excerpt });
+  if (currentMode !== 'discuss') { currentMode = 'discuss'; renderModes(); renderInspector(); }
+  renderReplyBanner();
+  $('draft').focus();
+}
+function clearReplyTarget(id = room()?.id) {
+  if (id) composerReplyTo.delete(id);
+  if (id === room()?.id) renderReplyBanner();
+}
+$('clearReplyTo').onclick = () => { clearReplyTarget(); $('draft').focus(); };
+function renderQueueTray() {
+  const id = room()?.id;
+  const queue = (id && messageQueues.get(id)) || [];
+  const tray = $('queueTray');
+  tray.replaceChildren();
+  tray.hidden = !queue.length;
+  if (!queue.length) return;
+  queue.forEach((item, index) => {
+    const row = child(tray, 'div', 'queue-item');
+    row.setAttribute('role', 'listitem');
+    const modeLabel = { ask: 'Ask', compare: 'Compare', fusion: 'Synthesize', discuss: 'Discuss' }[item.payload.mode] || 'Ask';
+    child(row, 'span', 'queue-mode', modeLabel);
+    const preview = child(row, 'span', 'queue-preview', item.preview);
+    preview.title = item.preview;
+    if (!roomBusy(id) && index === 0) {
+      const sendNow = child(row, 'button', 'queue-action', 'Send now');
+      sendNow.type = 'button';
+      sendNow.onclick = () => {
+        const list = messageQueues.get(id) || [];
+        const [next] = list.splice(index, 1);
+        if (!list.length) messageQueues.delete(id);
+        renderQueueTray();
+        if (next) void dispatchQueuedItem(id, next);
+      };
+    }
+    const edit = child(row, 'button', 'queue-action', 'Edit');
+    edit.type = 'button';
+    edit.onclick = () => {
+      const list = messageQueues.get(id) || [];
+      const [removed] = list.splice(index, 1);
+      if (!list.length) messageQueues.delete(id);
+      renderQueueTray();
+      if (!removed) return;
+      $('draft').value = [$('draft').value.trim(), removed.typed].filter(Boolean).join('\n\n');
+      if (removed.sentQuotes?.length) setComposerQuotes([...composerQuotes, ...removed.sentQuotes]);
+      if (removed.sentFiles?.length) setComposerFiles([...composerFiles, ...removed.sentFiles]);
+      saveDraft(); growComposer(); syncSendButton(); $('draft').focus();
+    };
+    const remove = child(row, 'button', 'attachment-remove', '×');
+    remove.type = 'button'; remove.title = 'Remove queued message'; remove.setAttribute('aria-label', 'Remove queued message');
+    remove.onclick = () => {
+      const list = messageQueues.get(id) || [];
+      list.splice(index, 1);
+      if (!list.length) messageQueues.delete(id);
+      renderQueueTray();
+    };
+  });
+}
 function withQuotes(text) {
   const quoted = composerQuotes.map(quote => quote.split('\n').map(line => `> ${line}`).join('\n'));
   return [...quoted, text].filter(Boolean).join('\n\n');
@@ -2211,11 +2547,12 @@ $('composerForm').addEventListener('submit', async event => {
   const body = withQuotes(typed);
   const sentFiles = composerFiles.filter(item => item.status === 'ready');
   const attachments = sentFiles.length ? sentFiles.map(item => item.attachment.id) : undefined;
-  if ((!body && !attachments) || !room() || room().archivedAt) return;
-  if (busy) {
-    if (!canInterject()) return;
-    $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]);
-    try { await request(`/api/conversations/${room().id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss', attachments }) }); renderMessages(); }
+  const selected = room();
+  if ((!body && !attachments) || !selected || selected.archivedAt) return;
+  const replyToMessageId = currentMode === 'discuss' ? composerReplyTo.get(selected.id)?.id : undefined;
+  if (roomBusy(selected.id) && canInterject(selected.id)) {
+    $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(selected.id);
+    try { await request(`/api/conversations/${selected.id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss', attachments, ...(replyToMessageId ? { replyToMessageId } : {}) }) }); renderMessages(); }
     catch (error) { if (!$('draft').value) $('draft').value = typed; if (!composerQuotes.length) setComposerQuotes(sentQuotes); if (!composerFiles.length) setComposerFiles(sentFiles); toast(error.message); }
     return;
   }
@@ -2224,11 +2561,6 @@ $('composerForm').addEventListener('submit', async event => {
       if (!validModelId(input.value.trim())) { input.setCustomValidity('Enter a valid model ID.'); input.reportValidity(); return; }
     }
   }
-  if (room().draft) {
-    try { await createFromDraft(typed || body || sentFiles[0].name); render(); }
-    catch (error) { toast(error.message); return; }
-  }
-  const conversationId = room().id;
   const mode = currentMode;
   // The draft is cleared below, so Auto's choice for this message is read here.
   const routed = autoRoute();
@@ -2248,29 +2580,132 @@ $('composerForm').addEventListener('submit', async event => {
   if (multi && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  setBusy(true, working ? `${chatRuntimeNames[resolvedRuntime()?.id] || 'A local agent'} is starting in ${projectName(room().project)}…` : mode === 'fusion' ? 'Comparing local agents and synthesizing…' : mode === 'compare' ? 'Comparing local agents…' : mode === 'discuss' ? 'Starting the discussion…' : `Waiting for ${chatRuntimeNames[resolvedRuntime()?.id] || 'a local agent'}…`);
-  $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]);
-  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments }, working);
+  const payload = { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  if (roomBusy(selected.id)) {
+    const queue = messageQueues.get(selected.id) || [];
+    queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
+    messageQueues.set(selected.id, queue);
+    $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(selected.id);
+    saveDraft(); growComposer(); renderQueueTray(); syncSendButton();
+    return;
+  }
+  if (selected.draft) {
+    try { await createFromDraft(typed || body || sentFiles[0].name); render(); }
+    catch (error) { toast(error.message); return; }
+  }
+  const conversationId = room().id;
+  $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(conversationId);
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId) });
 });
-async function runPromptRequest(conversationId, url, payload, working = false) {
-  // Work in a folder streams text and tool calls, so it is refreshed more often than a plain reply.
-  chatPollTimer = setInterval(refreshChatProgress, working ? 250 : 500);
-  runAbort = new AbortController();
+function runLabelFor(mode, working, targetRoom, runtimeId) {
+  const activeRuntime = runtimeId === 'auto' ? resolvedRuntime()?.id : runtimeId;
+  if (working) return `${chatRuntimeNames[activeRuntime] || 'A local agent'} is starting in ${projectName(targetRoom?.project)}…`;
+  if (mode === 'fusion') return 'Comparing local agents and synthesizing…';
+  if (mode === 'compare') return 'Comparing local agents…';
+  if (mode === 'discuss') return 'Starting the discussion…';
+  return `Waiting for ${chatRuntimeNames[activeRuntime] || 'a local agent'}…`;
+}
+async function dispatchQueuedItem(conversationId, item) {
+  const targetRoom = state?.conversations?.find(c => c.id === conversationId);
+  if (!targetRoom || targetRoom.archivedAt) return;
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, item.payload, { working: item.working, label: item.label });
+}
+async function runPromptRequest(conversationId, url, payload, options = {}) {
+  const { working = false, label = '' } = typeof options === 'boolean' ? { working: options } : options;
+  const abortController = new AbortController();
+  activeRuns.set(conversationId, { abortController, label, working, startedAt: Date.now(), stopping: false });
+  syncRoomControls(conversationId);
+  syncFallbackPoll();
   let stopped = false;
-  try { await request(url, { method: 'POST', signal: runAbort.signal, body: JSON.stringify(payload) }); }
+  try { await request(url, { method: 'POST', signal: abortController.signal, body: JSON.stringify(payload) }); }
   catch (error) { stopped = error.name === 'AbortError'; toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message); }
   finally {
-    clearInterval(chatPollTimer); await chatPollTask; await refreshChatProgress();
+    activeRuns.delete(conversationId);
+    await refreshChatProgress();
     // After a stop, the server needs a moment to end the agent process and record the outcome.
-    for (let attempt = 0; stopped && attempt < 40 && state.operations?.some(operation => operation.conversationId === conversationId); attempt++) {
-      await new Promise(resolve => setTimeout(resolve, 150)); await refreshChatProgress();
+    for (let attempt = 0; stopped && attempt < 25 && state.operations?.some(operation => operation.conversationId === conversationId); attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 120)); await refreshChatProgress();
     }
-    setBusy(false); render(); loadPlanUsage(true);
+    syncFallbackPoll();
+    if (room()?.id === conversationId) render();
+    else renderNavigation();
+    loadPlanUsage(true);
+    if (!stopped) {
+      const queue = messageQueues.get(conversationId);
+      if (queue?.length) {
+        const next = queue.shift();
+        if (!queue.length) messageQueues.delete(conversationId);
+        renderQueueTray();
+        if (next) void dispatchQueuedItem(conversationId, next);
+      }
+    }
+  }
+}
+async function synthesizeComparePrompt(promptId) {
+  const source = room();
+  if (!source || source.draft || roomBusy(source.id) || conversationMutation || source.archivedAt) return;
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${promptId}/synthesize-compare`, {}, { label: 'Synthesizing completed comparison answers…' });
+}
+function continueWithAgent(msg) {
+  const source = room();
+  if (!msg.runtimeId || !source || roomBusy(source.id)) return;
+  const runtime = chatRuntimes.find(r => r.id === msg.runtimeId);
+  if (!runtime?.enabled) { toast(`${chatRuntimeNames[msg.runtimeId] || msg.runtimeId} is currently unavailable.`); return; }
+  setAutoRoute(false);
+  currentMode = 'ask';
+  saveChatRuntime(msg.runtimeId);
+  const targetModel = msg.model || msg.requestedModel || '';
+  if (targetModel && validModelId(targetModel) && source.id) {
+    chatModelSelections[source.id] = { ...chatModelSelections[source.id], [msg.runtimeId]: targetModel };
+    localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
+  }
+  renderModes(); renderSinglePicker(); renderInspector();
+  $('draft').focus();
+  toast(`Continuing with ${chatRuntimeNames[msg.runtimeId] || msg.runtimeId} in Ask`);
+}
+async function continueDiscussion() {
+  const source = room();
+  if (!source || source.draft || roomBusy(source.id) || source.archivedAt) return;
+  const ids = compareAgentIds();
+  if (ids.length < 2 || ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled)) {
+    toast('Select at least two enabled agents to continue the discussion.');
+    return;
+  }
+  const compareModels = Object.fromEntries(ids.map(id => [id, compareModel(id)]));
+  const compareEfforts = Object.fromEntries(ids.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)]));
+  const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages`, { body: 'Continue the discussion.', mode: 'discuss', webSearch, compareRuntimeIds: ids, compareModels, compareEfforts }, { label: 'Continuing the discussion…' });
+}
+async function toggleReaction(messageId, emoji) {
+  const msg = state?.messages?.find(item => item.id === messageId);
+  if (!msg) return;
+  const prev = msg.reactions ? structuredClone(msg.reactions) : undefined;
+  const nextReactions = { ...(msg.reactions || {}) };
+  const users = Array.isArray(nextReactions[emoji]) ? [...nextReactions[emoji]] : [];
+  if (users.includes('you')) {
+    const filtered = users.filter(who => who !== 'you');
+    if (filtered.length) nextReactions[emoji] = filtered;
+    else delete nextReactions[emoji];
+  } else {
+    nextReactions[emoji] = [...users, 'you'];
+  }
+  if (Object.keys(nextReactions).length) msg.reactions = nextReactions;
+  else delete msg.reactions;
+  const wrap = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === messageId);
+  if (wrap) renderReactionBar(wrap, msg, { onReact: toggleReaction });
+  try {
+    await request(`/api/conversations/${encodeURIComponent(msg.conversationId)}/messages/${encodeURIComponent(messageId)}`, { method: 'PATCH', body: JSON.stringify({ reaction: { emoji } }) });
+    renderMessages({ preserveScroll: true });
+  } catch (error) {
+    const current = state?.messages?.find(item => item.id === messageId);
+    if (current) { if (prev) current.reactions = prev; else delete current.reactions; }
+    toast(error.message);
+    renderMessages({ preserveScroll: true });
   }
 }
 async function promptAction(prompt, action) {
   const source = room();
-  if (busy || conversationMutation || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+  if (roomBusy(source.id) || conversationMutation || source.archivedAt) return;
   if (action === 'edit') {
     // Attached files stay with the prompt, so a prompt that has them may be left without text.
     const hasFiles = Boolean(prompt.attachments?.length);
@@ -2282,12 +2717,12 @@ async function promptAction(prompt, action) {
     return;
   }
   const url = `/api/conversations/${source.id}/messages/${prompt.id}/${action}`;
-  setBusy(true, action === 'retry' ? 'Retrying prompt...' : 'Creating branch...');
-  renderMessages({ preserveScroll: true });
   if (action === 'retry') {
-    await runPromptRequest(source.id, url, {}, Boolean(source.project));
+    await runPromptRequest(source.id, url, {}, { working: Boolean(source.project), label: 'Retrying prompt...' });
     return;
   }
+  conversationMutation = true;
+  render();
   try {
     const { room: branch } = await request(url, { method: 'POST', body: '{}' });
     for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
@@ -2301,7 +2736,7 @@ async function promptAction(prompt, action) {
     setComposerFiles((prompt.attachments || []).map(attachment => ({ key: ++composerFileKey, name: attachment.name, size: attachment.size, status: 'ready', attachment })));
     toast('Branch created. Edit the prompt or send it to continue.');
   } catch (error) { toast(error.message); }
-  finally { saveDraft(); growComposer(); setBusy(false); render(); $('draft').focus(); }
+  finally { conversationMutation = false; saveDraft(); growComposer(); render(); $('draft').focus(); }
 }
 let editingPrompt = null;
 $('closeEditPrompt').onclick = $('cancelEditPrompt').onclick = () => $('editPromptDialog').close();
@@ -2310,15 +2745,45 @@ $('editPromptForm').addEventListener('submit', async event => {
   event.preventDefault();
   const target = editingPrompt;
   const body = $('editPromptBody').value.trim();
-  if (!target || (!body && !target.hasFiles) || busy || conversationMutation) return;
+  if (!target || (!body && !target.hasFiles) || roomBusy(target.conversationId) || conversationMutation) return;
   const source = state.conversations.find(item => item.id === target.conversationId);
-  if (!source || source.archivedAt || state.operations?.some(item => item.conversationId === source.id)) return;
+  if (!source || source.archivedAt) return;
   $('editPromptDialog').close();
-  setBusy(true, 'Resending edited prompt...');
-  renderMessages({ preserveScroll: true });
-  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body }, Boolean(source.project));
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body }, { working: Boolean(source.project), label: 'Resending edited prompt...' });
 });
-$('draft').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composerForm').requestSubmit(); } });
+mentionController = installMentionAutocomplete({
+  textarea: $('draft'),
+  menu: $('mentionMenu'),
+  getCandidates: () => {
+    if (currentMode !== 'discuss') return [];
+    const ids = compareAgentIds().filter(id => chatRuntimes.find(r => r.id === id)?.enabled);
+    const list = ids.map(id => ({
+      alias: MENTION_ALIASES[id] || id,
+      label: chatRuntimeNames[id] || id,
+      company: agentCompany(id),
+      icon: `/icons/${agentCompany(id)}.svg`,
+      hint: 'Requires a reply',
+    }));
+    if (list.length) list.push({ alias: 'all', label: 'Everyone', hint: 'Require all agents to reply' });
+    return list;
+  },
+});
+$('draft').addEventListener('keydown', event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    if (mentionController?.isOpen()) return;
+    event.preventDefault();
+    $('composerForm').requestSubmit();
+    return;
+  }
+  if (event.key === 'ArrowUp' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !$('draft').value && !mentionController?.isOpen()) {
+    const selected = room();
+    if (!selected || selected.draft || selected.archivedAt || roomBusy(selected.id) || conversationMutation) return;
+    const lastPrompt = state?.messages.findLast(item => item.conversationId === selected.id && item.senderId === 'you');
+    if (!lastPrompt) return;
+    event.preventDefault();
+    promptAction(lastPrompt, 'edit');
+  }
+});
 {
   const menu = $('conversationSortMenu');
   menu.replaceChildren();
@@ -2348,7 +2813,7 @@ $('addFolder').onclick = () => {
   $('newFolderDialog').showModal();
   $('newFolderName').focus();
 };
-$('newChat').onclick = () => { if (!busy) setRoom(DRAFT_ID); };
+$('newChat').onclick = () => setRoom(DRAFT_ID);
 $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').close();
 $('closeFolder').onclick = $('cancelFolder').onclick = () => $('newFolderDialog').close();
 $('newFolderName').oninput = () => $('newFolderName').setCustomValidity('');
@@ -2583,6 +3048,260 @@ setInterval(() => { if (location.hash === '#status' && !document.hidden) refresh
 document.addEventListener('visibilitychange', () => { if (!document.hidden && location.hash === '#status') refreshAgentStatus(); });
 let runtimeState = null;
 let runtimeLoading = false;
+let runtimeModelDrafts = {};
+const isCursorGrokOrComposer = model => /(?:^|[^a-z])(?:grok|composer)(?:[^a-z]|$)/i.test(`${model?.id || ''} ${model?.label || ''}`);
+function initRuntimeModelDrafts(runtimes) {
+  const next = {};
+  for (const runtime of runtimes || []) {
+    if (!Object.hasOwn(chatRuntimeNames, runtime.id)) continue;
+    const previous = runtimeModelDrafts[runtime.id];
+    next[runtime.id] = {
+      mode: Array.isArray(runtime.allowedModels) ? 'selected' : 'all',
+      selected: new Set(runtime.allowedModels || []),
+      filter: previous?.filter || '',
+      open: Boolean(previous?.open),
+    };
+  }
+  runtimeModelDrafts = next;
+}
+function markRuntimeSettingsDirty() {
+  $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.';
+}
+function pruneDisallowedModelSelections(runtimes) {
+  let chatChanged = false, legacyChanged = false, compareChanged = false;
+  for (const runtime of runtimes || []) {
+    if (!Array.isArray(runtime.allowedModels)) continue;
+    const allowed = new Set(runtime.allowedModels);
+    for (const map of Object.values(chatModelSelections)) {
+      if (map && typeof map[runtime.id] === 'string' && map[runtime.id] && !allowed.has(map[runtime.id])) {
+        delete map[runtime.id]; chatChanged = true;
+      }
+    }
+    if (typeof legacyChatModels[runtime.id] === 'string' && legacyChatModels[runtime.id] && !allowed.has(legacyChatModels[runtime.id])) {
+      delete legacyChatModels[runtime.id]; legacyChanged = true;
+    }
+    for (const map of Object.values(compareModelSelections)) {
+      if (map && typeof map[runtime.id] === 'string' && map[runtime.id] && !allowed.has(map[runtime.id])) {
+        delete map[runtime.id]; compareChanged = true;
+      }
+    }
+    for (const conversation of state?.conversations || []) {
+      const model = conversation.compareSettings?.models?.[runtime.id];
+      if (typeof model === 'string' && model && !allowed.has(model)) delete conversation.compareSettings.models[runtime.id];
+    }
+  }
+  if (chatChanged) localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
+  if (legacyChanged) localStorage.setItem('convoke-chat-models', JSON.stringify(legacyChatModels));
+  if (compareChanged) localStorage.setItem('convoke-compare-models', JSON.stringify(compareModelSelections));
+}
+function runtimeModelsSummaryText(draft, discovered) {
+  if (draft.mode === 'all') {
+    return discovered.length ? `Available models · All discovered (${discovered.length})` : 'Available models · All discovered';
+  }
+  const discoveredIds = new Set(discovered.map(model => model.id));
+  const enabledDiscovered = [...draft.selected].filter(id => discoveredIds.has(id)).length;
+  const customCount = [...draft.selected].filter(id => !discoveredIds.has(id)).length;
+  if (!discovered.length) return `Available models · ${draft.selected.size} selected`;
+  return `Available models · ${enabledDiscovered} of ${discovered.length} enabled${customCount ? ` + ${customCount} custom` : ''}`;
+}
+function fillRuntimeModelsSection(details, runtime) {
+  const draft = runtimeModelDrafts[runtime.id] ||= {
+    mode: Array.isArray(runtime.allowedModels) ? 'selected' : 'all',
+    selected: new Set(runtime.allowedModels || []),
+    filter: '',
+    open: false,
+  };
+  const discovered = Array.isArray(discoveredChatModels[runtime.id]) ? discoveredChatModels[runtime.id] : [];
+  const discoveredIds = new Set(discovered.map(model => model.id));
+  const customIds = draft.mode === 'selected' ? [...draft.selected].filter(id => !discoveredIds.has(id)) : [];
+  const grokComposerIds = runtime.id === 'cursor-agent' ? discovered.filter(isCursorGrokOrComposer).map(model => model.id) : [];
+
+  const summary = details.querySelector('summary');
+  const toolbar = details.querySelector('.runtime-models-toolbar');
+  const filterWrap = details.querySelector('.runtime-models-filter-wrap');
+  const filterInput = details.querySelector('.runtime-models-filter');
+  const list = details.querySelector('.runtime-models-list');
+  const warning = details.querySelector('.runtime-models-warning');
+
+  const updateMeta = () => {
+    summary.textContent = runtimeModelsSummaryText(draft, discovered);
+    const allBtn = toolbar.querySelector('[data-preset="all"]');
+    const noneBtn = toolbar.querySelector('[data-preset="none"]');
+    const grokBtn = toolbar.querySelector('[data-preset="grok-composer"]');
+    allBtn?.setAttribute('aria-pressed', String(draft.mode === 'all'));
+    noneBtn?.setAttribute('aria-pressed', String(draft.mode === 'selected' && draft.selected.size === 0));
+    if (grokBtn) {
+      grokBtn.disabled = !grokComposerIds.length;
+      const matchesGrok = draft.mode === 'selected' && grokComposerIds.length > 0 && draft.selected.size === grokComposerIds.length && grokComposerIds.every(id => draft.selected.has(id));
+      grokBtn.setAttribute('aria-pressed', String(matchesGrok));
+    }
+    warning.hidden = !(draft.mode === 'selected' && draft.selected.size === 0);
+  };
+
+  const renderList = () => {
+    list.replaceChildren();
+    const currentCustom = draft.mode === 'selected' ? [...draft.selected].filter(id => !discoveredIds.has(id)) : [];
+    const items = [
+      ...discovered.map(model => ({ id: model.id, label: model.label || model.id, group: model.group || '', custom: false })),
+      ...currentCustom.map(id => ({ id, label: id, group: '', custom: true })),
+    ];
+    const query = draft.filter.trim().toLowerCase();
+    const visible = query ? items.filter(item => `${item.id} ${item.label} ${item.group}`.toLowerCase().includes(query)) : items;
+    if (!items.length) {
+      child(list, 'p', 'runtime-models-empty', 'No discovered models yet. Add a model ID below, or refresh models after signing in.');
+      return;
+    }
+    if (!visible.length) {
+      child(list, 'p', 'runtime-models-empty', 'No models match your filter.');
+      return;
+    }
+    let lastGroup = '';
+    for (const item of visible) {
+      if (item.group && item.group !== lastGroup) {
+        child(list, 'div', 'runtime-models-group', item.group);
+        lastGroup = item.group;
+      } else if (!item.group && item.custom && lastGroup !== '__custom__') {
+        if (visible.some(entry => entry.group)) child(list, 'div', 'runtime-models-group', 'Custom');
+        lastGroup = '__custom__';
+      }
+      const row = child(list, 'label', 'runtime-model-option');
+      const checkbox = child(row, 'input');
+      checkbox.type = 'checkbox';
+      checkbox.dataset.modelId = item.id;
+      checkbox.checked = draft.mode === 'all' || draft.selected.has(item.id);
+      checkbox.onchange = () => {
+        if (draft.mode === 'all') {
+          draft.mode = 'selected';
+          draft.selected = new Set(discovered.map(model => model.id));
+        }
+        if (checkbox.checked) draft.selected.add(item.id);
+        else draft.selected.delete(item.id);
+        markRuntimeSettingsDirty();
+        updateMeta();
+        if (item.custom && !checkbox.checked) renderList();
+      };
+      if (item.label && item.label !== item.id) {
+        child(row, 'span', 'runtime-model-label', item.label);
+        child(row, 'code', 'runtime-model-id', item.id);
+      } else {
+        child(row, 'code', 'runtime-model-id', item.id);
+      }
+      if (item.custom) child(row, 'span', 'runtime-model-badge', 'Custom');
+    }
+  };
+
+  toolbar.replaceChildren();
+  const makePresetButton = (key, label, title, onClick) => {
+    const button = child(toolbar, 'button', 'secondary-button', label);
+    button.type = 'button';
+    button.dataset.preset = key;
+    button.title = title;
+    button.onclick = onClick;
+    return button;
+  };
+  makePresetButton('all', 'All discovered', 'Allow every model discovered for this agent', () => {
+    draft.mode = 'all';
+    draft.selected.clear();
+    markRuntimeSettingsDirty();
+    fillRuntimeModelsSection(details, runtime);
+  });
+  if (runtime.id === 'cursor-agent') {
+    makePresetButton('grok-composer', 'Grok & Composer', 'Keep only Grok and Composer models for Cursor', () => {
+      draft.mode = 'selected';
+      draft.selected = new Set(grokComposerIds);
+      markRuntimeSettingsDirty();
+      fillRuntimeModelsSection(details, runtime);
+    });
+  }
+  makePresetButton('none', 'None', 'Disable all models for this agent', () => {
+    draft.mode = 'selected';
+    draft.selected.clear();
+    markRuntimeSettingsDirty();
+    fillRuntimeModelsSection(details, runtime);
+  });
+
+  const totalItems = discovered.length + customIds.length;
+  filterWrap.hidden = totalItems <= 6 && !draft.filter;
+  if (filterInput.value !== draft.filter) filterInput.value = draft.filter;
+  filterInput.oninput = event => {
+    event.stopPropagation();
+    draft.filter = filterInput.value;
+    renderList();
+  };
+  filterInput.onkeydown = event => {
+    if (event.key === 'Enter') event.preventDefault();
+  };
+
+  const addInput = details.querySelector('.runtime-models-add-input');
+  const addButton = details.querySelector('.runtime-models-add-button');
+  const addCustom = () => {
+    const value = addInput.value.trim();
+    if (!value || !validModelId(value)) {
+      addInput.setCustomValidity('Enter a valid model ID.');
+      addInput.reportValidity();
+      return;
+    }
+    addInput.setCustomValidity('');
+    if (draft.mode === 'all') {
+      draft.mode = 'selected';
+      draft.selected = new Set(discovered.map(model => model.id));
+    }
+    draft.selected.add(value);
+    addInput.value = '';
+    markRuntimeSettingsDirty();
+    fillRuntimeModelsSection(details, runtime);
+  };
+  addInput.oninput = event => { event.stopPropagation(); addInput.setCustomValidity(''); };
+  addInput.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); addCustom(); } };
+  addButton.onclick = addCustom;
+
+  updateMeta();
+  renderList();
+}
+function renderRuntimeModelsSection(card, runtime) {
+  const draft = runtimeModelDrafts[runtime.id] ||= {
+    mode: Array.isArray(runtime.allowedModels) ? 'selected' : 'all',
+    selected: new Set(runtime.allowedModels || []),
+    filter: '',
+    open: false,
+  };
+  const details = child(card, 'details', 'runtime-details runtime-models');
+  details.dataset.runtimeModels = runtime.id;
+  details.open = draft.open;
+  details.addEventListener('toggle', () => { draft.open = details.open; });
+  child(details, 'summary', '', 'Available models');
+  const body = child(details, 'div', 'runtime-models-body');
+  child(body, 'p', 'runtime-models-help', 'Choose which models Convoke can use for Auto routing, model pickers, Synthesize, and subagents.');
+  child(body, 'div', 'runtime-models-toolbar');
+  const filterWrap = child(body, 'div', 'runtime-models-filter-wrap');
+  const filterInput = child(filterWrap, 'input', 'runtime-models-filter');
+  filterInput.type = 'search';
+  filterInput.placeholder = 'Filter models…';
+  filterInput.setAttribute('aria-label', `Filter available models for ${runtime.name}`);
+  filterInput.autocomplete = 'off';
+  filterInput.spellcheck = false;
+  child(body, 'div', 'runtime-models-list');
+  const warning = child(body, 'p', 'runtime-models-warning', 'No models are enabled for this agent, so Auto and Synthesize will skip it.');
+  warning.hidden = true;
+  const addRow = child(body, 'div', 'runtime-models-add');
+  const addInput = child(addRow, 'input', 'runtime-models-add-input');
+  addInput.type = 'text';
+  addInput.maxLength = 150;
+  addInput.autocomplete = 'off';
+  addInput.spellcheck = false;
+  addInput.placeholder = 'Add model ID (e.g. grok-4.7)';
+  addInput.setAttribute('aria-label', `Add available model ID for ${runtime.name}`);
+  const addButton = child(addRow, 'button', 'secondary-button runtime-models-add-button', 'Add');
+  addButton.type = 'button';
+  fillRuntimeModelsSection(details, runtime);
+}
+function refreshRuntimeModelsSections() {
+  if (!runtimeState) return;
+  for (const details of $('runtimeCards').querySelectorAll('details[data-runtime-models]')) {
+    const runtime = runtimeState.runtimes.find(item => item.id === details.dataset.runtimeModels);
+    if (runtime) fillRuntimeModelsSection(details, runtime);
+  }
+}
 function renderRuntimeSettings() {
   const cards = $('runtimeCards'); cards.replaceChildren();
   for (const runtime of runtimeState.runtimes) {
@@ -2610,6 +3329,7 @@ function renderRuntimeSettings() {
     if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
     if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); refreshAccountUsage(runtime.id); } });
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
+      renderRuntimeModelsSection(card, runtime);
       const modelField = child(card, 'label', 'settings-field runtime-model');
       child(modelField, 'span', '', 'Chat model');
       const modelInput = child(modelField, 'input'); modelInput.name = 'model'; modelInput.value = runtime.model || ''; modelInput.maxLength = 150;
@@ -2647,24 +3367,62 @@ async function scanRuntimes() {
   runtimeLoading = true; $('scanRuntimes').disabled = true; $('saveRuntimeSettings').disabled = true;
   $('scanStatus').textContent = 'Scanning installed runtimes…';
   try {
-    runtimeState = await request('/api/settings/runtimes'); renderRuntimeSettings(); updateChatRuntimes(runtimeState);
+    runtimeState = await request('/api/settings/runtimes');
+    initRuntimeModelDrafts(runtimeState.runtimes);
+    renderRuntimeSettings(); updateChatRuntimes(runtimeState);
+    if (!Object.keys(discoveredChatModels).length) loadChatModels();
     $('settingsStatus').textContent = 'Runtime preferences are saved on this computer.';
   } catch (error) { $('scanStatus').textContent = 'Scan failed: ' + error.message; }
   finally { runtimeLoading = false; $('scanRuntimes').disabled = false; $('saveRuntimeSettings').disabled = !runtimeState; }
 }
 $('scanRuntimes').onclick = scanRuntimes;
-$('runtimeSettingsForm').addEventListener('input', () => { $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.'; });
+$('runtimeSettingsForm').addEventListener('input', () => { markRuntimeSettingsDirty(); });
 $('runtimeSettingsForm').addEventListener('submit', async event => {
   event.preventDefault(); if (runtimeLoading || !runtimeState) return;
-  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => ({ id: card.dataset.runtime, enabled: card.elements.namedItem('enabled').checked, executablePath: card.elements.namedItem('executablePath').value.trim(), model: card.elements.namedItem('model')?.value.trim() || '', effort: card.elements.namedItem('effort')?.value || '', ...(card.elements.namedItem('transport') ? { transport: card.elements.namedItem('transport').value } : {}) }));
+  const runtimes = [...document.querySelectorAll('[data-runtime]')].map(card => {
+    const id = card.dataset.runtime;
+    const draft = runtimeModelDrafts[id];
+    return {
+      id,
+      enabled: card.elements.namedItem('enabled').checked,
+      executablePath: card.elements.namedItem('executablePath').value.trim(),
+      model: card.elements.namedItem('model')?.value.trim() || '',
+      effort: card.elements.namedItem('effort')?.value || '',
+      ...(card.elements.namedItem('transport') ? { transport: card.elements.namedItem('transport').value } : {}),
+      ...(draft ? { allowedModels: draft.mode === 'selected' ? [...draft.selected] : null } : {}),
+    };
+  });
   runtimeLoading = true; $('saveRuntimeSettings').disabled = true; $('scanRuntimes').disabled = true;
   try {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });
+    initRuntimeModelDrafts(runtimeState.runtimes);
+    pruneDisallowedModelSelections(runtimeState.runtimes);
     renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); planUsage = []; usageGeneration++; renderPlanUsage(); loadPlanUsage(true); $('settingsStatus').textContent = 'Runtime preferences saved.';
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
 installTokenUsage(request, setRoom);
+// Auto routing scores: the key stays on the server; this page only learns where it came from and how fresh the scores are.
+function showBenchmarkSettings(info) {
+  if (!info) return;
+  const fromEnv = info.keySource === 'environment';
+  $('benchmarkKey').disabled = fromEnv; $('saveBenchmarkKey').disabled = fromEnv;
+  $('removeBenchmarkKey').hidden = info.keySource !== 'settings';
+  $('benchmarkKey').placeholder = fromEnv ? 'Set by ARTIFICIAL_ANALYSIS_API_KEY' : info.keySource ? 'Saved · enter a new key to replace it' : 'Paste your API key';
+  const fetched = info.fetchedAt ? new Date(info.fetchedAt).toLocaleString() : null;
+  $('benchmarkStatus').textContent = !info.keySource ? 'No key yet. Auto picks by preset level until scores are loaded.'
+    : info.status === 'current' ? `Scores for ${info.models} models, updated ${fetched}. Refreshed daily.`
+    : info.status === 'stale' ? `Using scores from ${fetched}. Latest refresh failed: ${info.error}`
+    : info.status === 'error' ? `Could not load scores: ${info.error}` : 'Loading scores…';
+}
+async function saveBenchmarkKey(apiKey) {
+  $('saveBenchmarkKey').disabled = true; $('benchmarkStatus').textContent = apiKey ? 'Checking key and loading scores…' : 'Removing key…';
+  try { showBenchmarkSettings(await request('/api/settings/benchmarks', { method: 'PUT', body: JSON.stringify({ apiKey }) })); $('benchmarkKey').value = ''; loadChatModels(); }
+  catch (error) { $('benchmarkStatus').textContent = error.message; }
+  finally { $('saveBenchmarkKey').disabled = false; }
+}
+$('benchmarkForm').addEventListener('submit', event => { event.preventDefault(); const key = $('benchmarkKey').value.trim(); if (key) saveBenchmarkKey(key); });
+$('removeBenchmarkKey').addEventListener('click', () => saveBenchmarkKey(null));
 // Desktop avatars: the setting lives on the server so the avatars' own menu and this page stay in step.
 async function loadAvatarSettings() {
   if (!state?.capabilities.desktopAvatars) return;
@@ -2694,7 +3452,7 @@ $('avatarExpressions').addEventListener('change', event => saveAvatarSettings({ 
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
-window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') loadAvatarSettings(); if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { loadAvatarSettings(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
@@ -2702,6 +3460,7 @@ try {
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   render();
+  connectEvents();
   migrateLocalStars();
   loadChatRuntimes();
   loadChatModels();
@@ -2727,27 +3486,153 @@ function restoreDraft() {
   try { quotes = JSON.parse(localStorage.getItem(`convoke-quotes:${currentRoomId}`) || '[]'); } catch { /* ignore a corrupt entry */ }
   composerQuotes = Array.isArray(quotes) ? quotes.filter(quote => typeof quote === 'string') : [];
   renderQuoteTray();
+  syncSendButton();
 }
-$('draft').addEventListener('input', () => { saveDraft(); growComposer(); });
-$('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); }, 0));
+$('draft').addEventListener('input', () => { saveDraft(); growComposer(); syncSendButton(); });
+$('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); syncSendButton(); }, 0));
 restoreDraft();
-window.addEventListener('beforeunload', saveDraft);
+window.addEventListener('beforeunload', () => { saveDraft(); eventSource?.close(); });
 function updateJumpButton() {
   const thread = $('messages');
-  $('jumpLatest').hidden = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 70;
+  const hidden = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 70;
+  $('jumpLatest').hidden = hidden;
+  if (!hidden) {
+    const composeArea = document.querySelector('.compose-area');
+    if (composeArea) $('jumpLatest').style.bottom = `${Math.max(96, composeArea.offsetHeight + 14)}px`;
+  }
 }
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
+function jumpToMessage(id) {
+  const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id);
+  if (!message) return;
+  message.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  message.classList.remove('message-flash');
+  void message.offsetWidth;
+  message.classList.add('message-flash');
+}
+function syncThreadFindVisibility() {
+  const selected = state && room();
+  const hasMessages = Boolean(selected && !selected.draft && state.messages.some(m => m.conversationId === selected.id));
+  const toggle = $('threadFindToggle');
+  toggle.hidden = !hasMessages || auxiliaryHash();
+  toggle.setAttribute('aria-expanded', String(threadFindOpen));
+  if (toggle.hidden && threadFindOpen) closeThreadFind({ restoreFocus: false });
+}
+function applyThreadFindHighlights({ scroll = true } = {}) {
+  const container = $('messages');
+  const term = threadFindQuery.trim();
+  if (!threadFindOpen || !term) {
+    clearThreadHighlights(container);
+    threadFindMarks = [];
+    threadFindIndex = -1;
+    $('threadFindCount').textContent = '';
+    $('threadFindPrev').disabled = $('threadFindNext').disabled = true;
+    return;
+  }
+  threadFindMarks = highlightThreadMatches(container, term);
+  if (!threadFindMarks.length) {
+    threadFindIndex = -1;
+    $('threadFindCount').textContent = '0 matches';
+    $('threadFindPrev').disabled = $('threadFindNext').disabled = true;
+    return;
+  }
+  if (threadFindIndex < 0 || threadFindIndex >= threadFindMarks.length) threadFindIndex = 0;
+  $('threadFindCount').textContent = `${threadFindIndex + 1} of ${threadFindMarks.length}`;
+  $('threadFindPrev').disabled = $('threadFindNext').disabled = false;
+  setActiveMatch(threadFindMarks, threadFindIndex, { scroll });
+}
+function openThreadFind() {
+  const selected = state && room();
+  if (!selected || selected.draft || auxiliaryHash()) return;
+  threadFindOpen = true;
+  $('threadFindBar').hidden = false;
+  $('threadFindToggle').setAttribute('aria-expanded', 'true');
+  $('threadFindInput').value = threadFindQuery;
+  applyThreadFindHighlights({ scroll: true });
+  $('threadFindInput').focus();
+  $('threadFindInput').select();
+}
+function closeThreadFind({ restoreFocus = true } = {}) {
+  threadFindOpen = false;
+  $('threadFindBar').hidden = true;
+  $('threadFindToggle').setAttribute('aria-expanded', 'false');
+  clearThreadHighlights($('messages'));
+  threadFindMarks = [];
+  threadFindIndex = -1;
+  if (restoreFocus) $('threadFindToggle').focus();
+}
+function stepThreadFind(delta) {
+  if (!threadFindMarks.length) return;
+  threadFindIndex = (threadFindIndex + delta + threadFindMarks.length) % threadFindMarks.length;
+  $('threadFindCount').textContent = `${threadFindIndex + 1} of ${threadFindMarks.length}`;
+  setActiveMatch(threadFindMarks, threadFindIndex, { scroll: true });
+}
+$('threadFindToggle').onclick = () => (threadFindOpen ? closeThreadFind() : openThreadFind());
+$('threadFindClose').onclick = () => closeThreadFind();
+$('threadFindPrev').onclick = () => stepThreadFind(-1);
+$('threadFindNext').onclick = () => stepThreadFind(1);
+$('threadFindInput').addEventListener('input', () => {
+  threadFindQuery = $('threadFindInput').value;
+  threadFindIndex = 0;
+  applyThreadFindHighlights({ scroll: true });
+});
+$('threadFindInput').addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    stepThreadFind(event.shiftKey ? -1 : 1);
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeThreadFind();
+  }
+});
 // Shortcut hints name the modifier the keydown handler below actually accepts on this platform.
 if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.repeat) return;
-  if ((event.ctrlKey || event.metaKey) && !event.altKey && ['k', 'n'].includes(event.key.toLowerCase())) {
-    event.preventDefault();
-    if (event.key.toLowerCase() === 'n') $('newChat').click();
-    else { if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click(); $('conversationSearch').focus(); $('conversationSearch').select(); }
+  const openDialog = document.querySelector('dialog[open]');
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && ['k', 'n', 'f', '\\'].includes(event.key.toLowerCase())) {
+    if (openDialog) return;
+    const key = event.key.toLowerCase();
+    if (key === 'f' && !auxiliaryHash() && room() && !room().draft) {
+      event.preventDefault();
+      openThreadFind();
+      return;
+    }
+    if (key === '\\') {
+      event.preventDefault();
+      document.querySelector('[data-toggle-sidebar]')?.click();
+      return;
+    }
+    if (key === 'k' || key === 'n') {
+      event.preventDefault();
+      if (key === 'n') $('newChat').click();
+      else { if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click(); $('conversationSearch').focus(); $('conversationSearch').select(); }
+      return;
+    }
   }
-  if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !$('stopRun').hidden && busy) $('stopRun').click();
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') {
+    if (!openDialog && !auxiliaryHash() && currentMode === 'ask' && !$('modelPill').disabled) {
+      event.preventDefault();
+      $('singleAgentPicker').togglePopover();
+    }
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['1', '2', '3', '4'].includes(event.key)) {
+    if (!openDialog && !auxiliaryHash()) {
+      const targetMode = ['ask', 'compare', 'fusion', 'discuss'][Number(event.key) - 1];
+      if (targetMode) {
+        event.preventDefault();
+        currentMode = targetMode; renderModes(); renderInspector(); syncSendButton();
+      }
+    }
+    return;
+  }
+  if (event.key === 'Escape' && !openDialog) {
+    if (threadFindOpen) { closeThreadFind(); return; }
+    if (!$('stopRun').hidden && roomBusy()) $('stopRun').click();
+  }
 });
 function decorateSources(bubble) {
   const urls = new Map();
@@ -2843,8 +3728,5 @@ async function migrateLocalStars() {
   render();
 }
 function renderCurrentStars() {
-  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), { senderName, renderMarkdown, jump: id => {
-    const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id);
-    message?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  } });
+  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), { senderName, renderMarkdown, jump: jumpToMessage });
 }
