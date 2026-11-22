@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { discoverChatModels, parseCursorModels, parseCursorVariant, readCursorDefaultModel, validateCompareModels } from '../src/models.js';
+import { discoverChatModels, filterCatalogModels, applyAllowedModels, parseCursorModels, parseCursorVariant, readCursorDefaultModel, validateCompareModels } from '../src/models.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { readClaudeDefaultModel } from '../src/local-agents.js';
 
@@ -102,4 +102,33 @@ test('Cursor default model comes from the Cursor CLI config and notes Premium co
   assert.deepEqual(await readCursorDefaultModel({ home, readFileImpl: config({ modelId: 'composer-2.5' }) }), { id: 'composer-2.5', label: 'composer-2.5', source: 'cursor-config', premium: true });
   assert.equal(await readCursorDefaultModel({ home, readFileImpl: config({ modelId: '--bad & cmd' }) }), null);
   assert.equal(await readCursorDefaultModel({ home, readFileImpl: async () => { throw new Error('missing'); } }), null);
+});
+
+test('filterCatalogModels and applyAllowedModels filter catalogs while keeping variant shape consistent', () => {
+  const cliCursor = [
+    { id: 'composer-2.5', label: 'Composer 2.5', group: 'Composer 2.5', base: 'composer-2.5', effort: '', fast: false },
+    { id: 'grok-4.7-high', label: 'Grok 4.7 High', group: 'Grok 4.7', base: 'grok-4.7', effort: 'high', fast: false },
+    { id: 'claude-4.6-opus', label: 'Claude Opus 4.6', group: 'Claude', base: 'claude-4.6-opus', effort: '', fast: false },
+  ];
+  assert.equal(filterCatalogModels('cursor-agent', cliCursor, null), cliCursor);
+  assert.deepEqual(
+    filterCatalogModels('cursor-agent', cliCursor, ['composer-2.5', 'grok-4.7-high']).map(m => m.id),
+    ['composer-2.5', 'grok-4.7-high'],
+  );
+  // Manual IDs added to a split-variant CLI catalog receive variant fields; flat SDK catalogs do not.
+  const cliWithManual = filterCatalogModels('cursor-agent', cliCursor, ['composer-2.5', 'grok-4.7-low'], { includeManual: true });
+  assert.deepEqual(cliWithManual[1], { id: 'grok-4.7-low', label: 'grok-4.7-low', base: 'grok-4.7', effort: 'low', fast: false });
+  assert.deepEqual(filterCatalogModels('cursor-agent', cliCursor, ['composer-2.5', 'grok-4.7-low'], { includeManual: false }).map(m => m.id), ['composer-2.5']);
+
+  const sdkCursor = [{ id: 'grok-4.7', label: 'Grok 4.7' }, { id: 'claude-4.6-opus', label: 'Claude Opus 4.6' }];
+  const sdkWithManual = filterCatalogModels('cursor-agent', sdkCursor, ['grok-4.7', 'composer-2.5'], { includeManual: true });
+  assert.deepEqual(sdkWithManual, [{ id: 'grok-4.7', label: 'Grok 4.7' }, { id: 'composer-2.5', label: 'composer-2.5' }]);
+  assert.equal(Object.hasOwn(sdkWithManual[1], 'base'), false);
+
+  const filtered = applyAllowedModels(
+    { 'cursor-agent': sdkCursor, claude: [{ id: 'opus', label: 'Opus' }, { id: 'haiku', label: 'Haiku' }] },
+    [{ id: 'cursor-agent', allowedModels: ['grok-4.7'] }, { id: 'claude', allowedModels: null }],
+  );
+  assert.deepEqual(filtered['cursor-agent'].map(m => m.id), ['grok-4.7']);
+  assert.deepEqual(filtered.claude.map(m => m.id), ['opus', 'haiku']);
 });

@@ -96,3 +96,40 @@ test('runtime API rescans, persists preferences after reload, and rejects missin
     assert.equal(blocked.status, 403);
   } finally { await new Promise(resolve => app.close(resolve)); }
 }));
+
+test('validateRuntimeSettings and runtime API persist per-provider allowedModels', async () => fixture(async dir => {
+  const settings = RUNTIMES.map(r => ({ id: r.id, enabled: false, executablePath: '' }));
+  const configured = validateRuntimeSettings(settings.map(r => r.id === 'cursor-agent'
+    ? { ...r, allowedModels: [' grok-4.7 ', 'composer-2.5', 'grok-4.7'] }
+    : r));
+  assert.deepEqual(configured['cursor-agent'].allowedModels, ['grok-4.7', 'composer-2.5']);
+  assert.equal(configured.codex.allowedModels, undefined);
+  assert.deepEqual(validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: [] } : r)).codex.allowedModels, []);
+  assert.equal(validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: null } : r)).codex.allowedModels, undefined);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => r.id === 'cursor' ? { ...r, allowedModels: ['grok-4.7'] } : r)), /chat agents/);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: 'grok-4.7' } : r)), /up to 200/);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: Array.from({ length: 201 }, (_, i) => `m-${i}`) } : r)), /up to 200/);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: ['--bad & cmd'] } : r)), /valid model ID/);
+  assert.throws(() => validateRuntimeSettings(settings.map(r => r.id === 'codex' ? { ...r, allowedModels: [''] } : r)), /valid model ID/);
+
+  const detected = await detectRuntimes({ env: {}, home: dir, settings: { 'cursor-agent': { allowedModels: ['grok-4.7', 'composer-2.5'] } } });
+  assert.deepEqual(detected.runtimes.find(r => r.id === 'cursor-agent').allowedModels, ['grok-4.7', 'composer-2.5']);
+  assert.equal(detected.runtimes.find(r => r.id === 'codex').allowedModels, null);
+
+  const filename = path.join(dir, 'state.json');
+  const app = createApp({ store: new Store(filename), env: {}, detectRuntimesImpl: options => detectRuntimes({ ...options, home: dir }) });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const put = body => fetch(base + '/api/settings/runtimes', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const withAllowed = settings.map(r => r.id === 'cursor-agent' ? { ...r, allowedModels: ['grok-4.7', 'composer-2.5'] } : r);
+    const saved = await (await put({ runtimes: withAllowed })).json();
+    assert.deepEqual(saved.runtimes.find(r => r.id === 'cursor-agent').allowedModels, ['grok-4.7', 'composer-2.5']);
+    assert.deepEqual(new Store(filename).data.runtimeSettings['cursor-agent'].allowedModels, ['grok-4.7', 'composer-2.5']);
+    const loaded = await (await fetch(base + '/api/settings/runtimes')).json();
+    assert.deepEqual(loaded.runtimes.find(r => r.id === 'cursor-agent').allowedModels, ['grok-4.7', 'composer-2.5']);
+    const reset = await (await put({ runtimes: settings.map(r => ({ ...r, allowedModels: null })) })).json();
+    assert.equal(reset.runtimes.find(r => r.id === 'cursor-agent').allowedModels, null);
+    assert.equal(new Store(filename).data.runtimeSettings['cursor-agent'].allowedModels, undefined);
+  } finally { await new Promise(resolve => app.close(resolve)); }
+}));

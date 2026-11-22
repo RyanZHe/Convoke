@@ -69,6 +69,33 @@ export async function readCursorDefaultModel({ home = os.homedir(), readFileImpl
   } catch { return null; }
 }
 
+export function filterCatalogModels(runtimeId, discovered, allowedModels, { includeManual = true } = {}) {
+  const list = Array.isArray(discovered) ? discovered : [];
+  if (!Array.isArray(allowedModels)) return list;
+  const allowed = new Set(allowedModels);
+  const kept = list.filter(model => model?.id && allowed.has(model.id));
+  if (!includeManual) return kept;
+  const seen = new Set(kept.map(model => model.id));
+  // Only attach split-variant fields when the discovered Cursor catalog itself uses split variants;
+  // native SDK catalogs use flat entries, and mixing shapes hides non-variant entries in the picker.
+  const hasCursorVariants = runtimeId === 'cursor-agent' && list.some(model => typeof model?.base === 'string');
+  const manual = [];
+  for (const entry of allowedModels) {
+    const id = typeof entry === 'string' ? entry.trim() : '';
+    if (!id || seen.has(id) || !validModelId(id)) continue;
+    seen.add(id);
+    manual.push({ id, label: id, ...(hasCursorVariants ? parseCursorVariant(id) : {}) });
+  }
+  return [...kept, ...manual];
+}
+
+export function applyAllowedModels(catalogs, runtimes, options = {}) {
+  const byId = new Map((Array.isArray(runtimes) ? runtimes : []).map(runtime => [runtime.id, runtime]));
+  return Object.fromEntries(
+    Object.entries(catalogs || {}).map(([id, list]) => [id, filterCatalogModels(id, list, byId.get(id)?.allowedModels ?? null, options)])
+  );
+}
+
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile), includeConfigured = true }) {
   const models = { antigravity: [], codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [] };

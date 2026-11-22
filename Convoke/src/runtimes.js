@@ -2,7 +2,8 @@ import { access, stat, readdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { EFFORT_LEVELS } from './local-agents.js';
+import { EFFORT_LEVELS, CHAT_RUNTIME_IDS } from './local-agents.js';
+import { validModelId } from './models.js';
 import { antigravityRoot } from './antigravity.js';
 import { installedAntigravity } from './antigravity-install.js';
 import { providerCapabilities } from './provider-capabilities.js';
@@ -38,6 +39,18 @@ export function validateRuntimeSettings(runtimes, platform = process.platform) {
     if (runtime.model) settings[runtime.id].model = runtime.model;
     if (runtime.effort !== undefined && runtime.effort !== '' && !EFFORT_LEVELS[runtime.id]?.includes(runtime.effort)) throw new Error('Choose a supported thinking level for this agent');
     if (runtime.effort) settings[runtime.id].effort = runtime.effort;
+    if (runtime.allowedModels !== undefined && runtime.allowedModels !== null) {
+      if (!CHAT_RUNTIME_IDS.includes(runtime.id)) throw new Error('Available models can only be configured for chat agents.');
+      if (!Array.isArray(runtime.allowedModels) || runtime.allowedModels.length > 200) throw new Error('Available models must be a list of up to 200 model IDs.');
+      const normalized = [];
+      for (const entry of runtime.allowedModels) {
+        if (typeof entry !== 'string') throw new Error('Each available model must be a valid model ID.');
+        const id = entry.trim();
+        if (!id || !validModelId(id)) throw new Error('Each available model must be a valid model ID.');
+        normalized.push(id);
+      }
+      settings[runtime.id].allowedModels = [...new Set(normalized)];
+    }
   }
   return settings;
 }
@@ -89,7 +102,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
     const transport = preference?.transport || 'native';
     const bundledSdk = !override && transport === 'native' && ['claude', 'cursor-agent'].includes(runtime.id);
     const installed = Boolean(executablePath) || bundledSdk;
-    return { ...runtime, transport, capabilities: providerCapabilities({ ...runtime, transport }), model: preference?.model || null, effort: preference?.effort || null, installed, executablePath, configuredPath: override, enabled: installed && (preference?.enabled ?? true), selected: preference?.enabled ?? installed, source: override ? 'manual' : bundledSdk && !executablePath ? 'bundled-sdk' : 'automatic', error: installed ? null : error };
+    return { ...runtime, transport, capabilities: providerCapabilities({ ...runtime, transport }), model: preference?.model || null, effort: preference?.effort || null, allowedModels: Array.isArray(preference?.allowedModels) ? [...preference.allowedModels] : null, installed, executablePath, configuredPath: override, enabled: installed && (preference?.enabled ?? true), selected: preference?.enabled ?? installed, source: override ? 'manual' : bundledSdk && !executablePath ? 'bundled-sdk' : 'automatic', error: installed ? null : error };
   }));
   return { runtimes, scannedAt: new Date().toISOString(), platform };
 }

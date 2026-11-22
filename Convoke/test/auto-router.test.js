@@ -1,0 +1,277 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { classifyPrompt, routeByCategory, WORK_CATEGORIES } from '../public/model-presets.js';
+import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
+
+const entry = (name, { intelligence = 50, coding = null, domains = {}, outputSpeed = 100, firstToken = 1, priceInput = 1, priceOutput = 4 } = {}) =>
+  ({ name, slug: '', creator: '', intelligence, coding, domains: { engineering: null, finance: null, legal: null, health: null, strategy: null, economics: null, ...domains }, outputSpeed, firstToken, priceInput, priceOutput });
+
+test('classifyPrompt sorts drafts into categories of work', () => {
+  const cases = [
+    ['Why does server.js throw on start?', 'debugging'],
+    ['TypeError: x is undefined\n    at main (app.js:12:3)', 'debugging'],
+    ['Add a dark mode toggle to the settings page in React', 'coding'],
+    ['Review this NDA clause about liability', 'legal'],
+    ['What dosage of ibuprofen is typical for adults?', 'health'],
+    ['Explain the depreciation on this balance sheet', 'finance'],
+    ['How does inflation affect interest rates?', 'economics'],
+    ['Draft a go-to-market roadmap for our new product', 'strategy'],
+    ['What are the latest releases from this week?', 'research'],
+    ['Rewrite this email so it sounds friendlier', 'writing'],
+    ['What is the capital of France?', 'quick'],
+    ['I keep going back and forth on whether to move to a new city for a fresh start. ' + 'There are good and bad sides. '.repeat(5), 'general'],
+  ];
+  for (const [text, category] of cases) assert.equal(classifyPrompt(text).category, category, text);
+});
+
+test('project folders and web search shape the category', () => {
+  assert.equal(classifyPrompt('Tidy up the README', { project: true }).category, 'coding');
+  assert.equal(classifyPrompt('The page is broken after the update', { project: true }).category, 'debugging');
+  assert.equal(classifyPrompt('Who won the match?', { webSearch: true }).category, 'research');
+  // Code signals win over domain words that appear inside code work.
+  assert.equal(classifyPrompt('Write a python function that validates an invoice total').category, 'coding');
+});
+
+test('classifyPrompt reports the preset tier alongside the category', () => {
+  assert.equal(classifyPrompt('What is 2+2?').tier, 0);
+  assert.equal(classifyPrompt('Do a thorough audit of the payment flow and design a migration plan').tier, 3);
+  for (const id of Object.keys(WORK_CATEGORIES)) assert.ok(WORK_CATEGORIES[id].label);
+});
+
+const runtimes = [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }, { id: 'cursor-agent', enabled: true }];
+const catalogs = {
+  codex: [{ id: 'gpt-fast-mini', label: 'Mini' }],
+  claude: [{ id: 'claude-big', label: 'Big' }, { id: 'claude-unscored', label: 'Unscored' }],
+  'cursor-agent': [{ id: 'law-model-high', base: 'law-model', effort: 'high', fast: false }, { id: 'law-model-low', base: 'law-model', effort: 'low', fast: false }, { id: 'law-model-high-fast', base: 'law-model', effort: 'high', fast: true }],
+};
+const mini = entry('Mini', { intelligence: 30, outputSpeed: 300, firstToken: 0.3, priceInput: 0.1, priceOutput: 0.4 });
+const big = entry('Big', { intelligence: 70, outputSpeed: 60, firstToken: 3, priceInput: 5, priceOutput: 25 });
+const law = entry('Law', { intelligence: 55, domains: { legal: 90 }, outputSpeed: 80, firstToken: 2, priceInput: 2, priceOutput: 8 });
+const benchmarks = { codex: { 'gpt-fast-mini': mini }, claude: { 'claude-big': big }, 'cursor-agent': { 'law-model-high': law, 'law-model-low': law, 'law-model-high-fast': law } };
+
+test('Auto picks by the score that matters for the category', () => {
+  const quick = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Capital of France?' });
+  assert.deepEqual([quick.category, quick.runtimeId, quick.model, quick.effort], ['quick', 'codex', 'gpt-fast-mini', 'low']);
+  const hard = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Refactor the auth module in server.js and explain the trade-offs' });
+  assert.deepEqual([hard.category, hard.runtimeId, hard.model, hard.effort], ['coding', 'claude', 'claude-big', 'high']);
+  const legal = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Is this indemnification clause in our contract enforceable?' });
+  assert.equal(legal.category, 'legal');
+  assert.equal(legal.runtimeId, 'cursor-agent');
+  // Cursor's thinking level is part of the model ID: the tier's variant, never the fast one.
+  assert.equal(legal.model, 'law-model-low');
+  assert.equal(legal.effort, '');
+  assert.match(legal.description, /legal score 90.*Artificial Analysis/);
+});
+
+test('Auto respects project folders, web search, and spent plans', () => {
+  const project = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Is this indemnification clause enforceable?', project: true });
+  assert.ok(['codex', 'claude'].includes(project.runtimeId));
+  const searching = routeByCategory({ runtimes, catalogs, benchmarks, text: 'latest news', webSearch: true, webSearchAgents: ['claude'] });
+  assert.equal(searching.runtimeId, 'claude');
+  const spent = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Capital of France?', exhausted: ['codex'] });
+  assert.notEqual(spent.runtimeId, 'codex');
+});
+
+test('Auto falls back to presets when no enabled model has scores', () => {
+  assert.equal(routeByCategory({ runtimes, catalogs, benchmarks: {}, text: 'hi' }), null);
+  assert.equal(routeByCategory({ runtimes: runtimes.map(runtime => ({ ...runtime, enabled: false })), catalogs, benchmarks, text: 'hi' }), null);
+});
+
+test('model signatures ignore vendor, thinking level, and word order', () => {
+  assert.equal(modelSignature('claude-opus-4-6'), 'opus@4.6');
+  assert.equal(modelSignature('claude-4.6-opus-high-thinking'), 'opus@4.6');
+  assert.equal(modelSignature('Claude Opus 4.6 (Adaptive Reasoning, Max Effort)'), 'opus@4.6');
+  assert.equal(modelSignature('claude-sonnet-4-5-20250929'), 'sonnet@4.5');
+  assert.equal(modelSignature('anthropic/claude-sonnet-4-5[1m]'), 'sonnet@4.5');
+  assert.equal(modelSignature('grok-4.7-xhigh-fast'), 'grok@4.7');
+  assert.equal(modelSignature('gemini-3-pro-preview'), 'gemini pro@3');
+  assert.equal(modelSignature('opus'), null);
+  assert.notEqual(modelSignature('gpt-5.5'), modelSignature('gpt-5.5-codex'));
+});
+
+test('matchBenchmarks maps catalog IDs to the strongest AA variant', () => {
+  const entries = [entry('Claude Opus 4.6 (Non-reasoning)', { intelligence: 40 }), entry('Claude Opus 4.6 (Max Effort)', { intelligence: 60 }), entry('Grok 4.7', { intelligence: 55 })];
+  const matched = matchBenchmarks({ claude: [{ id: 'claude-opus-4-6', label: 'Opus 4.6' }, { id: 'default', label: 'Default' }], 'cursor-agent': [{ id: 'grok-4.7-high', label: 'Grok 4.7' }] }, entries);
+  assert.equal(matched.claude['claude-opus-4-6'].intelligence, 60);
+  assert.equal(matched.claude.default, undefined);
+  assert.equal(matched['cursor-agent']['grok-4.7-high'].name, 'Grok 4.7');
+  assert.deepEqual(matchBenchmarks({ claude: [{ id: 'x-1' }] }, undefined), {});
+});
+
+const apiModel = {
+  id: 'a', name: 'Claude Opus 4.6 (Max)', slug: 'claude-opus-4-6', model_creator: { id: 'c', name: 'Anthropic' },
+  evaluations: { artificial_analysis_intelligence_index: 61.2, artificial_analysis_coding_index: null, artificial_analysis_legal_index: 70.5 },
+  pricing: { price_1m_input_tokens: 5, price_1m_output_tokens: 25 },
+  performance: { median_output_tokens_per_second: 50, median_time_to_first_token_seconds: 2 },
+  performance_v3: { mean_output_tokens_per_second: 62, mean_time_to_first_token_seconds: null },
+};
+
+test('parseBenchmarks keeps routing fields and drops unscored models', () => {
+  const [parsed, ...rest] = parseBenchmarks([apiModel, { name: 'No score', evaluations: {} }, null]);
+  assert.equal(rest.length, 0);
+  assert.deepEqual([parsed.intelligence, parsed.coding, parsed.domains.legal, parsed.domains.finance], [61.2, null, 70.5, null]);
+  // v3 speed is preferred; a missing v3 value falls back to the legacy median.
+  assert.deepEqual([parsed.outputSpeed, parsed.firstToken, parsed.priceInput, parsed.priceOutput, parsed.creator], [62, 2, 5, 25, 'Anthropic']);
+  assert.deepEqual(parseBenchmarks({}), []);
+});
+
+function memoryStore(data = {}) { return { data, saves: 0, save() { this.saves++; } }; }
+const reply = (status, body) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
+
+test('refresh pages through the free endpoint with the key and caches for a day', async () => {
+  const store = memoryStore({ benchmarkSettings: { apiKey: 'key-12345678' } });
+  const calls = [];
+  let clock = Date.parse('2026-11-21T00:00:00Z');
+  const fetchImpl = async (url, options) => {
+    calls.push([url, options.headers['x-api-key']]);
+    const page = Number(new URL(url).searchParams.get('page'));
+    return reply(200, { data: [apiModel], pagination: { page, has_more: page < 2 } });
+  };
+  const refresh = createBenchmarkRefresh({ store, fetchImpl, now: () => clock });
+  await refresh();
+  assert.deepEqual(calls, [[`${BENCHMARK_URL}?page=1`, 'key-12345678'], [`${BENCHMARK_URL}?page=2`, 'key-12345678']]);
+  assert.equal(store.data.modelBenchmarks.models.length, 2);
+  assert.equal(store.data.modelBenchmarks.status, 'current');
+  clock += 3600000; await refresh();
+  assert.equal(calls.length, 2);
+  clock += 86400000; await refresh();
+  assert.equal(calls.length, 4);
+  const info = benchmarkInfo(store.data);
+  assert.equal(info.keySource, 'settings');
+  assert.ok(!JSON.stringify(info).includes('key-12345678'));
+});
+
+test('refresh keeps old scores on failure, and does nothing without a key', async () => {
+  const store = memoryStore({ benchmarkSettings: { apiKey: 'key-12345678' }, modelBenchmarks: { models: [{ name: 'Old' }], fetchedAt: '2026-01-01T00:00:00Z', status: 'current', keyHint: '5678' } });
+  await createBenchmarkRefresh({ store, fetchImpl: async () => reply(429, {}) })(true);
+  assert.equal(store.data.modelBenchmarks.status, 'stale');
+  assert.equal(store.data.modelBenchmarks.models[0].name, 'Old');
+  assert.match(store.data.modelBenchmarks.error, /limit/);
+  const rejected = memoryStore({ benchmarkSettings: { apiKey: 'other-key-0000' } });
+  await createBenchmarkRefresh({ store: rejected, fetchImpl: async () => reply(401, {}) })(true);
+  assert.equal(rejected.data.modelBenchmarks.status, 'error');
+  let called = false;
+  const empty = memoryStore();
+  await createBenchmarkRefresh({ store: empty, fetchImpl: async () => { called = true; } })(true);
+  assert.equal(called, false);
+  // The environment variable takes precedence over a saved key.
+  assert.equal(benchmarkInfo({ benchmarkSettings: { apiKey: 'x' } }, { ARTIFICIAL_ANALYSIS_API_KEY: 'y' }).keySource, 'environment');
+});
+
+test('validateBenchmarkKey accepts plausible keys and clears on empty', () => {
+  assert.equal(validateBenchmarkKey('  aa_live_1234567890  '), 'aa_live_1234567890');
+  assert.equal(validateBenchmarkKey(''), null);
+  assert.equal(validateBenchmarkKey(null), null);
+  assert.throws(() => validateBenchmarkKey('short'));
+  assert.throws(() => validateBenchmarkKey('has spaces in it'));
+  assert.throws(() => validateBenchmarkKey(42));
+});
+
+test('the models endpoint attaches scores, and the key never leaves the server', async () => {
+  const { createApp } = await import('../src/server.js');
+  const { seededData } = await import('./fixtures.js');
+  const store = memoryStore(seededData());
+  const requested = [];
+  const fetchImpl = async (url, options) => {
+    if (!String(url).startsWith(BENCHMARK_URL)) return reply(500, {});
+    requested.push(options.headers['x-api-key']);
+    return reply(200, { data: [apiModel], pagination: { page: 1, has_more: false } });
+  };
+  const server = createApp({ store, env: {}, fetchImpl, runLocalAgentImpl: async () => ({ content: '' }),
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'claude', name: 'Claude', enabled: true }] }),
+    discoverChatModelsImpl: async () => ({ claude: [{ id: 'claude-opus-4-6', label: 'Opus 4.6' }] }),
+    readClaudeDefaultModelImpl: async () => null, readCursorDefaultModelImpl: async () => null,
+    antigravityImpl: { status: async () => ({ phase: 'idle' }), close: async () => {} } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const put = body => fetch(base + '/api/settings/benchmarks', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  try {
+    const saved = await put({ apiKey: 'secret-key-1234' });
+    const savedText = await saved.text();
+    assert.equal(saved.status, 200);
+    assert.ok(!savedText.includes('secret-key-1234'));
+    assert.deepEqual(requested, ['secret-key-1234']);
+    assert.equal(JSON.parse(savedText).status, 'current');
+    const models = await (await fetch(base + '/api/chat/models')).text();
+    assert.ok(!models.includes('secret-key-1234'));
+    const body = JSON.parse(models);
+    assert.equal(body.benchmarks.claude['claude-opus-4-6'].domains.legal, 70.5);
+    assert.equal(body.benchmarkInfo.keySource, 'settings');
+    assert.equal((await put({ apiKey: 'bad key' })).status, 400);
+    const removed = await (await put({ apiKey: null })).json();
+    assert.equal(removed.keySource, null);
+    assert.equal(store.data.benchmarkSettings, undefined);
+    assert.equal(store.data.modelBenchmarks, undefined);
+  } finally { server.cancelRuns?.(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('per-provider allowedModels filters models, benchmarks, Auto routing, and invalidates catalog cache', async () => {
+  const { createApp } = await import('../src/server.js');
+  const { RUNTIMES } = await import('../src/runtimes.js');
+  const { seededData } = await import('./fixtures.js');
+  const store = memoryStore(seededData());
+  const cursorModels = [
+    { id: 'grok-4.7', label: 'Grok 4.7' },
+    { id: 'composer-2.5', label: 'Composer 2.5' },
+    { id: 'claude-4.6-opus', label: 'Claude Opus 4.6' },
+    { id: 'gpt-5.4', label: 'GPT 5.4' },
+  ];
+  store.data.modelBenchmarks = {
+    status: 'current',
+    fetchedAt: '2026-11-22T00:00:00Z',
+    models: [
+      entry('Grok 4.7', { intelligence: 55, domains: { legal: 65 }, outputSpeed: 120 }),
+      entry('Composer 2.5', { intelligence: 45, outputSpeed: 220 }),
+      entry('Claude Opus 4.6', { intelligence: 75, domains: { legal: 95 }, outputSpeed: 60 }),
+      entry('GPT 5.4', { intelligence: 70, domains: { legal: 90 }, outputSpeed: 90 }),
+    ],
+  };
+  const runtimes = RUNTIMES.map(r => ({ ...r, enabled: r.id === 'cursor-agent', installed: r.id === 'cursor-agent', executablePath: '' }));
+  const server = createApp({
+    store,
+    env: {},
+    detectRuntimesImpl: async ({ settings = {} }) => ({
+      runtimes: runtimes.map(r => ({
+        ...r,
+        allowedModels: Array.isArray(settings[r.id]?.allowedModels) ? [...settings[r.id].allowedModels] : null,
+      })),
+      scannedAt: new Date().toISOString(),
+      platform: 'linux',
+    }),
+    discoverChatModelsImpl: async () => ({ antigravity: [], codex: [], claude: [], 'cursor-agent': cursorModels }),
+    runLocalAgentImpl: async () => ({ content: '' }),
+    readClaudeDefaultModelImpl: async () => null,
+    readCursorDefaultModelImpl: async () => null,
+    antigravityImpl: { status: async () => ({ phase: 'idle' }), close: async () => {} },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const initial = await (await fetch(base + '/api/chat/models')).json();
+    assert.deepEqual(initial.discoveredModels['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5', 'claude-4.6-opus', 'gpt-5.4']);
+    assert.deepEqual(initial.models['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5', 'claude-4.6-opus', 'gpt-5.4']);
+    assert.equal(routeByCategory({ runtimes, catalogs: initial.models, benchmarks: initial.benchmarks, text: 'Review this NDA liability clause' }).model, 'claude-4.6-opus');
+
+    const payload = RUNTIMES.map(r => ({
+      id: r.id,
+      enabled: r.id === 'cursor-agent',
+      executablePath: '',
+      ...(r.id === 'cursor-agent' ? { allowedModels: ['grok-4.7', 'composer-2.5'] } : {}),
+    }));
+    const saved = await fetch(base + '/api/settings/runtimes', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimes: payload }) });
+    assert.equal(saved.status, 200);
+
+    const restricted = await (await fetch(base + '/api/chat/models')).json();
+    assert.deepEqual(restricted.discoveredModels['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5', 'claude-4.6-opus', 'gpt-5.4']);
+    assert.deepEqual(restricted.models['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5']);
+    assert.deepEqual(Object.keys(restricted.benchmarks['cursor-agent']).sort(), ['composer-2.5', 'grok-4.7']);
+
+    const routed = routeByCategory({
+      runtimes: (await saved.json()).runtimes,
+      catalogs: restricted.models,
+      benchmarks: restricted.benchmarks,
+      text: 'Review this NDA liability clause',
+    });
+    assert.equal(routed.model, 'grok-4.7');
+  } finally { server.cancelRuns?.(); await new Promise(resolve => server.close(resolve)); }
+});

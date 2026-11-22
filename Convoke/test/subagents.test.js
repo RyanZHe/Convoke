@@ -288,3 +288,35 @@ test('Gemini subagents with web search show approval cards in the conversation',
     assert.match(store.data.messages.at(-1).body, /choice yes$/);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('subagentBroker filters discovered models by runtime allowedModels', async () => {
+  const calls = [];
+  const runtimes = [
+    runtime('claude'),
+    runtime('cursor-agent', { allowedModels: ['grok-4.6-high'] }),
+  ];
+  const store = { data: seededData(), save() {} };
+  const server = createApp({
+    store,
+    env: {},
+    detectRuntimesImpl: async () => ({ runtimes }),
+    discoverChatModelsImpl: async () => ({ 'cursor-agent': [{ id: 'grok-4.7-xhigh' }, { id: 'grok-4.6-high' }] }),
+    providerHubImpl: { listModels: async () => [{ id: 'grok-4.7-xhigh' }, { id: 'grok-4.6-high' }], async reset() {}, async close() {} },
+    runLocalAgentImpl: async options => {
+      calls.push(options);
+      if (options.runtime.id === 'claude') {
+        const res = await (await post(options.subagents.url, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'spawn_subagent', arguments: { provider: 'grok', task: 'Say hi' } } })).json();
+        return { content: res.result.content[0].text, runtimeId: 'claude', runtimeName: 'Claude' };
+      }
+      return { content: 'hi', model: options.runtime.model, runtimeId: 'cursor-agent', runtimeName: 'Cursor' };
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const res = await fetch(base + '/api/conversations/test-chat/messages', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'Delegate', mode: 'ask', runtimeId: 'claude', model: 'opus' }) });
+    assert.equal(res.status, 200);
+    const cursorCall = calls.find(c => c.runtime.id === 'cursor-agent');
+    assert.equal(cursorCall.runtime.model, 'grok-4.6-high');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
