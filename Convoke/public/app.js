@@ -1,5 +1,5 @@
 import { enhanceMessage, renderStarred, renderReactionBar } from './message-features.js';
-import './scroll-indicator.js';
+import { updateScrollTimeline } from './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usage.js';
 import { renderMarkdown } from './markdown.js';
@@ -1598,7 +1598,10 @@ function renderMessages({ preserveScroll = true } = {}) {
   for (const trace of liveMessages.querySelectorAll('[data-thinking-key]')) thinkingTraceOpen.set(trace.dataset.thinkingKey, trace.open);
   const roomChanged = renderedRoom !== room()?.id;
   if (roomChanged) { messageCache.clear(); liveMessages.replaceChildren(); renderedRoom = room()?.id; }
-  if (!room()) return;
+  if (!room()) {
+    updateScrollTimeline([], messageCache);
+    return;
+  }
   const currentRoom = room();
   const isBusy = roomBusy(currentRoom.id);
   const nextCache = new Map();
@@ -1804,6 +1807,7 @@ function renderMessages({ preserveScroll = true } = {}) {
   }
   messageCache = nextCache;
   liveMessages.scrollTop = preserveScroll && !atBottom && !roomChanged ? previousTop : liveMessages.scrollHeight;
+  updateScrollTimeline(items, nextCache);
   if (threadFindOpen) applyThreadFindHighlights({ scroll: false });
   syncThreadFindVisibility();
   updateJumpButton();
