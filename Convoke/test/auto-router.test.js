@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPrompt, routeByCategory, WORK_CATEGORIES } from '../public/model-presets.js';
+import { classifyPrompt, routeByCategory, candidatePacing, WORK_CATEGORIES } from '../public/model-presets.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
 const entry = (name, { intelligence = 50, coding = null, domains = {}, outputSpeed = 100, firstToken = 1, priceInput = 1, priceOutput = 4 } = {}) =>
@@ -274,4 +274,129 @@ test('per-provider allowedModels filters models, benchmarks, Auto routing, and i
     });
     assert.equal(routed.model, 'grok-4.7');
   } finally { server.cancelRuns?.(); await new Promise(resolve => server.close(resolve)); }
+});
+
+test('candidatePacing selects worst applicable window and respects model-scoped pools', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z');
+  // Hot 5-hour window overrides relaxed Weekly window.
+  const hotSession = [{
+    runtimeId: 'claude',
+    windows: [
+      { id: 'five_hour', label: '5-hour', usedPercent: 75, resetsAt: '2026-11-12T14:30:00Z' },
+      { id: 'seven_day', label: 'Weekly', usedPercent: 10, resetsAt: '2026-11-16T00:00:00Z' },
+    ],
+  }];
+  const sessionPace = candidatePacing(hotSession, 'claude', 'sonnet', now);
+  assert.equal(sessionPace.exhausted, false);
+  assert.equal(sessionPace.label, '5-hour');
+  assert.equal(Math.round(sessionPace.difference), 25);
+
+  // Hot Weekly window overrides just-reset 5-hour window.
+  const hotWeekly = [{
+    runtimeId: 'codex',
+    windows: [
+      { id: 'codex-primary', label: '5-hour', usedPercent: 5, resetsAt: '2026-11-12T14:30:00Z' },
+      { id: 'codex-secondary', label: 'Weekly', usedPercent: 85, resetsAt: '2026-11-16T00:00:00Z' },
+    ],
+  }];
+  const weeklyPace = candidatePacing(hotWeekly, 'codex', 'gpt-6-sol', now);
+  assert.equal(weeklyPace.label, 'Weekly');
+  assert.equal(Math.round(weeklyPace.difference), 35);
+
+  // Near-limit urgency protects windows past 80% even when elapsed time matches usedPercent.
+  const nearLimit = [{
+    runtimeId: 'claude',
+    windows: [{ id: 'five_hour', label: '5-hour', usedPercent: 92, resetsAt: '2026-11-12T12:30:00Z' }],
+  }];
+  assert.equal(candidatePacing(nearLimit, 'claude', 'sonnet', now).pressure, 30);
+
+  // Claude scoped windows: Opus weekly exhausted skips Opus, keeps Sonnet; Cowork weekly is ignored.
+  const claudeScoped = [{
+    runtimeId: 'claude',
+    windows: [
+      { id: 'seven_day_opus', label: 'Opus weekly', usedPercent: 100, resetsAt: '2026-11-16T00:00:00Z' },
+      { id: 'seven_day_cowork', label: 'Cowork weekly', usedPercent: 100, resetsAt: '2026-11-16T00:00:00Z' },
+      { id: 'five_hour', label: '5-hour', usedPercent: 20, resetsAt: '2026-11-12T14:30:00Z' },
+    ],
+  }];
+  assert.equal(candidatePacing(claudeScoped, 'claude', 'opus', now).exhausted, true);
+  assert.equal(candidatePacing(claudeScoped, 'claude', 'sonnet', now).exhausted, false);
+
+  // Cursor pool scoping: Monthly API models at 100% does not exhaust Grok/Composer when Monthly included has room.
+  const cursorScoped = [{
+    runtimeId: 'cursor-agent',
+    windows: [
+      { id: 'total', label: 'Monthly included', usedPercent: 20, startsAt: '2026-11-01T00:00:00Z', resetsAt: '2026-12-01T00:00:00Z' },
+      { id: 'auto', label: 'Monthly Auto', usedPercent: 15, startsAt: '2026-11-01T00:00:00Z', resetsAt: '2026-12-01T00:00:00Z' },
+      { id: 'api', label: 'Monthly API models', usedPercent: 100, startsAt: '2026-11-01T00:00:00Z', resetsAt: '2026-12-01T00:00:00Z' },
+    ],
+  }];
+  assert.equal(candidatePacing(cursorScoped, 'cursor-agent', 'grok-4.7', now).exhausted, false);
+  assert.equal(candidatePacing(cursorScoped, 'cursor-agent', 'composer-2.5', now).exhausted, false);
+  assert.equal(candidatePacing(cursorScoped, 'cursor-agent', 'claude-4.6-opus', now).exhausted, true);
+
+  // Antigravity 3p- vs Gemini scoping and untouched 0% neutrality.
+  const googleScoped = [{
+    runtimeId: 'antigravity',
+    windows: [
+      { id: 'gemini-5h', label: '5-hour', usedPercent: 0, resetsAt: null },
+      { id: '3p-weekly', label: 'Weekly', bucket: 'Claude & GPT (shared)', usedPercent: 99, resetsAt: '2026-11-16T00:00:00Z' },
+    ],
+  }];
+  const gemPace = candidatePacing(googleScoped, 'antigravity', 'gemini-3.1-pro', now);
+  assert.equal(gemPace.exhausted, false);
+  assert.equal(gemPace.pressure, 0);
+  assert.equal(candidatePacing(googleScoped, 'antigravity', 'claude-sonnet', now).exhausted, true);
+
+  // Stale reports are ignored.
+  assert.equal(candidatePacing([{ ...hotSession[0], stale: true }], 'claude', 'sonnet', now), null);
+});
+
+test('routeByCategory factors in pacing, preserves large quality gaps, and skips scoped exhaustion', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z');
+  const twoRuntimes = [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }];
+  const twoCatalogs = {
+    codex: [{ id: 'gpt-frontier', label: 'GPT Frontier' }],
+    claude: [{ id: 'claude-frontier', label: 'Claude Frontier' }],
+  };
+  const twoBenchmarks = {
+    codex: { 'gpt-frontier': entry('GPT Frontier', { intelligence: 70, outputSpeed: 80, firstToken: 1, priceInput: 5, priceOutput: 15 }) },
+    claude: { 'claude-frontier': entry('Claude Frontier', { intelligence: 68, outputSpeed: 80, firstToken: 1, priceInput: 5, priceOutput: 15 }) },
+  };
+  // Without usage, slightly higher score wins; when Codex burns well above pace and Claude is below pace, Claude wins.
+  assert.equal(routeByCategory({ runtimes: twoRuntimes, catalogs: twoCatalogs, benchmarks: twoBenchmarks, text: 'Draft a quick note' }).runtimeId, 'codex');
+  const planUsage = [
+    { runtimeId: 'codex', windows: [{ id: 'codex-primary', label: '5-hour', usedPercent: 90, resetsAt: '2026-11-12T14:30:00Z' }] },
+    { runtimeId: 'claude', windows: [{ id: 'five_hour', label: '5-hour', usedPercent: 10, resetsAt: '2026-11-12T14:30:00Z' }] },
+  ];
+  const shifted = routeByCategory({ runtimes: twoRuntimes, catalogs: twoCatalogs, benchmarks: twoBenchmarks, text: 'Draft a quick note', planUsage, now });
+  assert.equal(shifted.runtimeId, 'claude');
+  assert.match(shifted.description, /40% below 5-hour pace/);
+
+  // Hard Ultra task still picks a far stronger model over a much weaker one despite pacing pressure.
+  const gapBenchmarks = {
+    codex: { 'gpt-frontier': entry('GPT Frontier', { intelligence: 75, outputSpeed: 80, firstToken: 1, priceInput: 5, priceOutput: 15 }) },
+    claude: { 'claude-frontier': entry('Claude Mini', { intelligence: 30, outputSpeed: 80, firstToken: 1, priceInput: 5, priceOutput: 15 }) },
+  };
+  assert.equal(routeByCategory({ runtimes: twoRuntimes, catalogs: twoCatalogs, benchmarks: gapBenchmarks, text: 'Do a thorough audit of the architecture and design a migration plan', planUsage, now }).runtimeId, 'codex');
+
+  // Scoped exhaustion skips Claude Opus while keeping Cursor Grok available when Monthly API models is 100%.
+  const scopedRuntimes = [{ id: 'claude', enabled: true }, { id: 'cursor-agent', enabled: true }];
+  const scopedCatalogs = {
+    claude: [{ id: 'opus', label: 'Opus' }, { id: 'sonnet', label: 'Sonnet' }],
+    'cursor-agent': [{ id: 'grok-4.7', label: 'Grok 4.7' }, { id: 'claude-4.6-opus', label: 'Claude Opus' }],
+  };
+  const scopedBenchmarks = {
+    claude: { opus: entry('Opus', { intelligence: 85 }), sonnet: entry('Sonnet', { intelligence: 60 }) },
+    'cursor-agent': { 'grok-4.7': entry('Grok 4.7', { intelligence: 72 }), 'claude-4.6-opus': entry('Claude Opus', { intelligence: 88 }) },
+  };
+  const scopedUsage = [
+    { runtimeId: 'claude', windows: [{ id: 'seven_day_opus', label: 'Opus weekly', usedPercent: 100, resetsAt: '2026-11-16T00:00:00Z' }] },
+    { runtimeId: 'cursor-agent', windows: [
+      { id: 'total', label: 'Monthly included', usedPercent: 20, startsAt: '2026-11-01T00:00:00Z', resetsAt: '2026-12-01T00:00:00Z' },
+      { id: 'api', label: 'Monthly API models', usedPercent: 100, startsAt: '2026-11-01T00:00:00Z', resetsAt: '2026-12-01T00:00:00Z' },
+    ] },
+  ];
+  const scoped = routeByCategory({ runtimes: scopedRuntimes, catalogs: scopedCatalogs, benchmarks: scopedBenchmarks, text: 'Analyze this complex legal agreement carefully', planUsage: scopedUsage, now });
+  assert.deepEqual([scoped.runtimeId, scoped.model], ['cursor-agent', 'grok-4.7']);
 });

@@ -75,3 +75,34 @@ test('presets exclude runtimes with empty allowedModels and restrict fallback to
   assert.ok(presets.every(preset => preset.runtimeId === 'codex' && preset.model === 'allowed-model'));
   assert.deepEqual(resolveModelPresets([{ id: 'codex', enabled: true, model: 'm1', allowedModels: [] }], { codex: [] }), [null, null, null, null]);
 });
+
+test('presets account for provider pacing and per-model exhaustion when planUsage is supplied', () => {
+  const now = Date.parse('2026-11-12T12:00:00Z');
+  const runtimes = [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }, { id: 'cursor-agent', enabled: true }];
+  const catalogs = {
+    codex: [{ id: 'gpt-sol', label: 'Sol' }, { id: 'gpt-astra', label: 'Astra' }],
+    claude: [{ id: 'haiku', label: 'Haiku' }, { id: 'opus', label: 'Opus' }, { id: 'fable', label: 'Fable' }],
+    'cursor-agent': [{ id: 'composer-2.5', label: 'Composer 2.5', effort: '', fast: false }, { id: 'grok-4.7-high', label: 'Grok 4.7 High', effort: 'high', fast: false }],
+  };
+  // Without planUsage, Standard picks Claude Opus first.
+  assert.equal(resolveModelPresets(runtimes, catalogs)[1].runtimeId, 'claude');
+
+  // When Claude is burning well above pace and Codex is below pace, Standard shifts to Codex Sol.
+  const planUsage = [
+    { runtimeId: 'claude', windows: [{ id: 'five_hour', label: '5-hour', usedPercent: 90, resetsAt: '2026-11-12T14:30:00Z' }] },
+    { runtimeId: 'codex', windows: [{ id: 'codex-primary', label: '5-hour', usedPercent: 10, resetsAt: '2026-11-12T14:30:00Z' }] },
+  ];
+  const paced = resolveModelPresets(runtimes, catalogs, { planUsage, now });
+  assert.deepEqual([paced[1].runtimeId, paced[1].model], ['codex', 'gpt-sol']);
+  assert.match(paced[1].description, /40% below 5-hour pace/);
+
+  // Exhausted Opus weekly window skips Claude Opus in Standard/High, while leaving Claude Haiku available in Light.
+  const opusExhausted = [
+    { runtimeId: 'claude', windows: [{ id: 'seven_day_opus', label: 'Opus weekly', usedPercent: 100, resetsAt: '2026-11-16T00:00:00Z' }] },
+  ];
+  const withoutOpus = resolveModelPresets([{ id: 'claude', enabled: true }], catalogs, { planUsage: opusExhausted, now });
+  assert.equal(withoutOpus[0].model, 'haiku');
+  assert.equal(withoutOpus[1], null);
+  assert.equal(withoutOpus[2], null);
+  assert.equal(withoutOpus[3].model, 'fable');
+});
