@@ -15,7 +15,7 @@ export const RUNTIMES = Object.freeze([
   { id: 'cursor-agent', name: 'Cursor', vendor: 'Cursor', commands: ['agent', 'cursor-agent'], kind: 'cli', icon: '↗' },
   { id: 'opencode', name: 'OpenCode', vendor: 'OpenCode', commands: ['opencode'], kind: 'cli', icon: '◈' },
   { id: 'cursor', name: 'Cursor', vendor: 'Cursor', commands: ['cursor'], kind: 'desktop', icon: '↗' },
-  { id: 'antigravity', name: 'Antigravity ACP', vendor: 'Google', commands: process.platform === 'win32' ? ['agy_acp_server'] : ['agy_acp_server.par'], kind: 'acp', icon: '△' },
+  { id: 'antigravity', name: 'Antigravity ACP', vendor: 'Google', commands: ['agy'], kind: 'acp', icon: '△' },
   { id: 'antigravity-desktop', name: 'Antigravity desktop', vendor: 'Google', commands: ['antigravity'], kind: 'desktop', icon: '△' },
 ]);
 
@@ -79,12 +79,13 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
     const directories = [...pathDirs, ...common];
     if (runtime.id === 'codex') directories.push(...codexBins);
     if (windows && local && runtime.id === 'cursor-agent') directories.push(paths.join(local, 'cursor-agent'));
+    if (windows && local && runtime.id === 'antigravity') directories.push(paths.join(local, 'agy', 'bin'));
     if (windows && local && runtime.kind === 'desktop') {
       const folder = runtime.id === 'cursor' ? 'cursor' : 'Antigravity';
       directories.push(paths.join(local, 'Programs', folder, 'bin'), paths.join(local, 'Programs', folder, 'resources', 'app', 'bin'), paths.join(local, 'Programs', folder));
     }
     const managed = runtime.id === 'antigravity' && !override ? await installedAntigravity(antigravityRoot(env), platform) : null;
-    const commands = runtime.id === 'antigravity' ? windows ? ['agy_acp_server'] : ['agy_acp_server.par'] : runtime.commands;
+    const commands = runtime.commands;
     const candidates = override ? [override] : [...(managed ? [managed.executablePath] : []), ...[...new Set(directories)].flatMap(dir => commands.flatMap(command => (windows ? ['.exe', '.cmd', '.bat'] : ['']).map(ext => paths.join(dir, command + ext))))];
     let executablePath = null;
     let error = null;

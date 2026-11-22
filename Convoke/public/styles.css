@@ -719,20 +719,19 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
 .inline-visual + details > summary { cursor: pointer; font-size: 12px; margin: 8px 0; }
 @media print { .content-folded { max-height: none !important; overflow: visible !important; mask-image: none; } .message-tools { display: none !important; } }
 
-/* Vertical scrolling uses the custom indicator from scroll-indicator.js: a bar moving between two bound ticks.
+/* Vertical scrolling uses the overlay scrollbar from scroll-indicator.js, styled after T3 Code's.
    Native vertical scrollbars are hidden; horizontal ones stay as a slim bar that appears on hover. */
-::-webkit-scrollbar{width:0;height:8px;background:transparent}
+:root{--scrollbar-thumb:#ffffff5c;--scrollbar-thumb-hover:#ffffff73}
+:root[data-theme="light"]{--scrollbar-thumb:#d9d9d9;--scrollbar-thumb-hover:#bfbfbf}
+::-webkit-scrollbar{width:0;height:6px;background:transparent}
 ::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
-::-webkit-scrollbar-thumb{border:2px solid transparent;border-radius:999px;background:transparent padding-box}
-:hover::-webkit-scrollbar-thumb{background-color:color-mix(in srgb,var(--theme-text-muted,#7d889c) 45%,transparent)}
-::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:color-mix(in srgb,var(--theme-text-muted,#7d889c) 70%,transparent)}
-.scroll-indicator{position:fixed;z-index:50;width:12px;cursor:pointer;touch-action:none;--scroll-mark:color-mix(in srgb,var(--theme-text-muted,#7d889c) 55%,transparent)}
-.scroll-indicator[hidden]{display:none}
-.scroll-indicator::before,.scroll-indicator::after{content:"";position:absolute;left:2.5px;width:7px;height:2px;border-radius:1px;background:var(--scroll-mark)}
-.scroll-indicator::before{top:0}
-.scroll-indicator::after{bottom:0}
-.scroll-bar{position:absolute;top:0;left:3.5px;width:5px;border-radius:999px;background:color-mix(in srgb,var(--theme-text-muted,#7d889c) 85%,transparent);transition:transform .06s linear}
-.scroll-indicator:hover .scroll-bar,.scroll-indicator.dragging .scroll-bar{background:var(--theme-accent-text,#c1b2ff);transition:none}
+::-webkit-scrollbar-thumb{border-radius:3px;background:transparent}
+:hover::-webkit-scrollbar-thumb{background-color:var(--scrollbar-thumb)}
+::-webkit-scrollbar-thumb:hover,::-webkit-scrollbar-thumb:active{background-color:var(--scrollbar-thumb-hover)}
+.scroll-indicator{position:fixed;z-index:50;width:6px;touch-action:none;opacity:0;pointer-events:none;transition:opacity .15s .3s}
+.scroll-indicator.visible{opacity:1;pointer-events:auto;transition:opacity .1s}
+.scroll-bar{position:absolute;top:0;left:0;width:100%;border-radius:999px;background:var(--scrollbar-thumb);transition:background-color .12s ease-out}
+.scroll-bar:hover,.scroll-indicator.dragging .scroll-bar{background:var(--scrollbar-thumb-hover)}
 /* Turn minimap in the thread's left gutter (scroll-indicator.js), matching T3 Code's. */
 .scroll-timeline {
   position: fixed;
@@ -802,7 +801,7 @@ html.desktop-frame .usage-toolbar { padding-right:150px; }
   padding: 12px;
   border: 1px solid color-mix(in srgb, var(--theme-text, #e7eaf1) 10%, transparent);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--theme-surface, #131720) 88%, transparent);
+  background: color-mix(in srgb, var(--theme-surface, #131720) 96%, transparent);
   -webkit-backdrop-filter: blur(16px) saturate(1.4);
   backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: 0 20px 25px -5px #00000040, 0 8px 10px -6px #00000040;

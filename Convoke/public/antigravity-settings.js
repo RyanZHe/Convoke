@@ -11,7 +11,7 @@ export function renderAntigravitySettings(parent, request, { installed = false, 
   const keyHint = add('small', 'Keys are stored only on this computer and never returned to the browser.');
   const actions = add('div'); actions.className = 'antigravity-actions';
   const button = text => { const element = add('button', text, actions); element.type = 'button'; element.className = 'secondary-button'; return element; };
-  const save = button('Save sign-in settings'), install = button('Install ACP runtime'), connect = button('Sign in'), refresh = button('Refresh models'), logout = button('Sign out'), cancel = button('Cancel setup');
+  const save = button('Save sign-in settings'), install = button('Install or update ACP runtime'), connect = button('Sign in'), refresh = button('Refresh models'), logout = button('Sign out'), cancel = button('Cancel setup');
   connect.className = 'send-button';
   const link = add('a', 'Continue with Google'); link.target = '_blank'; link.rel = 'noopener noreferrer'; link.hidden = true;
   const callbackHelp = add('p', 'If signing in from another device, paste the full 127.0.0.1 return URL after Google redirects.'); callbackHelp.hidden = true;
@@ -43,6 +43,11 @@ export function renderAntigravitySettings(parent, request, { installed = false, 
     link.hidden = !next.authorizationUrl;
     if (next.authorizationUrl) link.href = next.authorizationUrl; else link.removeAttribute('href');
     callbackHelp.hidden = callback.wrapper.hidden = finish.hidden = !next.authorizationUrl;
+    const codeLogin = next.authorizationMode === 'code';
+    callbackHelp.textContent = codeLogin ? 'Paste the authorization code shown on the Antigravity page.' : 'If signing in from another device, paste the full 127.0.0.1 return URL after Google redirects.';
+    callback.input.placeholder = codeLogin ? 'Authorization code' : 'Google return URL';
+    callback.wrapper.firstChild.textContent = callback.input.placeholder;
+    finish.textContent = 'Complete sign-in';
     clearTimeout(timer);
     if (busy()) timer = setTimeout(async () => {
       if (!panel.isConnected) return;
