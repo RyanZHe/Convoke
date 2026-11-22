@@ -1,14 +1,13 @@
-// Vertical scroll indicator: a bar that travels between two bound ticks on the hovered or scrolling area.
-// The bar's length reflects how much of the area is visible, and its position is exact: it touches the upper tick
-// at the top and the lower tick at the end.
-const TRACK = 96;      // Track length in px; shorter areas use their own height.
-const MIN_BAR = 14;   // Shortest the bar gets, so long areas still have something to grab.
-const EDGE = 2;        // Gap between the indicator and the area's right edge.
-const HIDE_DELAY = 900;
+// Overlay scrollbar, styled after T3 Code's: a slim rounded thumb running the full height of the hovered or
+// scrolling area. It fades in on hover or scroll and fades out shortly after (the fade delay lives in the CSS).
+const MIN_BAR = 16;    // Shortest the thumb gets, so long areas still have something to grab.
+const EDGE = 1;        // Gap between the scrollbar and the area's right edge.
+const INSET = 4;       // Gap above and below the track.
+const WIDTH = 6;
+const HIDE_DELAY = 150; // How long scrolling must pause before the fade-out starts.
 
 const indicator = document.createElement('div');
 indicator.className = 'scroll-indicator';
-indicator.hidden = true;
 indicator.setAttribute('aria-hidden', 'true'); // Keyboard and wheel scrolling are unchanged; this is a visual aid.
 const bar = document.createElement('span');
 bar.className = 'scroll-bar';
@@ -238,29 +237,29 @@ const barLength = length => Math.min(length, Math.max(MIN_BAR, length * active.c
 function place() {
   if (!active?.isConnected || !scrollable(active)) return hide();
   const rect = active.getBoundingClientRect();
-  const length = Math.max(24, Math.min(TRACK, rect.height - 12));
+  const length = Math.max(MIN_BAR, rect.height - 2 * INSET);
   indicator.style.height = `${length}px`;
-  indicator.style.left = `${rect.right - EDGE - 12}px`;
-  indicator.style.top = `${rect.top + (rect.height - length) / 2}px`;
+  indicator.style.left = `${rect.right - EDGE - WIDTH}px`;
+  indicator.style.top = `${rect.top + INSET}px`;
   const ratio = maxScroll() > 0 ? Math.min(1, Math.max(0, active.scrollTop / maxScroll())) : 0;
   const size = barLength(length);
   bar.style.height = `${size}px`;
   bar.style.transform = `translateY(${ratio * (length - size)}px)`;
 }
-// Follows layout changes (streaming replies, panel resizes) while visible; stops when hidden.
+// Follows layout changes (streaming replies, panel resizes) while shown; stops once fading out.
 function loop() {
   place();
-  frame = indicator.hidden ? 0 : requestAnimationFrame(loop);
+  frame = indicator.classList.contains('visible') ? requestAnimationFrame(loop) : 0;
 }
 function show(element) {
   clearTimeout(hideTimer);
   active = element;
-  indicator.hidden = false;
+  indicator.classList.add('visible');
   if (!frame) loop();
 }
 function hide() {
   clearTimeout(hideTimer);
-  indicator.hidden = true;
+  indicator.classList.remove('visible');
   cancelAnimationFrame(frame); frame = 0;
   active = null;
 }

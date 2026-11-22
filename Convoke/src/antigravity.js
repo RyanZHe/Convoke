@@ -3,9 +3,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { ACP_TIMEOUT, openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
-import { installAntigravity, installedAntigravity, harnessFilename } from './antigravity-install.js';
+import { installAntigravity, installedAntigravity, harnessFilename, nativeFilename, supportsNativeAcp } from './antigravity-install.js';
 import { createAntigravityQuotaReader } from './native-quota.js';
 import { unavailableUsage } from './usage.js';
 
@@ -46,11 +47,24 @@ export function accountModels(session) {
   return { models: available.filter(model => validId(model.id)).map(model => ({ ...model, label: String(model.label).slice(0, 120) })), currentModel: modelConfig?.currentValue || session.models?.currentModelId || null };
 }
 
-export function parseAuthorizationUrl(value) {
+export function parseAuthorizationUrl(value, codeLogin = false) {
   if (typeof value !== 'string' || value.length > 16384 || /\s/.test(value)) throw new Error('Invalid Google authorization URL.');
   const url = new URL(value), redirectUri = url.searchParams.get('redirect_uri'), state = url.searchParams.get('state');
-  if (url.origin !== 'https://accounts.google.com' || url.pathname !== '/o/oauth2/v2/auth' || url.username || url.password || url.hash || !state || state.length > 512 || url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('redirect_uri').length !== 1 || url.searchParams.get('response_type') !== 'code' || !/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(redirectUri || '') || Number(new URL(redirectUri).port) < 1024) throw new Error('Invalid Google authorization URL.');
+  const pathAllowed = url.pathname === '/o/oauth2/v2/auth' || (codeLogin && url.pathname === '/o/oauth2/auth');
+  const redirectAllowed = codeLogin ? redirectUri === 'https://antigravity.google/oauth-callback'
+    : /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}\/$/.test(redirectUri || '') && Number(new URL(redirectUri).port) >= 1024;
+  if (url.origin !== 'https://accounts.google.com' || !pathAllowed || url.username || url.password || url.hash || !state || state.length > 512 || url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('redirect_uri').length !== 1 || url.searchParams.get('response_type') !== 'code' || !redirectAllowed) throw new Error('Invalid Google authorization URL.');
   return { authorizationUrl: url.href, redirectUri, state };
+}
+
+function nativeArguments(root) {
+  return ['acp', '--gemini-dir', path.join(root, 'profile'), '--app-data-dir', 'antigravity-acp', '--include-default-customizations=false', '--sandbox'];
+}
+
+function configureNativeEnvironment(env, auth) {
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = '1';
+  // Remote sessions let native ACP keep personal OAuth in the selected profile.
+  if (auth.method === 'oauth-personal') env.SSH_CONNECTION ||= '127.0.0.1 0 127.0.0.1 0';
 }
 
 // Each Convoke installation has its own Google profile; never use IDE/CLI tokens.
@@ -96,24 +110,64 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     if (auth.apiKey) message = message.split(auth.apiKey).join('[redacted]');
     return message.replace(/https?:\/\/\S+/g, '[provider URL]');
   };
+  async function resolveRuntime(runtime) {
+    if (runtime?.executablePath) {
+      const executablePath = runtime.executablePath;
+      return { executablePath, native: path.basename(executablePath).toLowerCase() === nativeFilename() };
+    }
+    const installed = await installedAntigravity(root);
+    if (!installed) throw new Error('Install Antigravity ACP in Settings, or configure the agy executable path.');
+    return installed;
+  }
+  async function usesNativeRuntime(runtime) {
+    return (await resolveRuntime(runtime).catch(() => null))?.native === true;
+  }
+  async function nativeLogin(installed, signal) {
+    const cwd = await mkdtemp(path.join(os.tmpdir(), 'convoke-agy-login-'));
+    try {
+      const childEnv = await prepareProfile(root, auth, env);
+      configureNativeEnvironment(childEnv, auth);
+      signal.throwIfAborted();
+      await new Promise((resolve, reject) => {
+        const child = spawn(installed.executablePath, [...nativeArguments(root), '--login'], { cwd, env: childEnv, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        child.stdin.on('error', reject);
+        child.once('error', reject);
+        child.once('close', code => code === 0 ? resolve() : reject(new Error('Google sign-in failed. Start a new sign-in and enter the code from the Antigravity page.')));
+        for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', line => {
+          const url = line.trim().match(/^https:\/\/accounts\.google\.com\/\S+$/)?.[0];
+          if (!url) return;
+          try {
+            const next = parseAuthorizationUrl(url, true);
+            if (authorization && authorization.authorizationUrl !== next.authorizationUrl) throw new Error('Google started more than one sign-in request.');
+            authorization = { ...next, submit: code => child.stdin.end(code + '\n') };
+            status = { ...status, phase: 'waiting', authorizationUrl: next.authorizationUrl, authorizationMode: 'code', message: 'Open the Google sign-in link, then enter the code shown on the Antigravity page.' };
+          } catch (error) { child.kill(); reject(error); }
+        });
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true }).catch(() => {});
+    }
+  }
   async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, onBlocked, webSearch = false, deadline = timeoutMs, directory } = {}) {
     await loaded;
-    const installed = runtime?.executablePath ? { executablePath: runtime.executablePath } : await installedAntigravity(root);
-    if (!installed) throw new Error('Install Antigravity ACP in Settings, or configure its ACP executable path.');
+    const installed = await resolveRuntime(runtime);
     const cwd = directory || await mkdtemp(path.join(os.tmpdir(), 'convoke-acp-'));
     let rpc, owned;
     try {
       const childEnv = await prepareProfile(root, auth, env);
-      const harness = path.join(path.dirname(installed.executablePath), harnessFilename());
-      if (!(await stat(harness).catch(() => null))?.isFile()) throw new Error('Antigravity ACP needs its matching localharness_external helper beside the executable.');
-      childEnv.ANTIGRAVITY_HARNESS_PATH = harness;
+      if (installed.native) configureNativeEnvironment(childEnv, auth);
+      else {
+        const harness = path.join(path.dirname(installed.executablePath), harnessFilename());
+        if (!(await stat(harness).catch(() => null))?.isFile()) throw new Error('Antigravity ACP needs its matching localharness_external helper beside the executable.');
+        childEnv.ANTIGRAVITY_HARNESS_PATH = harness;
+      }
       Object.assign(childEnv, process.platform === 'win32' ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
-      rpc = openAcpImpl({ executablePath: installed.executablePath, args: process.platform === 'linux' ? ['--uid='] : [], cwd, env: childEnv, signal, timeoutMs: deadline, onUpdate,
+      rpc = openAcpImpl({ executablePath: installed.executablePath, args: installed.native ? nativeArguments(root) : process.platform === 'linux' ? ['--uid='] : [], cwd, env: childEnv, signal, timeoutMs: deadline, onUpdate,
         onAuthorizationUrl: interactive ? value => {
           const next = parseAuthorizationUrl(value);
           if (authorization && authorization.authorizationUrl !== next.authorizationUrl) throw new Error('Google started more than one sign-in request. Retry sign-in.');
           authorization = next;
-          status = { ...status, phase: 'waiting', message: 'Open the Google sign-in link to continue.', authorizationUrl: next.authorizationUrl };
+          status = { ...status, phase: 'waiting', message: 'Open the Google sign-in link to continue.', authorizationUrl: next.authorizationUrl, authorizationMode: 'loopback' };
         } : undefined,
         // The user decides each permission request that policy lets through; everything else is cancelled.
         onPermission: async params => {
@@ -128,11 +182,12 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       });
       owned = { close: async () => { try { await rpc.close(); } finally { connections.delete(owned); if (!directory) await rm(cwd, { recursive: true, force: true }).catch(() => {}); } } };
       connections.add(owned);
-      const initialized = await rpc.request('initialize', { protocolVersion: 2, clientInfo: { name: 'convoke', title: 'Convoke', version: '0.1.0' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
-      if (initialized.agentInfo?.name !== 'antigravity-acp' || ![1, 2].includes(initialized.protocolVersion)) throw new Error('Choose the official Antigravity ACP runtime, not the desktop app or Gemini CLI.');
+      const initialized = await rpc.request('initialize', { protocolVersion: installed.native ? 1 : 2, clientInfo: { name: 'convoke', title: 'Convoke', version: '0.1.0' }, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      const agent = installed.native ? 'Antigravity ACP Server' : 'antigravity-acp';
+      if (initialized.agentInfo?.name !== agent || ![1, 2].includes(initialized.protocolVersion)) throw new Error('Choose the official Antigravity ACP runtime.');
       const version = String(initialized.agentInfo.version || '').match(/(?:^|_)(\d+)\.(\d+)\.(\d+)$/);
-      if (!version || Number(version[1]) < 1 || Number(version[1]) === 1 && (Number(version[2]) < 4 || Number(version[2]) === 4 && Number(version[3]) < 5)) throw new Error('Antigravity ACP 1.4.5 or newer is required. Install the current official runtime in Settings.');
-      return { rpc, cwd, close: owned.close, initialized };
+      if (installed.native ? !supportsNativeAcp(initialized.agentInfo.version) : !version || Number(version[1]) < 1 || Number(version[1]) === 1 && (Number(version[2]) < 4 || Number(version[2]) === 4 && Number(version[3]) < 5)) throw new Error('Install the current official Antigravity ACP runtime in Settings.');
+      return { rpc, cwd, close: owned.close, initialized, native: installed.native };
     } catch (error) {
       if (owned) connections.delete(owned);
       if (rpc) await rpc.close();
@@ -171,8 +226,8 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     }).finally(() => { if (operation === task) operation = null; });
   }
   return {
-    async usageIdentity() { await loaded; return `${Boolean(operation)}:${await quota.identity(auth)}`; },
-    async usage() { await loaded; return operation ? unavailableUsage('antigravity', 'Finish Antigravity setup in Settings to see its quota.') : quota.read(auth); },
+    async usageIdentity(runtime) { await loaded; return `${Boolean(operation)}:${await quota.identity(auth, await usesNativeRuntime(runtime))}`; },
+    async usage(runtime) { await loaded; return operation ? unavailableUsage('antigravity', 'Finish Antigravity setup in Settings to see its quota.') : quota.read(auth, { native: await usesNativeRuntime(runtime) }); },
     async status() { await loaded; return { ...status, installed: Boolean(await installedAntigravity(root)), auth: { method: auth.method, project: auth.project || '', location: auth.location || '', hasApiKey: Boolean(auth.apiKey) } }; },
     install() { startTask('installing', async signal => { await installImpl(root, { fetchImpl, signal, onProgress: message => { status = { ...status, message }; } }); status = { ...status, phase: 'idle', message: 'Antigravity ACP installed. Sign in to load your models.' }; }); },
     async configure(value) {
@@ -192,9 +247,29 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       quota.clear();
       status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Sign-in settings saved. Connect to verify access.' };
     },
-    connect(runtime) { startTask('connecting', async signal => { const client = await connection(runtime, { signal, interactive: true, deadline: 5 * 60000 }); try { recordSession(await session(client)); } finally { await client.close(); } }); },
+    connect(runtime) {
+      startTask('connecting', async signal => {
+        await loaded;
+        const installed = await resolveRuntime(runtime);
+        if (installed.native && auth.method === 'oauth-personal') {
+          await nativeLogin(installed, AbortSignal.any([signal, AbortSignal.timeout(5 * 60000)]));
+          authorization = null;
+        }
+        const client = await connection(runtime, { signal, interactive: true, deadline: 5 * 60000 });
+        try { recordSession(await session(client)); } finally { await client.close(); }
+      });
+    },
     async callback(value) {
       if (!operation || !authorization || typeof value !== 'string' || value.length > 16384) throw new Error('No Google sign-in is waiting for a return URL.');
+      if (authorization.submit) {
+        const code = value.trim();
+        if (!/^[a-zA-Z0-9_./-]{8,2048}$/.test(code)) throw new Error('Enter the authorization code shown on the Antigravity page.');
+        const { submit } = authorization;
+        authorization = null;
+        status = { ...status, phase: 'verifying', authorizationUrl: null, message: 'Checking Antigravity account access and models…' };
+        submit(code);
+        return;
+      }
       const callback = new URL(value), expected = new URL(authorization.redirectUri);
       if (callback.origin !== expected.origin || callback.pathname !== expected.pathname || callback.username || callback.password || callback.hash || callback.searchParams.getAll('state').length !== 1 || callback.searchParams.get('state') !== authorization.state || callback.searchParams.getAll('code').length !== 1 || !callback.searchParams.get('code')) throw new Error('The return URL does not match this Google sign-in attempt.');
       const response = await fetchImpl(callback.href, { redirect: 'error', signal: AbortSignal.timeout(10000) });

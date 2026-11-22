@@ -576,13 +576,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
     if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
-    const identity = async () => JSON.stringify([runtime.transport, id === 'antigravity' ? await antigravity.usageIdentity?.() : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    const identity = async () => JSON.stringify([runtime.transport, id === 'antigravity' ? await antigravity.usageIdentity?.(runtime) : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = id === 'antigravity' ? () => antigravity.usage() : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+      const reader = id === 'antigravity' ? () => antigravity.usage(runtime) : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
       cached.task = Promise.resolve().then(() => reader({ env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
         cached.value = result;
       }).catch(cause => {

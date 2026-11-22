@@ -103,34 +103,41 @@ export function normalizeAntigravityQuota(data, { models = false, requestedAt = 
 
 export function createAntigravityQuotaReader({ profileDirectory, fetchImpl = fetch, readFileImpl = readFile, timeoutMs = 30000, platform = process.platform, arch = process.arch } = {}) {
   const tokenPath = path.join(profileDirectory, 'antigravity-acp', 'acp_token.json');
+  const nativeTokenPath = path.join(profileDirectory, 'antigravity-acp', 'antigravity-oauth-token');
   let cachedToken, generation = 0;
   return {
     clear() { generation++; cachedToken = null; },
-    identity(auth) { return quotaCredentialIdentity([tokenPath], JSON.stringify([auth.method, auth.project || '', generation]), readFileImpl); },
-    async read(auth) {
+    identity(auth, native = false) { return quotaCredentialIdentity([native ? nativeTokenPath : tokenPath], JSON.stringify([auth.method, auth.project || '', generation]), readFileImpl); },
+    async read(auth, { native = false } = {}) {
       if (!['oauth-personal', 'oauth-business'].includes(auth.method)) return unavailableUsage('antigravity', 'Google account quota requires Google sign-in. API-key and Vertex connections use separate billing.');
       let token;
-      try { token = JSON.parse(await readFileImpl(tokenPath, 'utf8')); }
+      try { token = JSON.parse(await readFileImpl(native ? nativeTokenPath : tokenPath, 'utf8')); }
       catch { throw failure('credentials', 'Sign in with Google in Antigravity Settings to see its quota.'); }
-      if (![token?.client_id, token?.client_secret, token?.refresh_token].every(validSecret) || (token.project_id !== undefined && typeof token.project_id !== 'string')) throw failure('credentials', 'Google sign-in could not be read. Sign in again in Settings.');
-      const accountKey = hash(JSON.stringify([token.client_id, token.refresh_token, token.project_id || '', auth.method, auth.project || '']));
+      const nativeToken = native ? token?.token : null;
+      if (native) {
+        if (!token?.auth_method || (token.auth_method === 'consumer') !== (auth.method === 'oauth-personal')) throw failure('credentials', 'Sign in with the selected Google account method to see its quota.');
+        if (!validSecret(nativeToken?.access_token) || !Number.isFinite(Date.parse(nativeToken.expiry))) throw failure('credentials', 'Google sign-in could not be read. Sign in again in Settings.');
+        if (Date.parse(nativeToken.expiry) <= Date.now()) throw failure('credentials', 'Refresh models in Antigravity Settings to renew the Google session for quota.');
+      } else if (![token?.client_id, token?.client_secret, token?.refresh_token].every(validSecret) || (token.project_id !== undefined && typeof token.project_id !== 'string')) throw failure('credentials', 'Google sign-in could not be read. Sign in again in Settings.');
+      const project = native ? auth.project : token.project_id;
+      const accountKey = hash(JSON.stringify([native ? token.id_token_email : token.client_id, nativeToken?.refresh_token || token.refresh_token, project || '', auth.method, auth.project || '']));
       const startedGeneration = generation;
       const options = { fetchImpl, signal: AbortSignal.timeout(timeoutMs) };
       try {
-        if (!cachedToken || cachedToken.accountKey !== accountKey || cachedToken.expiresAt <= Date.now() + 60000) {
+        if (!native && (!cachedToken || cachedToken.accountKey !== accountKey || cachedToken.expiresAt <= Date.now() + 60000)) {
           cachedToken = null;
           const refreshed = await requestJSON('https://oauth2.googleapis.com/token', { ...options, form: true, body: { client_id: token.client_id, client_secret: token.client_secret, refresh_token: token.refresh_token, grant_type: 'refresh_token' } });
           if (!validSecret(refreshed?.access_token) || typeof refreshed.expires_in !== 'number' || !Number.isFinite(refreshed.expires_in) || refreshed.expires_in <= 0) throw failure('response', 'Google returned an unreadable session renewal. Sign in again in Settings.');
           if (generation !== startedGeneration) throw failure('credentials', 'Google connection changed. Refresh quota.');
           cachedToken = { accountKey, token: refreshed.access_token, expiresAt: Date.now() + refreshed.expires_in * 1000 };
         }
-        const accessToken = cachedToken.token;
+        const accessToken = native ? nativeToken.access_token : cachedToken.token;
         const daily = 'https://daily-cloudcode-pa.googleapis.com', prod = 'https://cloudcode-pa.googleapis.com';
         const endpoints = auth.method === 'oauth-business' ? [prod, daily] : [daily, prod];
         const fetchWindows = async (operation, models = false) => {
           const results = await Promise.allSettled(endpoints.map(async endpoint => {
             const requestedAt = Date.now();
-            const data = await requestJSON(`${endpoint}/v1internal:${operation}`, { ...options, token: accessToken, body: token.project_id ? { project: token.project_id } : {},
+            const data = await requestJSON(`${endpoint}/v1internal:${operation}`, { ...options, token: accessToken, body: project ? { project } : {},
               // The quota service uses the same client identity as the ACP runtime.
               fetchImpl: (url, init) => fetchImpl(url, { ...init, headers: { ...init.headers, 'User-Agent': `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${arch}; cl=963137146)` } }) });
             return normalizeAntigravityQuota(data, { models, requestedAt }).windows;

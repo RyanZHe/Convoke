@@ -1,23 +1,29 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { providerCapabilities } from './provider-capabilities.js';
 import { createCodexProvider } from './native-codex.js';
 import { createSdkProvider } from './native-sdk.js';
 import { quotaCredentialIdentity } from './native-quota.js';
+import { nativeFilename } from './antigravity-install.js';
 import { MAX_IMAGES_PER_TURN, transcriptLine } from './attachments.js';
 
 const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
 
 async function providerIdentity(runtime, env, root, project) {
   const home = os.homedir();
+  const antigravityHome = env.CONVOKE_ANTIGRAVITY_HOME || path.join(home, '.convoke', 'antigravity');
+  const nativeAntigravity = runtime.id === 'antigravity' && path.basename(runtime.executablePath || '').toLowerCase() === nativeFilename();
   const credential = runtime.id === 'codex' && runtime.transport !== 'cli' ? path.join(root, 'codex-home', 'auth.json') : runtime.id === 'codex' ? path.join(env.CODEX_HOME || path.join(home, '.codex'), 'auth.json')
     : runtime.id === 'claude' ? path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), '.credentials.json')
     : runtime.id === 'cursor-agent' ? path.join(root, 'cursor-auth.json')
-    : path.join(env.CONVOKE_ANTIGRAVITY_HOME || path.join(home, '.convoke', 'antigravity'), 'profile', 'antigravity-acp', 'acp_token.json');
-  const info = await stat(credential).catch(() => null);
-  const value = { provider: runtime.id, executable: runtime.executablePath, transport: runtime.transport || 'native', cwd: project?.path || null, access: project?.access || null, webSearch: Boolean(runtime.webSearch), credential, credentialVersion: info?.mtimeMs || null,
+    : path.join(antigravityHome, 'profile', 'antigravity-acp', nativeAntigravity ? 'antigravity-oauth-token' : 'acp_token.json');
+  const credentialVersion = nativeAntigravity
+    ? await readFile(credential, 'utf8').then(JSON.parse).then(token => token.id_token_email || token.token?.refresh_token || null).catch(() => null)
+    : (await stat(credential).catch(() => null))?.mtimeMs || null;
+  const authSettingsVersion = nativeAntigravity ? (await stat(path.join(antigravityHome, 'auth.json')).catch(() => null))?.mtimeMs || null : null;
+  const value = { provider: runtime.id, executable: runtime.executablePath, transport: runtime.transport || 'native', cwd: project?.path || null, access: project?.access || null, webSearch: Boolean(runtime.webSearch), credential, credentialVersion, ...(nativeAntigravity ? { authSettingsVersion } : {}),
     // Only the digest is saved; credentials and endpoint overrides never enter conversation data.
     environment: Object.fromEntries(Object.entries(env).filter(([key]) => /^(CODEX_HOME|CLAUDE_CONFIG_DIR|ANTHROPIC_.*|OPENAI_.*|CURSOR_API_KEY|CURSOR_BACKEND_URL|CONVOKE_ANTIGRAVITY_HOME)$/i.test(key)).sort(([a], [b]) => a.localeCompare(b))) };
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');

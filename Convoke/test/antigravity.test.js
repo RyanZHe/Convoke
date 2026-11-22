@@ -2,12 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
 import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile } from '../src/antigravity.js';
-import { installAntigravity, runtimeMembers, installedAntigravity, acpFilename, harnessFilename } from '../src/antigravity-install.js';
+import { installAntigravity, installedAntigravity, acpFilename, harnessFilename, nativeFilename } from '../src/antigravity-install.js';
 import { detectRuntimes } from '../src/runtimes.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
@@ -33,6 +33,13 @@ test('Antigravity models come from account options and legacy ACP model lists', 
 test('Google auth URLs require the expected host, state, and loopback redirect', () => {
   assert.equal(parseAuthorizationUrl(googleUrl).redirectUri, 'http://127.0.0.1:54321/');
   for (const invalid of [googleUrl.replace('accounts.google.com', 'evil.example'), googleUrl.replace('54321', '80'), googleUrl + '&state=other', googleUrl.replace('state=state123', 'state='), googleUrl.replace('127.0.0.1', 'localhost')]) assert.throws(() => parseAuthorizationUrl(invalid), /Invalid Google/);
+});
+
+test('native Google code sign-in accepts only the Antigravity OAuth redirect', () => {
+  const codeUrl = googleUrl.replace('/o/oauth2/v2/auth', '/o/oauth2/auth').replace(/redirect_uri=.*/, 'redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback');
+  assert.equal(parseAuthorizationUrl(codeUrl, true).redirectUri, 'https://antigravity.google/oauth-callback');
+  assert.throws(() => parseAuthorizationUrl(codeUrl), /Invalid Google/);
+  assert.throws(() => parseAuthorizationUrl(codeUrl.replace('antigravity.google', 'example.com'), true), /Invalid Google/);
 });
 
 test('a private profile separates Convoke credentials and removes ambient Google authentication', async () => fixture(async ({ root }) => {
@@ -139,34 +146,59 @@ test('Antigravity API keys stay outside conversation data and public status', as
   await service.close();
 }));
 
-function zipMembers(names) {
-  const local = [], central = []; let offset = 0;
-  for (const name of names) {
-    const text = Buffer.from(name), data = Buffer.from('runtime-fixture');
-    const header = Buffer.alloc(30); header.writeUInt32LE(0x04034b50); header.writeUInt32LE(data.length, 18); header.writeUInt32LE(data.length, 22); header.writeUInt16LE(text.length, 26);
-    const dir = Buffer.alloc(46); dir.writeUInt32LE(0x02014b50); dir.writeUInt32LE(data.length, 20); dir.writeUInt32LE(data.length, 24); dir.writeUInt16LE(text.length, 28); dir.writeUInt32LE(offset, 42);
-    local.push(header, text, data); central.push(dir, text); offset += header.length + text.length + data.length;
-  }
-  const directory = Buffer.concat(central), end = Buffer.alloc(22); end.writeUInt32LE(0x06054b50); end.writeUInt16LE(names.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...local, directory, end]);
-}
-
-test('managed installation verifies Google archive hashes and extracts only the matching runtime pair', async () => fixture(async ({ root }) => {
-  const names = ['../../ignored.txt', acpFilename(), harnessFilename()];
-  const zip = zipMembers(names);
-  const key = `${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch === 'x64' ? 'x86_64' : 'aarch64'}`;
+test('managed installation verifies the Google CLI checksum and replaces the legacy marker', async () => fixture(async ({ root }) => {
+  const binary = Buffer.from('runtime-fixture');
+  const legacy = path.join(root, 'runtime', 'legacy');
+  await mkdir(legacy, { recursive: true });
+  await writeFile(path.join(legacy, acpFilename()), binary);
+  await writeFile(path.join(legacy, harnessFilename()), binary);
+  await writeFile(path.join(root, 'installed.json'), JSON.stringify({ directory: 'legacy', version: '1.4.5' }));
   let bad = true;
-  const fetchImpl = async url => String(url).includes('raw.githubusercontent.com') ? Response.json({ version: '1.4.5', distribution: { binary: { [key]: { archive: 'https://dl.google.com/agy-extensions/releases/test.zip', sha256: bad ? '0'.repeat(64) : createHash('sha256').update(zip).digest('hex') } } } }) : new Response(zip);
+  const fetchImpl = async url => String(url).includes('/manifests/') ? Response.json({
+    version: '1.5.14',
+    url: 'https://storage.googleapis.com/antigravity-public/antigravity-cli/test',
+    sha512: bad ? '0'.repeat(128) : createHash('sha512').update(binary).digest('hex'),
+  }) : new Response(binary);
   await assert.rejects(installAntigravity(root, { fetchImpl }), /checksum/);
-  assert.equal(await installedAntigravity(root), null);
+  assert.equal((await installedAntigravity(root)).executablePath, path.join(legacy, acpFilename()));
   bad = false;
   const installed = await installAntigravity(root, { fetchImpl });
-  assert.equal((await installedAntigravity(root)).executablePath, installed.executablePath);
-  assert.equal(runtimeMembers(zip, [acpFilename(), harnessFilename()]).size, 2);
-  await assert.rejects(access(path.join(root, 'ignored.txt')));
+  assert.deepEqual(await installedAntigravity(root), installed);
+  assert.equal(path.basename(installed.executablePath), nativeFilename());
+  assert.deepEqual(await readFile(installed.executablePath), binary);
   const detection = await detectRuntimes({ env: { CONVOKE_ANTIGRAVITY_HOME: root }, home: root });
-  assert.equal(detection.runtimes.find(runtime => runtime.id === 'antigravity').executablePath, installed.executablePath);
+  assert.equal(detection.runtimes.find(runtime => runtime.id === 'antigravity').executablePath, (await installedAntigravity(root)).executablePath);
   assert.equal(detection.runtimes.find(runtime => runtime.id === 'antigravity-desktop').kind, 'desktop');
+}));
+
+test('native ACP advertises and selects Claude and Orchestrator account models', async () => fixture(async ({ root, runtime }) => {
+  const models = [{ value: 'claude-opus-5-5', name: 'Claude Opus 5.5' }, { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }];
+  const selected = [];
+  const service = createAntigravity({ root, openAcpImpl: input => {
+    assert.equal(input.args[0], 'acp');
+    assert.ok(input.args.includes('--sandbox'));
+    assert.equal(input.env.ANTIGRAVITY_HARNESS_PATH, undefined);
+    assert.ok(input.env.SSH_CONNECTION);
+    return { async request(method, params) {
+      if (method === 'initialize') {
+        assert.equal(params.protocolVersion, 1);
+        return { protocolVersion: 1, agentInfo: { name: 'Antigravity ACP Server', version: '1.5.14' } };
+      }
+      if (method === 'session/new') return { sessionId: 'session', configOptions: [{ id: 'model', currentValue: models[0].value, options: models }] };
+      if (method === 'session/set_config_option') selected.push(params.value);
+      if (method === 'session/prompt') {
+        input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Ready' } } });
+        return { stopReason: 'end_turn' };
+      }
+      return {};
+    }, async close() {} };
+  } });
+  const native = { ...runtime, executablePath: path.join(root, nativeFilename()) };
+  try {
+    assert.deepEqual((await service.catalog(native)).models.map(model => model.id), models.map(model => model.value));
+    await service.run({ runtime: { ...native, model: models[1].value }, messages: [{ role: 'user', content: 'Ready?' }] });
+    assert.deepEqual(selected, [models[1].value]);
+  } finally { await service.close(); }
 }));
 
 test('Antigravity setup endpoints use the provider service and protect public status', async () => {
