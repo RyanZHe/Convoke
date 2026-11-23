@@ -375,6 +375,7 @@ html.desktop-frame .inspector-tabs { -webkit-app-region: no-drag; app-region: no
 .nav-folder-summary:hover .nav-folder-actions,
 .nav-folder-summary:focus-within .nav-folder-actions { opacity: 1; }
 .nav-folder-action { width: 22px; height: 22px; padding: 0; }
+.nav-folder-summary > .nav-folder-new-chat { margin-left: -7px; }
 .nav-folder-list {
   display: flex;
   flex-direction: column;
@@ -2738,7 +2739,7 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .danger-button { color: var(--theme-danger-text); background: var(--theme-danger-surface); border: 1px solid var(--theme-danger-border); }
 .danger-button:hover:not(:disabled) { filter: brightness(1.08); }
 #deleteRoomDialog p, #deleteFolderDialog p { font-size: 13px; line-height: 1.6; color: var(--theme-text-secondary); }
-#moveRoomFolder { width: 100%; background: var(--theme-canvas); color: var(--theme-text); border: 1px solid var(--theme-border); border-radius: 9px; padding: 8px 10px; font-size: 13px; }
+#moveRoomFolder, #folderChatProject { width: 100%; background: var(--theme-canvas); color: var(--theme-text); border: 1px solid var(--theme-border); border-radius: 9px; padding: 8px 10px; font-size: 13px; }
 
 .path-row { display: flex; gap: 8px; }
 .path-row input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }

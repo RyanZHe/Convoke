@@ -943,10 +943,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { state: getState() });
       }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title, autoTitle = false, folderId = null } = await readBody(req);
+        const { title, autoTitle = false, folderId = null, project = null } = await readBody(req);
         if (autoTitle !== undefined && typeof autoTitle !== 'boolean') throw new Error('autoTitle must be true or false');
         if (folderId !== null && folderId !== undefined && typeof folderId !== 'string') throw new Error('folderId must be a folder id or null');
+        const attachedProject = validateProject(project);
+        const repoName = attachedProject && !folderId ? await repoNameImpl(attachedProject.path).catch(() => null) : null;
         const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle), folderId });
+        if (attachedProject) room.project = attachedProject;
+        if (repoName) fileUnderRepoFolder(storage.data, room, repoName);
         storage.save();
         pushState();
         return respond(res, 201, { room, state: publicState() });

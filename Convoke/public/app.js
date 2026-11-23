@@ -727,7 +727,8 @@ function autoRoute() {
   if (!state || multiAgent() || autoRouteSelections[room()?.id] !== true) return null;
   const text = $('draft').value;
   // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
-  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchOn(), webSearchAgents: WEB_SEARCH_AGENTS, planUsage })
+  // Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
+  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchSelections[room()?.id] === true, webSearchAgents: WEB_SEARCH_AGENTS, planUsage })
     || routePreset(resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies(), planUsage }), text);
 }
 function chatEffort(id, roomId = room()?.id) {
@@ -881,11 +882,11 @@ function renderSpeedTabs(container, variant, disabled, onPick) {
     tab.onclick = () => { if (variant.fast !== fast) onPick(composeCursorModel(variant.base, variant.effort, fast)); };
   }
 }
-// Web search per chat: { [conversationId]: true }. Mirrors the webSearch capability in src/provider-capabilities.js.
+// Web search defaults to on. Store explicit per-chat choices as { [conversationId]: boolean }.
 let WEB_SEARCH_AGENTS = ['codex', 'claude'];
 let webSearchSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) webSearchSelections = saved; } catch {}
-const webSearchOn = () => webSearchSelections[room()?.id] === true;
+const webSearchOn = () => webSearchSelections[room()?.id] !== false;
 // Which agents in the current mode would search: the resolved agent, or every supporting agent in a comparison.
 function webSearchTargets() {
   const ids = multiAgent() ? compareAgentIds() : currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
@@ -903,7 +904,7 @@ function renderWebSearchToggle() {
 }
 $('webSearchToggle').onclick = () => {
   const roomId = room()?.id; if (!roomId) return;
-  if (webSearchOn()) delete webSearchSelections[roomId]; else webSearchSelections[roomId] = true;
+  webSearchSelections[roomId] = !webSearchOn();
   localStorage.setItem('convoke-web-search', JSON.stringify(webSearchSelections));
   renderCompareAgents(); renderInspector();
 };
@@ -1303,13 +1304,12 @@ async function createFromDraft(body) {
   // Show a provisional title immediately; the server replaces it with an agent-generated title after the first reply.
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
-  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true }) });
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true, project: draftProject }) });
   for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
     localStorage.setItem(key, JSON.stringify(selections));
   }
-  if (draftProject) await request(`/api/conversations/${created.id}/project`, { method: 'PUT', body: JSON.stringify({ project: draftProject }) });
   draftProject = null;
   localStorage.removeItem(`convoke-draft:${DRAFT_ID}`);
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
@@ -1325,6 +1325,13 @@ function setRoom(id) {
   if (id !== currentRoomId && artifact) closeArtifact();
   if (id !== currentRoomId && threadFindOpen) closeThreadFind({ restoreFocus: false });
   saveDraft();
+  if (id !== currentRoomId) {
+    if (composerFiles.length) composerFilesByRoom.set(currentRoomId, composerFiles);
+    else composerFilesByRoom.delete(currentRoomId);
+    composerFiles = composerFilesByRoom.get(id) || [];
+    composerFilesByRoom.delete(id);
+    renderAttachmentTray();
+  }
   currentRoomId = id;
   restoreDraft();
   localStorage.setItem('teammates-room', id);
@@ -1595,6 +1602,16 @@ function renderNavigation() {
       event.stopPropagation();
       openDeleteFolder(folder);
     };
+    const add = child(summary, 'button', 'icon-button nav-folder-action nav-folder-new-chat');
+    add.type = 'button';
+    add.title = `New chat in ${folder.name}`;
+    add.setAttribute('aria-label', add.title);
+    add.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+    add.onclick = event => {
+      event.preventDefault();
+      event.stopPropagation();
+      openFolderChat(folder);
+    };
     const nested = child(group, 'div', 'nav-folder-list');
     if (!members.length) child(nested, 'p', 'nav-folder-empty', 'No conversations yet');
     for (const c of members) nested.append(conversationNavButton(c, times));
@@ -1729,7 +1746,7 @@ function agentDoing(agent) {
 }
 // Headline above the centered composer in an empty conversation.
 function heroTitle(selected) {
-  if (selected.draft) return 'What should we build in Convoke?';
+  if (selected.draft || (selected.autoTitle && selected.title === 'New chat')) return 'What should we build in Convoke?';
   return `What should we work on in ${selected.title}?`;
 }
 // An empty conversation shows the hero: headline, then the composer centered in the panel.
@@ -2151,6 +2168,7 @@ function renderProject() {
   const selected = room(); if (!selected) return;
   const isBusy = roomBusy(selected.id);
   const project = selected.project;
+  $('newProjectChat').hidden = !project?.path || selected.draft;
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
@@ -2295,7 +2313,7 @@ $('roomActionsMenu').addEventListener('toggle', event => {
   $('roomActionsButton').setAttribute('aria-expanded', String(open));
   if (open) {
     positionRoomActionsMenu();
-    $('roomActionsMenu').querySelector('button:not(:disabled)')?.focus();
+    $('roomActionsMenu').querySelector('button:not(:disabled):not([hidden])')?.focus();
   }
 });
 $('roomActionsMenu').addEventListener('click', event => {
@@ -2307,7 +2325,7 @@ function navigateActionMenu(event, menu) {
   if (event.key === 'Tab') { menu.hidePopover(); return; }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
-  const options = [...menu.querySelectorAll('button:not(:disabled)')];
+  const options = [...menu.querySelectorAll('button:not(:disabled):not([hidden])')];
   const index = options.indexOf(document.activeElement);
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
   options[next]?.focus();
@@ -2682,6 +2700,7 @@ $('stopRun').onclick = () => {
 };
 // Files waiting in the composer. Each uploads as soon as it is added; the message sends their ids.
 let composerFiles = [];
+const composerFilesByRoom = new Map();
 let composerFileKey = 0;
 function renderAttachmentTray() {
   const tray = $('attachmentTray');
@@ -2814,7 +2833,7 @@ function withQuotes(text) {
   const quoted = composerQuotes.map(quote => quote.split('\n').map(line => `> ${line}`).join('\n'));
   return [...quoted, text].filter(Boolean).join('\n\n');
 }
-async function uploadComposerFile(item, file) {
+async function uploadComposerFile(item, file, roomId) {
   try {
     const response = await fetch('/api/attachments', { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': encodeURIComponent(item.name) }, body: file });
     const json = await response.json().catch(() => ({}));
@@ -2822,7 +2841,8 @@ async function uploadComposerFile(item, file) {
     Object.assign(item, { status: 'ready', attachment: json.attachment, size: json.attachment.size });
   } catch (error) {
     // A refused file leaves the composer; the toast says why.
-    composerFiles = composerFiles.filter(file => file !== item);
+    if (roomId === currentRoomId) composerFiles = composerFiles.filter(file => file !== item);
+    else if (composerFilesByRoom.has(roomId)) composerFilesByRoom.set(roomId, composerFilesByRoom.get(roomId).filter(file => file !== item));
     toast(error.message);
   }
   renderAttachmentTray();
@@ -2836,7 +2856,7 @@ function addComposerFiles(files) {
   for (const file of accepted) {
     const item = { key: ++composerFileKey, name: attachmentFileName(file, now), size: file.size, status: 'uploading' };
     composerFiles.push(item);
-    uploadComposerFile(item, file);
+    uploadComposerFile(item, file, currentRoomId);
   }
   renderAttachmentTray();
 }
@@ -2853,6 +2873,7 @@ $('draft').addEventListener('paste', event => {
   if (!text || !shouldAttachPastedText(text) || !room() || room().archivedAt || composerFiles.length >= 8) return;
   event.preventDefault();
   const name = pastedTextFileName(new Date());
+  const roomId = currentRoomId;
   const file = new File([text], name, { type: 'text/plain' });
   const beforeKeys = new Set(composerFiles.map(item => item.key));
   addComposerFiles([file]);
@@ -2860,6 +2881,7 @@ $('draft').addEventListener('paste', event => {
   toast(`Attached large paste (${text.length.toLocaleString()} chars) as ${name}`, {
     actionLabel: 'Insert as text',
     onAction: () => {
+      if (currentRoomId !== roomId) return;
       if (added) composerFiles = composerFiles.filter(item => item !== added);
       renderAttachmentTray();
       const draft = $('draft');
@@ -3253,6 +3275,73 @@ $('addFolder').onclick = () => {
   $('newFolderName').focus();
 };
 $('newChat').onclick = () => setRoom(DRAFT_ID);
+$('newProjectChat').onclick = () => {
+  const selected = room();
+  if (selected?.project?.path && !selected.draft) void createChatIn(selected.folderId, selected.project);
+};
+let creatingScopedChat = false;
+async function createChatIn(folderId, project, trigger = document.activeElement) {
+  if (creatingScopedChat) return;
+  creatingScopedChat = true;
+  const fromRoom = currentRoomId;
+  const fromPage = location.hash;
+  try {
+    const { room: created } = await request('/api/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'New chat', autoTitle: true, folderId, project }),
+    });
+    if (created.folderId) {
+      folderOpenState[created.folderId] = true;
+      localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+      navStructureKey = '';
+    }
+    if (currentRoomId !== fromRoom || location.hash !== fromPage) { renderNavigation(); return; }
+    if (conversationSearch) {
+      $('conversationSearch').value = '';
+      updateConversationSearch();
+    }
+    setRoom(created.id);
+    $('draft').focus();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+    if (trigger?.isConnected && currentRoomId === fromRoom && location.hash === fromPage) trigger.focus();
+  } finally {
+    creatingScopedChat = false;
+  }
+}
+let folderChatChoice = null;
+function openFolderChat(folder) {
+  if (creatingScopedChat) return;
+  const projects = new Map();
+  for (const { folderId, project } of state.conversations) {
+    if (folderId !== folder.id || !project?.path) continue;
+    projects.set(JSON.stringify([project.path, project.access]), project);
+  }
+  const choices = [...projects.values()];
+  if (choices.length <= 1) { void createChatIn(folder.id, choices[0]); return; }
+  folderChatChoice = { folderId: folder.id, choices };
+  const select = $('folderChatProject');
+  select.replaceChildren();
+  const placeholder = child(select, 'option', '', 'Choose a project');
+  placeholder.value = '';
+  placeholder.disabled = placeholder.selected = true;
+  for (const [index, project] of choices.entries()) {
+    child(select, 'option', '', `${project.path} · ${accessLabel(project)}`).value = index;
+  }
+  $('folderChatDialog').showModal();
+  select.focus();
+}
+$('cancelFolderChat').onclick = () => $('folderChatDialog').close();
+$('folderChatForm').onsubmit = event => {
+  event.preventDefault();
+  if (!folderChatChoice) return;
+  const { folderId, choices } = folderChatChoice;
+  const project = choices[$('folderChatProject').value];
+  if (!project) return;
+  $('folderChatDialog').close();
+  void createChatIn(folderId, project);
+};
+$('folderChatDialog').addEventListener('close', () => { folderChatChoice = null; });
 $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').close();
 $('closeFolder').onclick = $('cancelFolder').onclick = () => $('newFolderDialog').close();
 $('newFolderName').oninput = () => $('newFolderName').setCustomValidity('');

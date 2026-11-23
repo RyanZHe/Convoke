@@ -281,7 +281,19 @@
   <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerName"><div class="image-viewer-body"><div class="image-viewer-bar"><span id="imageViewerName"></span><button id="closeImageViewer" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><img id="imageViewerImage" alt="" /></div></dialog>
   <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="200000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
+  <dialog id="folderChatDialog" aria-labelledby="folderChatTitle">
+    <form id="folderChatForm" class="room-form">
+      <div class="dialog-header"><h2 id="folderChatTitle">New project chat</h2></div>
+      <label class="form-label" for="folderChatProject">Project folder and access</label>
+      <select id="folderChatProject" required></select>
+      <div class="dialog-actions">
+        <button id="cancelFolderChat" type="button" class="secondary-button">Cancel</button>
+        <button type="submit" class="send-button">Create chat</button>
+      </div>
+    </form>
+  </dialog>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
+    <button id="newProjectChat" type="button" role="menuitem" tabindex="-1" hidden>New chat in this project</button>
     <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button><button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
     <button id="toggleWideView" type="button" role="menuitem" tabindex="-1">Wide reading width</button>
     <button id="compactRoom" type="button" role="menuitem" tabindex="-1">Compact conversation…</button>
