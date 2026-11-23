@@ -179,3 +179,37 @@ test('SDK worker handles fragmented streaming and cancellation without returning
     await assert.rejects(pending, /cancelled/);
   } finally { await provider.close(); await rm(directory, { recursive: true, force: true }); }
 });
+
+test('interactive project permissions gate Codex commands and edits before execution', async () => {
+  const { runProjectTool } = await import('../src/codex-project-tools.js');
+  const cwd = process.cwd(), calls = [], cards = [];
+  const rpc = { request(method, params) { calls.push({ method, params }); return { exitCode: 0, stdout: '', stderr: '' }; } };
+  const edit = { tool: 'project_edit', arguments: { path: 'example.txt', before: 'old', after: 'new' } };
+  const command = { tool: 'project_command', arguments: { command: 'npm test' } };
+  const run = (access, request, answer) => runProjectTool(request, { cwd, project: { access }, onApproval(card) { cards.push(card); return answer; } }, rpc);
+  assert.equal((await run('ask', edit, null)).success, false);
+  assert.equal((await run('auto', command, 'deny')).success, false);
+  assert.equal(cards[1].detail, 'npm test');
+  assert.equal(calls.length, 0);
+  assert.ok((await run('auto', edit)).success);
+  assert.ok((await run('ask', command, 'allow')).success);
+  assert.equal(cards.length, 3);
+  assert.equal(calls.length, 2);
+  assert.ok(calls.every(({ method, params }) => method === 'command/exec' && params.sandboxPolicy.writableRoots[0] === cwd));
+});
+
+test('Claude asks through the SDK before gated actions and only grants the submitted input', async () => {
+  const input = { command: 'npm test' };
+  for (const mode of ['ask', 'auto', 'approve-all', 'read']) {
+    let approved = false;
+    const options = claudeSdkOptions({ ...packet, project: { access: mode } }, {}, async () => approved);
+    const ask = options.settings?.permissions.ask || [];
+    assert.deepEqual(ask, mode === 'ask' ? ['Bash', 'Edit', 'Write'] : mode === 'auto' ? ['Bash'] : []);
+    assert.ok(ask.every(name => !options.allowedTools.includes(name)));
+    assert.equal(options.allowedTools.includes('Edit'), ['auto', 'approve-all'].includes(mode));
+    assert.equal((await options.canUseTool('Bash', input)).behavior, 'deny');
+    approved = true;
+    if (ask.includes('Bash')) assert.deepEqual(await options.canUseTool('Bash', input), { behavior: 'allow', updatedInput: input });
+    assert.equal((await options.canUseTool('Unknown', input)).behavior, 'deny');
+  }
+});

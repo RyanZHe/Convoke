@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { canEditProject, needsProjectApproval } from './projects.js';
 import { claudeTurnUsage } from './usage-snapshots.js';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -8,8 +10,9 @@ const privateValues = new Set();
 let quotaRequest = false;
 
 // SDKs run in a separate process so environment, credentials and cancellation stay isolated.
-export function claudeSdkOptions(packet, env = process.env) {
-  const edit = packet.project?.access === 'edit';
+export function claudeSdkOptions(packet, env = process.env, requestApproval) {
+  const edit = canEditProject(packet.project);
+  const ask = needsProjectApproval(packet.project) ? (packet.project.access === 'ask' ? ['Bash', 'Edit', 'Write'] : ['Bash']) : [];
   const web = packet.runtime.webSearch ? ['WebSearch', 'WebFetch'] : [];
   const tools = packet.project ? ['Read', 'Glob', 'Grep', ...(edit ? ['Edit', 'Write', 'Bash'] : []), ...web] : web;
   const cleanEnv = { ...env }; delete cleanEnv.CLAUDECODE;
@@ -23,8 +26,17 @@ export function claudeSdkOptions(packet, env = process.env) {
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
     // The subagent tool is the only MCP server, served by Convoke for this turn.
-    tools, allowedTools: [...tools, ...(subagents ? [SUBAGENT_TOOL_ID] : [])], canUseTool: async () => ({ behavior: 'deny', message: 'This tool is unavailable for this Convoke turn.' }),
-    permissionMode: edit ? 'acceptEdits' : 'default',
+    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : [])],
+    ...(ask.length ? { settings: { permissions: { ask, blockWritesOutsideWorkingDirectories: true } } } : {}),
+    canUseTool: async (tool, input) => {
+      if (ask.includes(tool)) {
+        const command = tool === 'Bash';
+        const detail = command ? input.command : JSON.stringify(input, null, 2);
+        if (await requestApproval?.(command ? 'Run command' : tool + ' file', detail)) return { behavior: 'allow', updatedInput: input };
+      }
+      return { behavior: 'deny', message: 'This action was not approved.' };
+    },
+    permissionMode: edit && !ask.length ? 'acceptEdits' : 'default',
     settingSources: [], skills: [], plugins: [], mcpServers: subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}, strictMcpConfig: true,
     extraArgs: { 'disable-slash-commands': null, ...(packet.project ? { restricted: null } : {}) },
   };
@@ -50,16 +62,18 @@ export function claudeContext(latest, modelUsage = {}) {
   return { used, size: Number.isFinite(size) && size > 0 ? size : null };
 }
 
-export async function runClaudeSdk(packet, emit, { query }) {
-  const options = claudeSdkOptions(packet);
+export async function runClaudeSdk(packet, emit, { query }, requestApproval) {
+  const options = claudeSdkOptions(packet, process.env, requestApproval);
   let release;
   async function* noPrompt() { await new Promise(resolve => { release = resolve; }); }
   const images = packet.action === 'models' ? [] : await readPacketImages(packet);
   // With images the prompt is one streamed user message holding image blocks before the text.
   async function* withImages() {
     yield { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [...images.map(image => ({ type: 'image', source: { type: 'base64', media_type: image.type, data: image.data } })), { type: 'text', text: packet.prompt }] } };
+    // Keep the SDK control channel open for permission callbacks until the result.
+    if (needsProjectApproval(packet.project)) await new Promise(resolve => { release = resolve; });
   }
-  const request = query({ prompt: packet.action === 'models' ? noPrompt() : images.length ? withImages() : packet.prompt, options });
+  const request = query({ prompt: packet.action === 'models' ? noPrompt() : (images.length || needsProjectApproval(packet.project)) ? withImages() : packet.prompt, options });
   try {
     if (packet.action === 'models') {
       const models = await request.supportedModels();
@@ -74,7 +88,7 @@ export async function runClaudeSdk(packet, emit, { query }) {
       emit({ type: 'activity', event });
       // The newest main-thread call's prompt and answer are what the session now holds.
       if (event.type === 'assistant' && !event.parent_tool_use_id && event.message?.usage) latest = { usage: event.message.usage, model: event.message.model };
-      if (event.type === 'result') result = event;
+      if (event.type === 'result') { result = event; release?.(); }
     }
     if (!result || result.subtype !== 'success' || result.is_error || !result.result?.trim()) throw new Error(String(result?.errors?.join('; ') || result?.result || 'Claude returned no completed answer.').slice(0, 700));
     if (packet.persistent && !sessionId) throw new Error('Claude returned no session identifier.');
@@ -132,8 +146,19 @@ async function main() {
   const emit = value => process.stdout.write(JSON.stringify(value) + '\n');
   // Library diagnostics belong on stderr, never on the structured result stream.
   console.log = console.warn = (...values) => process.stderr.write(values.map(String).join(' ').slice(0, 2000) + '\n');
+  const approvals = new Map();
+  if (process.send) process.on('message', response => {
+    approvals.get(response?.id)?.(response.allowed === true);
+    approvals.delete(response?.id);
+  });
+  const requestApproval = (title, detail) => new Promise(resolve => {
+    if (!process.connected) return resolve(false);
+    const id = randomUUID();
+    approvals.set(id, resolve);
+    process.send({ id, title, detail }, error => { if (error) { approvals.delete(id); resolve(false); } });
+  });
   const result = packet.runtime.id === 'claude'
-    ? await runClaudeSdk(packet, emit, await import('@anthropic-ai/claude-agent-sdk'))
+    ? await runClaudeSdk(packet, emit, await import('@anthropic-ai/claude-agent-sdk'), requestApproval)
     : await runCursorSdk(packet, emit, await import('@cursor/sdk'));
   emit({ type: 'result', result });
   await new Promise(resolve => process.stdout.write('', resolve));

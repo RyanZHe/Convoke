@@ -100,7 +100,7 @@ export function addMessage(data, conversationId, senderId, body, kind = 'message
 // Copy history with fresh IDs; provider sessions and task ownership stay with the source.
 export function branchConversation(data, source, messages, title) {
   const branch = newConversation(data, title.slice(0, 80));
-  for (const key of ['project', 'compareSettings']) {
+  for (const key of ['project', 'compareSettings', 'discussion']) {
     if (source[key]) branch[key] = structuredClone(source[key]);
   }
   if (source.folderId) branch.folderId = source.folderId;

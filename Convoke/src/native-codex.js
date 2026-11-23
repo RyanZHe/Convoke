@@ -1,3 +1,5 @@
+import { canEditProject, needsProjectApproval } from './projects.js';
+import { projectTools, runProjectTool } from './codex-project-tools.js';
 import { openJsonRpc } from './json-rpc.js';
 import { createActivityTracker, finalizeActivity } from './activity.js';
 import { mkdir, readFile, writeFile, rename, stat } from 'node:fs/promises';
@@ -41,14 +43,15 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
     const env = { ...options.env, NO_COLOR: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.CLAUDECODE;
     env.CODEX_HOME = options.profileDirectory;
     const rpc = openRpcImpl({ executablePath: options.runtime.executablePath, args: codexLaunchArguments({ webSearch: options.runtime.webSearch }), cwd: options.cwd, env, signal: options.signal, timeoutMs: options.timeoutMs || (options.project ? 20 * 60000 : 180000), ...hooks,
-      onRequest: method => {
+      onRequest: (method, params) => {
+        if (method === 'item/tool/call' && needsProjectApproval(options.project)) return runProjectTool(params, options, rpc);
         if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(method)) return { decision: 'decline' };
         if (method === 'item/permissions/requestApproval') return { permissions: {}, scope: 'turn' };
         throw new Error('Interactive questions and external tools are unavailable.');
       },
     });
     active.add(rpc);
-    try { await rpc.request('initialize', { clientInfo: { name: 'convoke', title: 'Convoke', version: '0.1.0' } }); rpc.notify('initialized'); return rpc; }
+    try { await rpc.request('initialize', { ...(needsProjectApproval(options.project) ? { capabilities: { experimentalApi: true } } : {}), clientInfo: { name: 'convoke', title: 'Convoke', version: '0.1.0' } }); rpc.notify('initialized'); return rpc; }
     catch (error) { await rpc.close(); active.delete(rpc); throw error; }
   }
   return {
@@ -102,6 +105,15 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             if (entry) { entry.text = content.slice(0, 20000); delete entry.providerItemId; }
             else tracker.push({ type: 'item.completed', item: { ...item, type: 'agent_message' } });
           }
+          else if (item?.type === 'dynamicToolCall' && projectTools.some(spec => spec.name === item.tool)) {
+            const event = method === 'item/started' ? 'item.started' : 'item.completed';
+            const status = item.success === false ? 'failed' : item.status;
+            const args = item.arguments || {};
+            const step = item.tool === 'project_command' ? { type: 'command_execution', command: args.command } :
+              item.tool === 'project_edit' ? { type: 'file_change', changes: [{ path: args.path, kind: args.before ? 'update' : 'add' }] } :
+              { type: 'mcp_tool_call', tool: item.tool };
+            tracker.push({ type: event, item: { ...step, id: item.id, status } });
+          }
           else if (item) {
             const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call', plan: 'plan' }[item.type];
             if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: typeof item.text === 'string' ? item.text : [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode, plan: item.plan, steps: item.steps, items: item.items } });
@@ -125,11 +137,12 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
         else if (method === 'turn/completed') { if (params.turn?.status === 'completed') resolveTurn(); else rejectTurn(new Error(params.turn?.error?.message || `Codex turn ${params.turn?.status || 'failed'}.`)); }
       } });
       try {
-        const edit = options.project?.access === 'edit';
-        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project), ...codexSubagentConfig(options.subagents) } };
+        const gated = needsProjectApproval(options.project);
+        const edit = canEditProject(options.project) && !gated;
+        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: gated ? options.systemPrompt + '\nUse project_read and project_search to inspect the project, project_edit to create or change text files, and project_command for shell commands and deletions.' : options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) && !gated, ...codexSubagentConfig(options.subagents) } };
         const started = options.sessionId
           ? await rpc.request('thread/resume', { ...base, threadId: options.sessionId, excludeTurns: true })
-          : await rpc.request('thread/start', { ...base, ephemeral: !options.persistent });
+          : await rpc.request('thread/start', { ...base, ephemeral: !options.persistent, ...(gated ? { dynamicTools: projectTools } : {}) });
         threadId = started.thread?.id;
         if (!threadId || options.sessionId && threadId !== options.sessionId) throw new Error('Codex did not resume the expected thread. Reset agent memory to start again.');
         model = started.model || model; options.onMetadata?.({ model });

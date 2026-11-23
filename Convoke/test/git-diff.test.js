@@ -136,6 +136,10 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
     detectRuntimesImpl: async () => ({ runtimes: ids.map(id => ({ id, name: id, enabled: true, installed: true, executablePath: id })) }),
     discoverChatModelsImpl: async () => ({}),
     runLocalAgentImpl: async options => {
+      if (options.discussion) {
+        runs.push(options);
+        return { content: '[pass]', runtimeId: options.runtime.id };
+      }
       if (!options.project) {
         assert.match(options.messages[1].content, /\+combined/);
         return { content: 'Implement combined answer', runtimeId: options.runtime.id };
@@ -180,6 +184,15 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
   assert.equal(failedMerge.ok, false);
   await post('diff', { action: 'revert', file: 'answer.txt' });
   assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+  await post('messages', { body: 'Discuss the implementation.', mode: 'discuss', worktrees: true, compareRuntimeIds: ids });
+  const discussionTrees = Object.fromEntries(runs.slice(3).map(run => [run.runtime.id, run.project.path]));
+  assert.notEqual(discussionTrees.codex, discussionTrees.claude);
+  await post('messages', { body: 'Continue in the same checkouts.', mode: 'discuss' });
+  assert.equal(runs.length, 7);
+  for (const run of runs.slice(5)) {
+    assert.equal(run.project.path, discussionTrees[run.runtime.id]);
+    assert.equal(run.persistent, true);
+  }
 });
 
 

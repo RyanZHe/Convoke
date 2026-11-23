@@ -24,7 +24,8 @@ export const PROJECT_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => P
 
 // Arguments for a turn that runs inside a project folder (the process cwd).
 function projectArguments(id, { webSearch, access, platform }) {
-  const edit = access === 'edit';
+  if (['ask', 'auto'].includes(access)) throw new Error('Ask and Auto project permissions require the native connection. Switch this provider to Native in Settings.');
+  const edit = ['edit', 'approve-all'].includes(access);
   if (id === 'codex') {
     // The sandbox confines writes to the folder; read-only also blocks commands that change anything.
     // --ignore-user-config also discards [windows] sandbox, and without a Windows sandbox Codex rejects every command.

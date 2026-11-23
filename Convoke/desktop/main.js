@@ -427,6 +427,63 @@ Also \(x_i^2\) and \[y = x + 1\].
     }
     window.setSize(1440, 960);
     console.log('Markdown safety and chat scrolling checks passed at desktop and compact sizes');
+    await window.webContents.executeJavaScript(`(async () => {
+      const byId = id => document.getElementById(id);
+      const previous = localStorage.getItem('teammates-room');
+      const post = async (url, data) => {
+        const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+        if (!response.ok) throw new Error('Could not set up a project chat: ' + response.status);
+        return response.json();
+      };
+      const waitFor = async (read, message) => {
+        const deadline = Date.now() + 5000;
+        let result;
+        while (!(result = read())) {
+          if (Date.now() > deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+        return result;
+      };
+      const { folder } = await post('/api/folders', { name: 'Project chats' });
+      const project = { path: ${JSON.stringify(app.getPath('temp'))}, access: 'read' };
+      const createSource = async access => (await post('/api/conversations', { title: 'Project source', folderId: folder.id, project: { ...project, access } })).room;
+      const source = await createSource('read');
+      const group = () => document.querySelector('[data-folder-id="' + folder.id + '"]');
+      const add = () => group()?.querySelector('.nav-folder-new-chat');
+      const active = () => group()?.querySelector('[data-room-id].active')?.dataset.roomId;
+      const checkNewChat = async (previous, access) => {
+        const id = await waitFor(() => active() !== previous && active(), 'New project chat did not open inside its sidebar folder');
+        const state = await fetch('/api/state').then(response => response.json());
+        const created = state.conversations.find(chat => chat.id === id);
+        if (created.project?.path !== source.project.path || created.project.access !== access || byId('draft').value) throw new Error('New chat lost its project or inherited a prompt');
+        return id;
+      };
+      const addButton = await waitFor(add, 'Project folder has no new chat button');
+      group().open = false;
+      addButton.click();
+      const first = await checkNewChat(null, 'read');
+      if (!group().open || document.activeElement !== byId('draft')) throw new Error('New chat must expand the folder and focus the composer');
+
+      const editable = await createSource('edit');
+      await waitFor(() => group().querySelector('[data-room-id="' + editable.id + '"]'), 'Editable source did not appear');
+      add().click();
+      if (!byId('folderChatDialog').open || byId('folderChatProject').options.length !== 3) throw new Error('Expected separate choices for project access');
+      byId('folderChatProject').value = '1';
+      byId('folderChatForm').requestSubmit();
+      const second = await checkNewChat(first, 'edit');
+
+      byId('roomActionsButton').click();
+      if (byId('newProjectChat').hidden) throw new Error('Project chat action is missing');
+      byId('newProjectChat').click();
+      const third = await checkNewChat(second, 'edit');
+      (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
+      for (const id of [source.id, first, editable.id, second, third]) {
+        if (!(await fetch('/api/conversations/' + id, { method: 'DELETE' })).ok) throw new Error('Could not clean up project chat');
+      }
+      if (!(await fetch('/api/folders/' + folder.id, { method: 'DELETE' })).ok) throw new Error('Could not clean up project folder');
+      await waitFor(() => !group(), 'Project folder did not disappear');
+    })()`);
+    console.log('Project chats opened from sidebar and conversation actions');
     const status = await window.webContents.executeJavaScript(`(async () => { try {
       document.getElementById('openStatus').click();
       const deadline = Date.now() + 15000;
@@ -520,7 +577,20 @@ Also \(x_i^2\) and \[y = x + 1\].
       }
       document.querySelector('[data-mode="discuss"]').click();
       if (!document.getElementById('singleAgentPicker').hidden || document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Discuss does not show its participants');
-      if (!document.getElementById('modeHint').textContent.includes('@codex, @claude, @cursor or @all')) throw new Error('Discuss does not explain mentions');
+      if (!document.getElementById('modeHint').textContent.includes('@mention an agent')) throw new Error('Discuss does not explain mentions');
+      document.getElementById('addRoomNotes').click();
+      document.getElementById('roomNotesText').value = 'Keep the discussion focused on the design.';
+      document.getElementById('roomNotesForm').requestSubmit();
+      await waitFor(() => !document.getElementById('roomNotesDialog').open && !document.getElementById('pinnedRoomNotes').hidden, 'Room notes did not pin');
+      document.querySelector('[aria-label="Remove Cursor from Discuss"]').click();
+      await waitFor(() => document.querySelectorAll('.compare-agent-chip').length === 2 && !document.getElementById('sendButton').disabled, 'Discuss roster did not save');
+      const openChat = title => [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === title).click();
+      openChat('Smoke room');
+      openChat('Chat');
+      if (document.querySelector('#modeSwitch .active')?.dataset.mode !== 'discuss') throw new Error('Saved room did not reopen in Discuss');
+      if (document.querySelectorAll('.compare-agent-chip').length !== 2) throw new Error('Saved Discuss roster did not return');
+      if (!document.getElementById('roomNotesPreview').textContent.includes('focused on the design')) throw new Error('Saved room notes did not return');
+      if (document.getElementById('addRoomNotes').hidden) throw new Error('Room notes control disappeared after pinning');
       document.getElementById('draft').value = '@claude discussion smoke request';
       document.getElementById('composerForm').requestSubmit();
       await waitFor(() => [...document.querySelectorAll('.typing-status')].some(node => node.textContent.includes('is reading the chat')) && !document.getElementById('sendButton').disabled, 'A running discussion did not keep the composer open');
@@ -566,7 +636,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       const groups = document.querySelectorAll('.comparison-grid');
       const selectedColumns = groups[groups.length - 1].querySelectorAll('.comparison-column');
       if (selectedColumns.length !== 2 || groups[groups.length - 1].textContent.includes('Claude')) throw new Error('Removed agent still answered');
-      const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent);
+      const modelLabels = [...selectedColumns].map(column => column.querySelector('.model-label').textContent.split(' · ')[0]);
       if (!modelLabels.some(label => label === 'Model: test-codex-choice (selected)') || !modelLabels.some(label => label === 'Model: custom-cursor-model')) throw new Error('Selected and reported models not distinguished');
       const savedState = await fetch('/api/state').then(response => response.json());
       const models = savedState.conversations.find(room => room.id === 'smoke-chat').compareSettings.models;
@@ -821,56 +891,6 @@ Also \(x_i^2\) and \[y = x + 1\].
     })()`);
     if (presetReload.runtime !== 'codex' || presetReload.preset !== 'Light' || presetReload.effort !== 'low' || presetReload.model !== presetNavigation.model) throw new Error('Preset did not survive reload: ' + JSON.stringify(presetReload));
     console.log('Per-chat preset and custom agent selection survived navigation and reload');
-    await window.webContents.executeJavaScript(`(async () => {
-      const byId = id => document.getElementById(id);
-      const post = async (url, data) => {
-        const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
-        if (!response.ok) throw new Error('Could not set up a project chat: ' + response.status);
-        return response.json();
-      };
-      const waitFor = async (read, message) => {
-        const deadline = Date.now() + 5000;
-        let result;
-        while (!(result = read())) {
-          if (Date.now() > deadline) throw new Error(message);
-          await new Promise(resolve => setTimeout(resolve, 30));
-        }
-        return result;
-      };
-      const { folder } = await post('/api/folders', { name: 'Project chats' });
-      const project = { path: ${JSON.stringify(app.getPath('temp'))}, access: 'read' };
-      const createSource = async access => (await post('/api/conversations', { title: 'Project source', folderId: folder.id, project: { ...project, access } })).room;
-      const source = await createSource('read');
-      const group = () => document.querySelector('[data-folder-id="' + folder.id + '"]');
-      const add = () => group()?.querySelector('.nav-folder-new-chat');
-      const active = () => group()?.querySelector('[data-room-id].active')?.dataset.roomId;
-      const checkNewChat = async (previous, access) => {
-        const id = await waitFor(() => active() !== previous && active(), 'New project chat did not open inside its sidebar folder');
-        const state = await fetch('/api/state').then(response => response.json());
-        const created = state.conversations.find(chat => chat.id === id);
-        if (created.project?.path !== source.project.path || created.project.access !== access || byId('draft').value) throw new Error('New chat lost its project or inherited a prompt');
-        return id;
-      };
-      const addButton = await waitFor(add, 'Project folder has no new chat button');
-      group().open = false;
-      addButton.click();
-      const first = await checkNewChat(null, 'read');
-      if (!group().open || document.activeElement !== byId('draft')) throw new Error('New chat must expand the folder and focus the composer');
-
-      const editable = await createSource('edit');
-      await waitFor(() => group().querySelector('[data-room-id="' + editable.id + '"]'), 'Editable source did not appear');
-      add().click();
-      if (!byId('folderChatDialog').open || byId('folderChatProject').options.length !== 3) throw new Error('Expected separate choices for project access');
-      byId('folderChatProject').value = '1';
-      byId('folderChatForm').requestSubmit();
-      const second = await checkNewChat(first, 'edit');
-
-      byId('roomActionsButton').click();
-      if (byId('newProjectChat').hidden) throw new Error('Project chat action is missing');
-      byId('newProjectChat').click();
-      await checkNewChat(second, 'edit');
-    })()`);
-    console.log('Project chats opened from sidebar and conversation actions');
     if (integratedTitleBar) {
       const toggled = await window.webContents.executeJavaScript(`(async () => {
         const button = document.getElementById('windowMaximize');
