@@ -151,9 +151,9 @@ test('project validation requires an existing absolute folder and a known access
   try {
     await writeFile(path.join(dir, 'file.txt'), 'x');
     assert.equal(validateProject(null), null);
-    assert.deepEqual(validateProject({ path: dir }), { path: dir, access: 'read' });
+    assert.deepEqual(validateProject({ path: dir }), { path: dir, access: 'auto' });
     assert.deepEqual(validateProject({ path: `  ${dir}  `, access: 'edit' }), { path: dir, access: 'edit' });
-    assert.throws(() => validateProject({ path: dir, access: 'full' }), /read-only or can edit/);
+    assert.throws(() => validateProject({ path: dir, access: 'full' }), /project permissions/);
     assert.throws(() => validateProject({ path: 'relative/folder' }), /full path/);
     assert.throws(() => validateProject({ path: '' }), /full path/);
     assert.throws(() => validateProject({ path: path.join(dir, 'missing') }), /does not exist/);
@@ -239,7 +239,7 @@ test('a conversation stores its project folder, and only Ask runs inside it', as
       assert.equal((await attach({ path: path.join(dir, 'missing') })).status, 400);
       assert.equal((await attach({ path: dir, access: 'root' })).status, 400);
       assert.equal(room().project, undefined);
-      const attached = await attach({ path: dir });
+      const attached = await attach({ path: dir, access: 'read' });
       assert.equal(attached.status, 200);
       assert.deepEqual((await attached.json()).state.conversations.find(c => c.id === 'test-chat').project, { path: dir, access: 'read' });
       assert.equal((await attach({ path: dir }, 'no-such-room')).status, 400);

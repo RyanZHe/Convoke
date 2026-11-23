@@ -1,3 +1,4 @@
+import { canEditProject } from './projects.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { mkdir, mkdtemp, rm, realpath, unlink, lstat, open, copyFile } from 'node:fs/promises';
@@ -78,7 +79,7 @@ async function stagedMessageContext(cwd) {
 }
 
 export async function reviewAction(project, tree, { action, file, message, expectedBranch }, { ghImpl = runGh, generateMessage } = {}) {
-  if (project.access !== 'edit') throw new Error('Enable edit access for Git actions.');
+  if (!canEditProject(project)) throw new Error('Enable edit access for Git actions.');
   await checkRoot(project.path);
   if (tree) await checkCandidate(tree, project);
   const cwd = tree?.path || project.path;

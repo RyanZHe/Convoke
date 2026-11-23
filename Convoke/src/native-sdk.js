@@ -1,3 +1,4 @@
+import { approveProjectAction, needsProjectApproval } from './projects.js';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { killProcessTree } from './json-rpc.js';
@@ -21,8 +22,12 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(new Error('Provider request cancelled.'));
       const workerPath = fileURLToPath(new URL('./sdk-worker.js', import.meta.url)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
-      const child = spawnImpl(process.execPath, [workerPath], { cwd: packet.cwd, env: { ...options.env, ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1' }, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = spawnImpl(process.execPath, [workerPath], { cwd: packet.cwd, env: { ...options.env, ELECTRON_RUN_AS_NODE: '1', NO_COLOR: '1' }, windowsHide: true, shell: false, detached: process.platform !== 'win32', stdio: needsProjectApproval(packet.project) ? ['pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe'] });
       active.add(child);
+      child.on('message', async ({ id, title, detail }) => {
+        const allowed = await approveProjectAction(options.onApproval, title, detail).catch(() => false);
+        if (child.connected) child.send({ id, allowed }, () => {});
+      });
       let pending = '', bytes = 0, result, failure;
       const stop = message => { if (!failure) { failure = new Error(message); killProcessTree(child); } };
       const abort = () => stop('Provider request cancelled.');

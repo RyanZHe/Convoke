@@ -131,5 +131,8 @@ export function contextUsage(data) {
   for (const [conversationId, modes] of Object.entries(data.freshContext || {})) {
     for (const [mode, agents] of Object.entries(modes || {})) for (const [runtimeId, context] of Object.entries(agents || {})) add(conversationId, mode, runtimeId, context);
   }
+  for (const [conversationId, sessions] of Object.entries(data.discussionSessions || {})) {
+    for (const [runtimeId, record] of Object.entries(sessions || {})) if (!record?.inFlight) add(conversationId, 'discuss', runtimeId, record?.context);
+  }
   return result;
 }

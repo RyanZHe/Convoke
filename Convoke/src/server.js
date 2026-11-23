@@ -11,7 +11,7 @@ import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setC
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
-import { runDiscussion, isPass, ALLOWED_REACTIONS } from './discussion.js';
+import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, appendDiscussionDecision } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { projectBase, createCandidate, checkCandidate, candidatePatch, reviewAction } from './git-review.js';
 import { validateProject } from './projects.js';
@@ -95,6 +95,7 @@ function respond(res, code, data, headers = {}) {
   res.end(JSON.stringify(data));
 }
 async function readBody(req, limit = 512 * 1024) {
+  req.setEncoding('utf8');
   let raw = '';
   for await (const chunk of req) {
     raw += chunk;
@@ -135,6 +136,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   store.save();
   return message;
 }
+const agentSettings = (settings, ids) => Object.fromEntries(Object.entries(settings || {}).filter(([id]) => ids.includes(id)));
 async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, synthesisRetry, synthesizeCompare = false, openSubagents, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
   const roomId = room.id;
   const saveModeReply = (...args) => {
@@ -169,7 +171,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   if (selectedRuntime) Object.assign(store.data.messages.find(message => message.id === turnId).requestOptions, { runtimeId: selectedRuntime.id, model: selectedRuntime.model || '', effort: selectedRuntime.effort || '' });
   // In Compare and Synthesize, web search applies to each agent that supports it; the others answer without it.
   const withWebSearch = runtime => webSearch && providerCapabilities(runtime)?.webSearch ? { ...runtime, webSearch: true } : runtime;
-  const run = async (runtime, messages, project = null, phase = 'answer') => {
+  const run = async (runtime, messages, project = null, phase = 'answer', discussion = null) => {
     if (useTrees) {
       const label = phase === 'answer' ? 'synthesis' : runtime.id;
       const trees = room.worktrees ??= [];
@@ -195,10 +197,11 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         }
         context += '\nCombine the best changes in your own worktree according to the original request.';
       }
-      const discussion = phase === 'discussion' ? messages[0].content.replace(/(?:Do not change files\.|Answer from the chat only\. Do not run tools or change files\.)$/, '') : '';
-      messages = [{ role: 'system', content: discussion + '\n' + instructions }, { role: 'user', content: context }];
+      const groupInstructions = discussion ? messages[0].content.replace(/(?:Do not change files\.|Answer from the chat only\. Do not run tools or change files\.)$/, '') : '';
+      messages = [{ role: 'system', content: groupInstructions + '\n' + instructions }, { role: 'user', content: context }];
     }
-    const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turnId, phase, model: null, requestedModel: runtime.model || null, approvals: [], ...(project ? { project } : {}) };
+    const replyToId = discussion?.replyToId ?? turnId;
+    const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId, phase, model: null, requestedModel: runtime.model || null, approvals: [], ...(project ? { project } : {}) };
     const recordUsage = events => {
       const report = runtime.id === 'claude' ? normalizeClaudeUsage(events) : null;
       if (!report) return;
@@ -224,18 +227,24 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         + (avatarExpressions ? avatarInstructions(CHAT_RUNTIME_IDS.filter(id => id !== runtime.id && runtimes.some(item => item.id === id && item.enabled))) : '');
       const prompt = extra && messages[0]?.role === 'system' ? [{ ...messages[0], content: messages[0].content + extra }, ...messages.slice(1)] : messages;
       // The runner grows this timeline in place, so every state poll sees the work so far.
-      const raw = await runLocalAgent({ runtime, messages: prompt, env, signal, conversationId: roomId, turnId, persistent: mode === 'ask' && !promptTurn.requestOptions?.reviewTree, history: store.data.messages.filter(message => message.conversationId === roomId), ...(project ? { project } : {}), ...(subagents ? { subagents: { url: subagents.url, timeoutMs: SUBAGENT_TOOL_TIMEOUT_MS }, timeoutMs: SUBAGENT_LEAD_TIMEOUT_MS } : {}), onActivity: timeline => { agent.activity = timeline; onOperationsChange?.(false); }, ...(approvals ? { onApproval: request => approvals.request(agent, roomId, request, signal) } : {}), onMetadata: metadata => {
+      const persistent = discussion ? providerCapabilities(runtime).persistentSessions : mode === 'ask' && !promptTurn.requestOptions?.reviewTree;
+      const history = discussion?.history ?? store.data.messages.filter(message => message.conversationId === roomId);
+      const raw = await runLocalAgent({ runtime, messages: prompt, env, signal, conversationId: roomId, turnId: replyToId, persistent, history,
+        ...(discussion ? { discussion: { promptAfter: discussion.promptAfter, participantIds: discussion.participantIds, startIndex: discussion.startIndex } } : {}),
+        ...(project ? { project } : {}), ...(subagents ? { subagents: { url: subagents.url, timeoutMs: SUBAGENT_TOOL_TIMEOUT_MS }, timeoutMs: SUBAGENT_LEAD_TIMEOUT_MS } : {}), onActivity: timeline => { agent.activity = timeline; onOperationsChange?.(false); }, ...(approvals ? { onApproval: request => approvals.request(agent, roomId, request, signal) } : {}), onMetadata: metadata => {
         if (metadata.model) agent.model = metadata.model;
         if (metadata.rateLimitEvent) recordUsage([metadata.rateLimitEvent]);
         onOperationsChange?.(false);
       } });
       // The avatar line is never part of the reply, whether or not avatars are showing.
-      const { content, expression } = readAvatarExpression(raw.content, { self: runtime.id, mentions: phase === 'discussion' });
-      const result = { ...raw, content };
+      const { content, expression } = readAvatarExpression(raw.content, { self: runtime.id, mentions: Boolean(discussion) });
+      const result = { ...raw, ...(discussion ? readDiscussionDecision(content) : { content }) };
       recordUsage(result.rateLimitEvents || []);
-      // Compare, Synthesize and Discuss send a fresh prompt each turn; remember how much
-      // of each agent's window it took, per mode, as a guide to the next turn.
-      if (mode !== 'ask' && Number.isFinite(result.context?.used)) {
+      // Native sessions track their own context. Independent modes keep the last prompt size.
+      if (discussion && ['started', 'resumed'].includes(result.sessionMode)) {
+        const fresh = store.data.freshContext?.[roomId]?.discuss;
+        if (fresh && Object.hasOwn(fresh, runtime.id)) { delete fresh[runtime.id]; store.save(); }
+      } else if (mode !== 'ask' && Number.isFinite(result.context?.used)) {
         const rooms = store.data.freshContext ||= {};
         const modes = rooms[roomId] ||= {};
         (modes[mode] ||= {})[runtime.id] = { used: result.context.used, size: Number.isFinite(result.context.size) ? result.context.size : null, model: result.model || runtime.model || null, updatedAt: new Date().toISOString() };
@@ -258,10 +267,26 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       ? compareRuntimeIds.map(id => selectChatRuntime(runtimes, id))
       : participantIds.map(id => runtimes.find(r => r.id === id)).filter(r => r?.enabled);
     if (chosen.length < 2) throw new Error('Discuss needs at least two enabled local agents. Use Ask with a single agent.');
-    const participants = chosen.map(original => withWebSearch({ ...original, ...(Object.hasOwn(compareModels, original.id) ? { model: compareModels[original.id] || null } : {}), ...(compareEfforts[original.id] ? { effort: compareEfforts[original.id] } : {}) }));
+    const runtimeIds = chosen.map(runtime => runtime.id);
+    const models = agentSettings(compareModels, runtimeIds);
+    const efforts = agentSettings(compareEfforts, runtimeIds);
+    Object.assign(promptTurn.requestOptions, { compareRuntimeIds: runtimeIds, compareModels: models, compareEfforts: efforts });
+    if (!promptTurn.retryOfId) {
+      room.discussion = { ...room.discussion, ...(!useTrees ? { runtimeIds } : {}),
+        models: { ...room.discussion?.models, ...models }, efforts: { ...room.discussion?.efforts, ...efforts }, webSearch, worktrees: useTrees };
+    }
+    store.save();
+    onStateChange?.();
+    const participants = chosen.map(original => withWebSearch({ ...original, ...(Object.hasOwn(models, original.id) ? { model: models[original.id] || null } : {}), ...(efforts[original.id] ? { effort: efforts[original.id] } : {}) }));
     await runDiscussion({ store, roomId, turnId, participants, signal, operation,
-      run: (runtime, messages) => run(runtime, messages, null, 'discussion'),
-      post: (runtime, content, result, replyToId) => saveModeReply(store, roomId, `local:${runtime.id}`, content, 'message', { ...metadata(result), replyToId, discussion: true }),
+      run: (runtime, messages, turn) => run(runtime, messages, null, 'discussion', turn),
+      post: (runtime, content, result, replyToId) => {
+        const reply = addMessage(store.data, roomId, `local:${runtime.id}`, content, 'message', { ...metadata(result), replyToId, discussion: true });
+        appendDiscussionDecision(room, result.decision);
+        result.finishDiscussionTurn?.(reply.id);
+        store.save();
+        onStateChange?.();
+      },
       fail: (runtime, error, replyToId) => saveModeReply(store, roomId, `local:${runtime.id}`, `Could not respond: ${error.message}`, 'error', { runtimeId: runtime.id, runtimeName: runtime.name, requestedModel: runtime.model, requestedEffort: runtime.effort, replyToId, ...workRecord(null, error.activity) }),
       note: (text, meta = {}) => saveModeReply(store, roomId, 'system', text, 'info', meta) });
     return;
@@ -473,6 +498,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
 export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   migrateTokenUsage(storage.data);
+  restoreDiscussionRooms(storage.data);
   storage.save();
   const refreshModelPrices = createPricingRefresh({ store: storage, fetchImpl });
   const refreshBenchmarks = createBenchmarkRefresh({ store: storage, env, fetchImpl });
@@ -943,13 +969,16 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { state: getState() });
       }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title, autoTitle = false, folderId = null, project = null } = await readBody(req);
+        const { title, autoTitle = false, folderId = null, project = null, discussion } = await readBody(req);
         if (autoTitle !== undefined && typeof autoTitle !== 'boolean') throw new Error('autoTitle must be true or false');
         if (folderId !== null && folderId !== undefined && typeof folderId !== 'string') throw new Error('folderId must be a folder id or null');
         const attachedProject = validateProject(project);
+        const discussionSettings = discussion === undefined ? null : validateDiscussionSettings(discussion);
+        if (discussionSettings?.worktrees && !attachedProject) throw new Error('Attach a Git repository to use worktrees.');
         const repoName = attachedProject && !folderId ? await repoNameImpl(attachedProject.path).catch(() => null) : null;
         const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle), folderId });
         if (attachedProject) room.project = attachedProject;
+        if (discussionSettings) room.discussion = discussionSettings;
         if (repoName) fileUnderRepoFolder(storage.data, room, repoName);
         storage.save();
         pushState();
@@ -1185,8 +1214,31 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (sessionMatch && req.method === 'DELETE') {
         const room = getRoom(storage, sessionMatch[1]);
         if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply before resetting agent memory.' });
-        await providers.reset(room.id);
-        return respond(res, 200, { reset: true });
+        const mode = url.searchParams.get('mode');
+        if (mode !== null && !['ask', 'discuss'].includes(mode)) throw new Error('Choose Ask or Discuss memory to reset.');
+        await providers.reset(room.id, mode || undefined);
+        pushState();
+        return respond(res, 200, { reset: true, state: getState() });
+      }
+      const discussionMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/discussion$/);
+      if (discussionMatch && req.method === 'PATCH') {
+        const payload = await readBody(req);
+        const patch = validateDiscussionSettings(payload);
+        const room = getRoom(storage, discussionMatch[1]);
+        if (!Object.keys(patch).length) throw new Error('Provide Discuss room settings or notes.');
+        if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before updating the Discuss room.' });
+        if (runningRooms.has(room.id) && Object.keys(patch).some(key => key !== 'notes')) return respond(res, 409, { error: 'Wait for the running reply before changing Discuss participants or settings.' });
+        if (patch.worktrees && !room.project) throw new Error('Attach a Git repository to use worktrees.');
+        const current = room.discussion || {};
+        if (patch.notes !== undefined && payload.expectedNotes !== undefined && payload.expectedNotes !== (current.notes || '')) {
+          return respond(res, 409, { error: 'Room notes changed since you opened them. Reopen the notes to see the latest version.' });
+        }
+        room.discussion = { ...current, ...patch,
+          ...(patch.models ? { models: { ...current.models, ...patch.models } } : {}),
+          ...(patch.efforts ? { efforts: { ...current.efforts, ...patch.efforts } } : {}) };
+        storage.save();
+        pushState();
+        return respond(res, 200, { discussion: room.discussion });
       }
       const settingsMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/compare-settings$/);
       if (req.method === 'PUT' && settingsMatch) {
@@ -1256,6 +1308,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { project } = await readBody(req);
         if (runningRooms.has(conversation.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before changing the project folder.' });
         const validated = validateProject(project === undefined ? null : project);
+        if (!validated && conversation.discussion?.worktrees) conversation.discussion.worktrees = false;
         if (validated) conversation.project = validated; else delete conversation.project;
         if (validated) {
           const repoName = await repoNameImpl(validated.path).catch(() => null);
@@ -1333,8 +1386,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           compareRuntimeIds: retryPrompt.comparisonRuntimeIds, compareModels: retryPrompt.compareModels,
         } : null);
         const editingPrompt = promptAction?.[3] === 'edit';
-        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', webSearch = false, compareRuntimeIds, compareModels: requestedModels, compareEfforts: requestedEfforts, replyToMessageId, worktrees = false, reviewTree } = retryPrompt ? { ...retryOptions, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
-        if (worktrees && (!room.project || mode === 'ask' || compareRuntimeIds?.some(id => !PROJECT_RUNTIME_IDS.includes(id)))) throw new Error('Choose Codex and Claude and attach a Git repository for a worktree run.');
+        const options = retryPrompt ? { ...retryOptions, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask' } : payload;
+        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', replyToMessageId, reviewTree } = options;
+        const discussion = mode === 'discuss' && !retryPrompt ? room.discussion : null;
+        const { worktrees = discussion?.worktrees ?? false, webSearch = discussion?.webSearch ?? false,
+          compareRuntimeIds = !worktrees ? discussion?.runtimeIds : undefined,
+          compareModels: requestedModels, compareEfforts: requestedEfforts } = options;
         if (reviewTree && (mode !== 'ask' || !room.project || !room.worktrees?.some(item => item.id === reviewTree && item.source === room.project.path))) throw new Error('Select an attached review candidate.');
         // Validate before resetting memory or preserving/replacing the original conversation.
         // A retried or edited prompt keeps its files; a new message brings its own.
@@ -1354,12 +1411,15 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
         if (!validModelId(model)) throw new Error('Choose a valid model ID.');
         if (typeof webSearch !== 'boolean') throw new Error('Web search must be on or off.');
+        if (typeof worktrees !== 'boolean') throw new Error('Worktrees must be on or off.');
         if (typeof effort !== 'string' || (effort && !Object.values(EFFORT_LEVELS).some(levels => levels.includes(effort)))) throw new Error('Choose a supported thinking level.');
         // Compare and Discuss share the agent picker: a list of agents, each with its own model and thinking level.
         const multiAgent = mode === 'compare' || mode === 'discuss';
         if (multiAgent && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error(`Choose at least two different supported agents for ${mode === 'discuss' ? 'Discuss' : 'Compare'}.`);
-        const compareModels = multiAgent ? validateCompareModels(requestedModels, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
-        const compareEfforts = multiAgent ? validateCompareEfforts(requestedEfforts, compareRuntimeIds || CHAT_RUNTIME_IDS) : {};
+        if (worktrees && (!room.project || mode === 'ask' || compareRuntimeIds?.some(id => !PROJECT_RUNTIME_IDS.includes(id)))) throw new Error('Choose Codex and Claude and attach a Git repository for a worktree run.');
+        const agentIds = compareRuntimeIds || (worktrees ? PROJECT_RUNTIME_IDS : CHAT_RUNTIME_IDS);
+        const compareModels = multiAgent ? { ...agentSettings(discussion?.models, agentIds), ...validateCompareModels(requestedModels, agentIds) } : {};
+        const compareEfforts = multiAgent ? { ...agentSettings(discussion?.efforts, agentIds), ...validateCompareEfforts(requestedEfforts, agentIds) } : {};
         if (runningRooms.has(room.id)) {
           // A message sent into a running discussion joins it: the agents read it on their next turn,
           // with the participants and models the discussion started with.

@@ -431,7 +431,7 @@ function renderDiff(result) {
   const treeId = selectedTrees.get(id);
   const tree = result.candidates?.find(item => item.id === treeId);
   const busy = roomBusy(id);
-  const edits = conversation.project?.access === 'edit';
+  const edits = Boolean(conversation.project && projectMode(conversation.project) !== 'read');
   const button = (parent, label, callback) => {
     const el = child(parent, 'button', 'secondary-button', label);
     el.type = 'button'; el.disabled = busy;
@@ -700,7 +700,11 @@ function loadPlanUsage(refresh = false) {
 
 $('resetAgentMemory').onclick = async () => {
   if (roomBusy() || room().draft) return;
-  try { await request(`/api/conversations/${room().id}/sessions`, { method: 'DELETE' }); toast('The next Ask will start a new agent session.'); }
+  try {
+    await request(`/api/conversations/${room().id}/sessions?mode=ask`, { method: 'DELETE' });
+    renderConversationContext();
+    toast('The next Ask will start a new agent session.');
+  }
   catch (error) { toast(error.message); }
 };
 
@@ -745,15 +749,44 @@ function saveChatEffort(id, effort) {
   renderCompareAgents(); renderInspector();
 }
 // Fills a thinking-level select; the blank option names the Settings default it falls back to.
-function fillEffortSelect(select, id, prefix = '') {
+function fillEffortSelect(select, id, prefix = '', chosen = chatEffortSelections[room()?.id]?.[id]) {
   select.replaceChildren();
   const saved = chatRuntimes.find(runtime => runtime.id === id)?.effort;
   const fallback = child(select, 'option', '', prefix + (saved ? `Default (${THINKING_LABELS[saved]})` : 'CLI default')); fallback.value = '';
   fallback.title = saved ? 'Thinking level saved for this agent in Settings.' : 'No level set in Settings, so the CLI picks one.';
   for (const level of THINKING_LEVELS[id] || []) { const option = child(select, 'option', '', prefix + THINKING_LABELS[level]); option.value = level; }
   // Keep "Default" selected rather than its resolved level, so later Settings changes still apply to this chat.
-  const chosen = chatEffortSelections[room()?.id]?.[id];
   select.value = chosen && (THINKING_LEVELS[id] || []).includes(chosen) ? chosen : '';
+}
+let draftDiscussion = {};
+const discussionSaves = new Set();
+const discussionSettings = (selected = room()) => selected.draft ? draftDiscussion : selected.discussion || {};
+const enabledChatIds = () => chatRuntimes.filter(runtime => runtime.enabled).map(runtime => runtime.id);
+const initialDiscussionSettings = () => ({ ...(chatRuntimes.length ? { runtimeIds: enabledChatIds() } : {}), webSearch: true });
+async function updateDiscussion(selected, patch) {
+  const defaults = selected.discussion ? {} : initialDiscussionSettings();
+  const { discussion } = await request(`/api/conversations/${selected.id}/discussion`, { method: 'PATCH', body: JSON.stringify({ ...defaults, ...patch }) });
+  const saved = state.conversations.find(item => item.id === selected.id);
+  if (saved) saved.discussion = discussion;
+}
+async function saveDiscussionSettings(patch) {
+  const selected = room();
+  if (selected.draft) {
+    draftDiscussion = { ...draftDiscussion, ...patch,
+      ...(patch.models ? { models: { ...draftDiscussion.models, ...patch.models } } : {}),
+      ...(patch.efforts ? { efforts: { ...draftDiscussion.efforts, ...patch.efforts } } : {}) };
+    renderModes(); renderInspector();
+    return;
+  }
+  if (discussionSaves.has(selected.id) || roomBusy(selected.id)) return;
+  discussionSaves.add(selected.id);
+  renderModes();
+  try { await updateDiscussion(selected, patch); }
+  catch (error) { toast(error.message, { tone: 'error' }); }
+  finally {
+    discussionSaves.delete(selected.id);
+    if (room()?.id === selected.id) { renderModes(); renderInspector(); }
+  }
 }
 let compareSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('teammates-compare-agents')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareSelections = saved; } catch {}
@@ -765,7 +798,9 @@ let chatBenchmarks = {}, benchmarkStatus = null;
 try { const saved = JSON.parse(localStorage.getItem('convoke-compare-models')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) compareModelSelections = saved; } catch {}
 const validModelId = value => typeof value === 'string' && value.length <= 150 && (!value || /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value));
 function compareModel(id) {
-  return compareModelSelections[room().id]?.[id] ?? room().compareSettings?.models?.[id] ?? chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
+  const fallback = chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
+  return currentMode === 'discuss' ? discussionSettings().models?.[id] ?? fallback
+    : compareModelSelections[room().id]?.[id] ?? room().compareSettings?.models?.[id] ?? fallback;
 }
 let compareSettingsSave = Promise.resolve();
 function persistCompareSettings() {
@@ -776,6 +811,7 @@ function persistCompareSettings() {
   compareSettingsSave = compareSettingsSave.then(() => request(`/api/conversations/${conversation.id}/compare-settings`, { method: 'PUT', body: JSON.stringify(settings) })).catch(error => toast('Could not save comparison settings: ' + error.message));
 }
 function saveCompareModel(id, model) {
+  if (currentMode === 'discuss') return saveDiscussionSettings({ models: { [id]: model } });
   compareModelSelections[room().id] = { ...compareModelSelections[room().id], [id]: model };
   localStorage.setItem('convoke-compare-models', JSON.stringify(compareModelSelections));
   persistCompareSettings();
@@ -886,7 +922,7 @@ function renderSpeedTabs(container, variant, disabled, onPick) {
 let WEB_SEARCH_AGENTS = ['codex', 'claude'];
 let webSearchSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) webSearchSelections = saved; } catch {}
-const webSearchOn = () => webSearchSelections[room()?.id] !== false;
+const webSearchOn = () => (currentMode === 'discuss' ? discussionSettings().webSearch : webSearchSelections[room()?.id]) !== false;
 // Which agents in the current mode would search: the resolved agent, or every supporting agent in a comparison.
 function webSearchTargets() {
   const ids = multiAgent() ? compareAgentIds() : currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
@@ -895,7 +931,7 @@ function webSearchTargets() {
 function renderWebSearchToggle() {
   const toggle = $('webSearchToggle');
   const { supported, unsupported } = webSearchTargets();
-  toggle.disabled = roomBusy() || !supported.length;
+  toggle.disabled = roomBusy() || !supported.length || (currentMode === 'discuss' && discussionSaves.has(room()?.id));
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
   const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
   toggle.title = !supported.length
@@ -904,6 +940,7 @@ function renderWebSearchToggle() {
 }
 $('webSearchToggle').onclick = () => {
   const roomId = room()?.id; if (!roomId) return;
+  if (currentMode === 'discuss') return saveDiscussionSettings({ webSearch: !webSearchOn() });
   webSearchSelections[roomId] = !webSearchOn();
   localStorage.setItem('convoke-web-search', JSON.stringify(webSearchSelections));
   renderCompareAgents(); renderInspector();
@@ -1070,8 +1107,7 @@ function renderSinglePicker() {
   if (runtime?.capabilities && runtime.enabled && !projectBlocked()) $('chatRuntimeHint').textContent += runtime.capabilities.persistentSessions ? ' - Ask remembers this conversation' : ' - Fresh session each reply';
   renderModelSlider();  renderConversationContext();
 }
-// Ask follows the chosen agent's session. Compare, Synthesize and Discuss show the
-// fullest of their agents, measured on the last prompt each mode sent.
+// Ask follows the chosen agent. Group modes show the fullest of the agents in play.
 function renderConversationContext() {
   const id = currentMode === 'ask' ? resolvedRuntime()?.id : null;
   const ids = currentMode === 'ask' ? (id ? [id] : []) : currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : compareAgentIds();
@@ -1110,18 +1146,21 @@ $('chatCustomModel').addEventListener('change', () => {
   if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
   saveChatModel(value);
 });
+let compareWorktrees = false;
 function worktreeMode() {
-  return Boolean(room()?.project && currentMode !== 'ask' && $('useWorktrees').checked);
+  return Boolean(room()?.project && currentMode !== 'ask' && (currentMode === 'discuss' ? discussionSettings().worktrees : compareWorktrees));
 }
 function enabledGroupRuntimes() {
   return chatRuntimes.filter(runtime => runtime.enabled && (!worktreeMode() || PROJECT_AGENTS.includes(runtime.id)));
 }
 function compareAgentIds() {
   if (worktreeMode()) return enabledGroupRuntimes().map(runtime => runtime.id);
-  const saved = compareSelections[room().id] ?? room().compareSettings?.runtimeIds;
-  return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : chatRuntimes.filter(r => r.enabled).map(r => r.id);
+  const selected = room();
+  const saved = currentMode === 'discuss' ? discussionSettings(selected).runtimeIds : compareSelections[selected.id] ?? selected.compareSettings?.runtimeIds;
+  return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : enabledChatIds();
 }
 function changeCompareAgents(ids) {
+  if (currentMode === 'discuss') return saveDiscussionSettings({ runtimeIds: ids });
   compareSelections[room().id] = ids;
   localStorage.setItem('teammates-compare-agents', JSON.stringify(compareSelections));
   persistCompareSettings();
@@ -1140,6 +1179,7 @@ function renderCompareAgents() {
   const isBusy = roomBusy();
   const comparing = multiAgent();
   const discussing = currentMode === 'discuss';
+  const configuring = isBusy || (discussing && discussionSaves.has(room().id));
   $('singleAgentPicker').hidden = currentMode !== 'ask';
   $('modelPill').hidden = currentMode !== 'ask';
   if (currentMode !== 'ask' || isBusy) { try { $('singleAgentPicker').hidePopover(); } catch {} }
@@ -1147,6 +1187,8 @@ function renderCompareAgents() {
   $('compareAgentPicker').hidden = !comparing;
   const ids = compareAgentIds();
   const list = $('compareAgentList');
+  list.setAttribute('aria-label', discussing ? 'Discuss participants' : 'Agents in this comparison');
+  $('compareAddLabel').textContent = discussing ? 'Add participant to Discuss' : 'Add agent to comparison';
   const openPanel = list.querySelector(':popover-open');
   const reopen = comparing && !isBusy && openPanel?.dataset.room === room().id ? openPanel.dataset.agent : null;
   list.replaceChildren();
@@ -1154,7 +1196,7 @@ function renderCompareAgents() {
     const runtime = chatRuntimes.find(r => r.id === id);
     const chip = child(list, 'div', `compare-agent-chip${runtime?.enabled ? '' : ' unavailable'}`);
     const model = compareModel(id);
-    const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = isBusy;
+    const tab = child(chip, 'button', 'compare-agent-tab'); tab.type = 'button'; tab.disabled = configuring;
     const icon = child(tab, 'img', 'company-icon'); icon.alt = '';
     icon.dataset.company = agentCompany(id) || '';
     icon.src = `/icons/${icon.dataset.company}.svg`;
@@ -1182,7 +1224,7 @@ function renderCompareAgents() {
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
     modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', antigravity: 'Models supplied by your Antigravity account. Sign in and refresh models in Settings.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.' }[id];
     if (id === 'cursor-agent' && runtime?.transport === 'native') modelSelect.title = 'Models available to the Cursor SDK account. Availability and billing depend on that account.';
-    modelSelect.disabled = isBusy || !runtime?.enabled;
+    modelSelect.disabled = configuring || !runtime?.enabled;
     const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(modelSelect, model, 'Custom model (billing varies)…');
     if (!cursorSplit) {
       const defaults = child(modelSelect, 'option', '', defaultModelLabel(id)); defaults.value = ''; defaults.title = defaultModelTitle(id);
@@ -1210,12 +1252,12 @@ function renderCompareAgents() {
       const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
       effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', 'Cursor thinking level');
       fillCursorEffortSelect(effortSelect, variant, 'Thinking: ');
-      effortSelect.disabled = isBusy || !runtime?.enabled;
+      effortSelect.disabled = configuring || !runtime?.enabled;
       effortSelect.onchange = () => saveCompareModel(id, composeCursorModel(variant.base, effortSelect.value, variant.fast));
     }
     if (variant) {
       const speed = child(identity, 'div', 'speed-tabs compare-speed-tabs'); speed.setAttribute('role', 'group'); speed.setAttribute('aria-label', 'Cursor speed');
-      renderSpeedTabs(speed, variant, isBusy || !runtime?.enabled, choice => saveCompareModel(id, choice));
+      renderSpeedTabs(speed, variant, configuring || !runtime?.enabled, choice => saveCompareModel(id, choice));
     }
     const applyCustom = () => {
       const value = customInput.value.trim();
@@ -1231,14 +1273,14 @@ function renderCompareAgents() {
       const effortSelect = child(effortLabel, 'select', 'compare-model-select compare-effort-select');
       effortSelect.dataset.agent = id; effortSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} thinking level`);
       effortSelect.title = 'Thinking level for this agent in this chat.';
-      fillEffortSelect(effortSelect, id, 'Thinking: ');
-      effortSelect.disabled = isBusy || !runtime?.enabled;
-      effortSelect.onchange = () => saveChatEffort(id, effortSelect.value);
+      fillEffortSelect(effortSelect, id, 'Thinking: ', discussing ? discussionSettings().efforts?.[id] ?? '' : undefined);
+      effortSelect.disabled = configuring || !runtime?.enabled;
+      effortSelect.onchange = () => discussing ? saveDiscussionSettings({ efforts: { [id]: effortSelect.value } }) : saveChatEffort(id, effortSelect.value);
     }
     if (id === 'cursor-agent' && runtime?.transport !== 'native') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
-    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = isBusy;
-    remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
+    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = configuring;
+    remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from ${discussing ? 'Discuss' : 'comparison'}`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
     if (reopen === id) { identity.showPopover(); positionComparePopover(identity); }
   }
@@ -1246,7 +1288,7 @@ function renderCompareAgents() {
   const picker = $('compareAddAgent'); picker.replaceChildren();
   const placeholder = child(picker, 'option', '', available.length ? '+ Add agent…' : 'All available agents added'); placeholder.value = '';
   for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
-  picker.disabled = isBusy || !available.length;
+  picker.disabled = configuring || !available.length;
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
@@ -1285,7 +1327,7 @@ function createAvatar(id, fallbackText) {
   }
   return node;
 }
-// A new conversation is saved when its first message is sent.
+// A draft becomes a conversation when its first message or room notes are saved.
 const DRAFT_ID = 'new';
 let draftProject = null;
 function draftRoom() {
@@ -1304,19 +1346,20 @@ async function createFromDraft(body) {
   // Show a provisional title immediately; the server replaces it with an agent-generated title after the first reply.
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
-  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true, project: draftProject }) });
+  const discussion = currentMode === 'discuss' ? { ...initialDiscussionSettings(), ...draftDiscussion } : undefined;
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true, project: draftProject, discussion }) });
   for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
     localStorage.setItem(key, JSON.stringify(selections));
   }
   draftProject = null;
+  draftDiscussion = {};
   localStorage.removeItem(`convoke-draft:${DRAFT_ID}`);
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
   return created.id;
 }
-// A conversation that was last used as a group chat reopens as one.
-function defaultMode() { return state?.messages.findLast(message => message.conversationId === currentRoomId && message.senderId === 'you')?.mode === 'discuss' ? 'discuss' : 'ask'; }
+function defaultMode() { return room().discussion ? 'discuss' : 'ask'; }
 function setRoom(id) {
   $('conversationContextMenu').hidePopover();
   $('roomActionsMenu').hidePopover();
@@ -1645,10 +1688,16 @@ function renderNavigation() {
   $('openStatus').title = statusLabel; $('openStatus').setAttribute('aria-label', `Agent status. ${lines.join(', ')}`);
 }
 function modelLabel(model, requestedModel) { return model ? `Model: ${model}` : requestedModel ? `Model: ${requestedModel} (selected)` : 'Model: CLI default (not disclosed)'; }
-// Project folder attached to a conversation: { path, access: 'read' | 'edit' }.
+// Legacy edit projects already allowed edits and commands without prompting.
 let PROJECT_AGENTS = ['codex', 'claude'];
 const projectName = project => String(project?.path || '').split(/[\\/]/).filter(Boolean).at(-1) || String(project?.path || '');
-const accessLabel = project => project?.access === 'edit' ? 'Can edit' : 'Read-only';
+const projectPermissions = [
+  ['ask', 'Ask', 'Ask before edits, deletions, and shell commands.'],
+  ['auto', 'Auto', 'Allow ordinary edits. Ask before deletions and shell commands.'],
+  ['approve-all', 'Approve all', 'Allow edits, deletions, and shell commands without prompting.'],
+];
+const projectMode = project => project?.access === 'edit' ? 'approve-all' : project?.access || 'auto';
+const accessLabel = project => projectPermissions.find(([mode]) => mode === projectMode(project))?.[1] || 'Read-only';
 // Ask runs in the folder; Compare and Synthesize stay conversational.
 const projectApplies = () => Boolean(room()?.project) && currentMode === 'ask';
 const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !PROJECT_AGENTS.includes(resolvedRuntime().id);
@@ -1728,7 +1777,7 @@ function typingCard(parent, agent, waiting = false) {
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
   // In a discussion an agent may answer with the pass marker; that is not shown as a draft reply.
   // The avatar line an agent may end with is removed from the saved reply; hide it while it streams too.
-  const entries = (agent.activity?.entries || []).map(entry => entry.kind === 'text' ? { ...entry, text: entry.text.replace(/\s*<!--\s*avatar\b[\s\S]*$/i, '') } : entry)
+  const entries = (agent.activity?.entries || []).map(entry => entry.kind === 'text' ? { ...entry, text: entry.text.replace(/\s*<!--\s*(?:avatar\b|room-decision:)[\s\S]*$/i, '') } : entry)
     .filter(entry => !(entry.kind === 'text' && !entry.text.trim()) && !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
   if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}` });
   const asking = agent.approvals?.length > 0;
@@ -1927,8 +1976,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     if (['comparison', 'fusion', 'task', 'summary'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind === 'summary' ? 'Compacted summary' : msg.kind);
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
-      const isAskReply = msg.kind !== 'comparison' && !msg.discussion && msg.senderId !== 'fusion';
-      const sessionLabel = isAskReply && msg.sessionMode === 'resumed' ? ' · Session resumed' : isAskReply && msg.sessionMode === 'started' ? ' · New session' : '';
+      const sessionLabel = msg.sessionMode === 'resumed' ? ' · Session resumed' : msg.sessionMode === 'started' ? ' · New session' : '';
       const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : '') + sessionLabel);
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
     }
@@ -2108,7 +2156,7 @@ function renderInspector() {
     if (!agent) continue;
     const item = child(participants, 'div', 'inspector-person'); item.append(createAvatar(`local:${id}`));
     const info = child(item, 'div'); child(info, 'span', 'name', chatRuntimeNames[id]);
-    child(info, 'span', 'role', agent.enabled ? currentMode === 'fusion' ? 'Best available model (automatic)' : modelName(id, chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
+    child(info, 'span', 'role', agent.enabled ? currentMode === 'fusion' ? 'Best available model (automatic)' : modelName(id, comparing ? compareModel(id) : chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
   }
   renderSessionInspector();
 }
@@ -2128,7 +2176,8 @@ function renderSessionInspector() {
   const isBusy = roomBusy(selected.id);
   section.hidden = false;
   panel.replaceChildren();
-  const modeNote = latestAsk?.sessionMode === 'resumed'
+  const mode = currentMode === 'discuss' ? 'discuss' : 'ask';
+  const modeNote = mode === 'discuss' ? 'Native agents resume their Discuss sessions' : latestAsk?.sessionMode === 'resumed'
     ? `Resumed ${chatRuntimeNames[latestAsk.runtimeId] || latestAsk.runtimeId || 'agent'} session`
     : latestAsk?.sessionMode === 'started'
       ? `Started fresh ${chatRuntimeNames[latestAsk.runtimeId] || latestAsk.runtimeId || 'agent'} session`
@@ -2139,7 +2188,11 @@ function renderSessionInspector() {
   reset.type = 'button';
   reset.disabled = isBusy;
   reset.onclick = async () => {
-    try { await request(`/api/conversations/${selected.id}/sessions`, { method: 'DELETE' }); toast('The next Ask will start a new agent session.'); }
+    try {
+      await request(`/api/conversations/${selected.id}/sessions?mode=${mode}`, { method: 'DELETE' });
+      renderConversationContext();
+      toast(mode === 'discuss' ? 'The next discussion will start new agent sessions.' : 'The next Ask will start a new agent session.');
+    }
     catch (error) { toast(error.message, { tone: 'error' }); }
   };
   const compact = child(row, 'button', 'secondary-button', 'Compact');
@@ -2154,16 +2207,63 @@ function renderModes() {
   $('roomSubtitle').textContent = '';
   $('roomSubtitle').hidden = true;
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
+  $('chatPage').classList.toggle('is-discuss', currentMode === 'discuss');
   syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
-  $('draft').placeholder = currentMode === 'discuss' ? 'Message the group… @mention an agent to require a reply' : 'Message your agent…';
-  const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : $('useWorktrees').checked ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
+  const hints = { ask: 'Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
+  $('draft').placeholder = currentMode === 'discuss' ? 'Message the group…' : 'Message your agent…';
+  const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : worktreeMode() ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   if (currentMode !== 'discuss') mentionController?.close();
   renderCompareAgents();
   renderProject();
+  renderRoomNotes();
 }
+function renderRoomNotes() {
+  const selected = room();
+  const notes = discussionSettings(selected).notes || '';
+  const discussing = currentMode === 'discuss';
+  $('addRoomNotes').hidden = !discussing;
+  $('pinnedRoomNotes').hidden = !discussing || !notes;
+  $('roomNotesPreview').textContent = notes.replace(/\s+/g, ' ').slice(0, 220);
+}
+let editingRoomNotes = null;
+function openRoomNotes() {
+  const selected = room();
+  const notes = discussionSettings(selected).notes || '';
+  const readOnly = Boolean(selected.archivedAt);
+  editingRoomNotes = { selected, notes };
+  $('roomNotesText').readOnly = readOnly;
+  $('roomNotesText').value = notes;
+  $('saveRoomNotes').hidden = readOnly;
+  $('cancelRoomNotes').textContent = readOnly ? 'Close' : 'Cancel';
+  $('roomNotesDialog').showModal();
+  $('roomNotesText').focus();
+}
+$('addRoomNotes').onclick = $('pinnedRoomNotes').onclick = openRoomNotes;
+$('cancelRoomNotes').onclick = () => $('roomNotesDialog').close();
+$('roomNotesDialog').addEventListener('close', () => { editingRoomNotes = null; });
+$('roomNotesForm').onsubmit = async event => {
+  event.preventDefault();
+  const editor = editingRoomNotes;
+  const notes = $('roomNotesText').value.trim();
+  const save = $('saveRoomNotes');
+  if (!editor || editor.selected.archivedAt || save.disabled) return;
+  if (notes === editor.notes) { $('roomNotesDialog').close(); return; }
+  save.disabled = true;
+  try {
+    if (editor.selected.draft) {
+      draftDiscussion = { ...draftDiscussion, notes };
+      await createFromDraft($('draft').value);
+      saveDraft();
+    } else await updateDiscussion(editor.selected, { notes, expectedNotes: editor.notes });
+    const completed = editingRoomNotes === editor;
+    if (completed) $('roomNotesDialog').close();
+    render();
+    if (completed && currentMode === 'discuss') $(notes ? 'pinnedRoomNotes' : 'addRoomNotes').focus();
+  } catch (error) { toast(error.message, { tone: 'error' }); }
+  finally { save.disabled = false; }
+};
 function renderProject() {
   const selected = room(); if (!selected) return;
   const isBusy = roomBusy(selected.id);
@@ -2171,9 +2271,11 @@ function renderProject() {
   $('newProjectChat').hidden = !project?.path || selected.draft;
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
-  chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
+  chip.className = `project-chip${project ? ` attached access-${projectMode(project)}` : ''}`;
   chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude work inside a folder on this computer.';
   $('worktreeOption').hidden = !project || currentMode === 'ask';
+  $('useWorktrees').checked = worktreeMode();
+  $('useWorktrees').disabled = currentMode === 'discuss' && (isBusy || discussionSaves.has(selected.id));
   chip.disabled = isBusy;
   const panel = $('projectPanel'); panel.replaceChildren();
   if (!project) {
@@ -2183,18 +2285,23 @@ function renderProject() {
   }
   child(panel, 'p', 'project-path', project.path).title = project.path;
   const access = child(panel, 'div', 'speed-tabs project-access'); access.setAttribute('role', 'group'); access.setAttribute('aria-label', 'Project access');
-  for (const [value, label, title] of [['read', 'Read-only', 'Agents read and search files. They change nothing.'], ['edit', 'Can edit', 'Agents change files and run commands in this folder without asking each time.']]) {
+  for (const [value, label, title] of projectPermissions) {
     const tab = child(access, 'button', 'speed-tab', label); tab.type = 'button'; tab.title = title; tab.disabled = isBusy;
-    tab.setAttribute('aria-pressed', String(project.access === value));
+    tab.setAttribute('aria-pressed', String(projectMode(project) === value));
     tab.onclick = () => { if (project.access !== value) saveProject({ path: project.path, access: value }); };
   }
-  child(panel, 'p', 'project-empty', project.access === 'edit' ? 'Agents can change files and run commands here.' : 'Agents can read this folder but not change it.');
+  child(panel, 'p', 'project-empty', projectPermissions.find(([mode]) => mode === projectMode(project))?.[2] || 'Read-only until you choose a permission mode.');
   const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = isBusy; change.onclick = openProjectDialog;
 }
 async function saveProject(project) {
   const selected = room(); if (!selected || roomBusy(selected.id)) return false;
   // The draft has no server record yet; its folder is attached when the chat is created.
-  if (selected.draft) { draftProject = project; render(); return true; }
+  if (selected.draft) {
+    draftProject = project;
+    if (!project) delete draftDiscussion.worktrees;
+    render();
+    return true;
+  }
   try {
     await request(`/api/conversations/${selected.id}/project`, { method: 'PUT', body: JSON.stringify({ project }) });
     render();
@@ -2218,7 +2325,17 @@ function openProjectDialog() {
   $('projectPath').value = project?.path || '';
   $('projectGitUrl').value = '';
   $('projectGitBranch').value = '';
-  for (const input of document.querySelectorAll('[name="projectAccess"]')) input.checked = input.value === (project?.access || 'read');
+  const choices = $('projectPermissions');
+  choices.replaceChildren();
+  if (projectMode(project) === 'read') child(choices, 'small', '', 'Currently read-only. Choose a mode to enable changes.');
+  for (const [mode, name, help] of projectPermissions) {
+    const label = child(choices, 'label');
+    const input = child(label, 'input');
+    input.type = 'radio'; input.name = 'projectAccess'; input.value = mode;
+    input.checked = mode === projectMode(project);
+    const description = child(label, 'span');
+    child(description, 'strong', '', name); child(description, 'small', '', help);
+  }
   $('browseProject').hidden = !state.capabilities.folderPicker;
   $('detachProject').hidden = !project;
   setProjectSource('local');
@@ -2226,7 +2343,12 @@ function openProjectDialog() {
   $('projectPath').focus();
 }
 $('projectChip').onclick = openProjectDialog;
-$('useWorktrees').onchange = () => render();
+$('useWorktrees').onchange = () => {
+  const worktrees = $('useWorktrees').checked;
+  if (currentMode === 'discuss') return saveDiscussionSettings({ worktrees });
+  compareWorktrees = worktrees;
+  render();
+};
 $('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog').close();
 $('projectSourceLocal').onclick = () => { setProjectSource('local'); $('projectPath').focus(); };
 $('projectSourceGit').onclick = () => { setProjectSource('git'); $('projectGitUrl').focus(); };
@@ -2540,7 +2662,8 @@ function syncSendButton() {
   const comparing = multiAgent();
   const ids = comparing ? compareAgentIds() : [];
   const missing = comparing && ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
-  const blocked = Boolean((comparing && (ids.length < 2 || missing)) || projectBlocked());
+  const saving = currentMode === 'discuss' && discussionSaves.has(selected?.id);
+  const blocked = saving || Boolean((comparing && (ids.length < 2 || missing)) || projectBlocked());
   const button = $('sendButton');
   if (running && !interject) {
     if (hasComposerContent() && !blocked) {
@@ -2580,6 +2703,7 @@ let eventSource = null;
 let sseConnected = false;
 let sseRenderQueued = 0;
 let sseNeedFullRender = false;
+let sseDiscussionChanged = false;
 let fallbackPollTimer = null;
 function refreshChatProgress() {
   return chatPollTask ||= pollChatProgress().finally(() => { chatPollTask = null; });
@@ -2591,12 +2715,15 @@ function scheduleSseFrame(fullState = false) {
     sseRenderQueued = 0;
     const full = sseNeedFullRender;
     sseNeedFullRender = false;
+    const discussionChanged = sseDiscussionChanged;
+    sseDiscussionChanged = false;
     if (!state) return;
     if (full) {
       renderNavigation();
       renderMessages({ preserveScroll: true });
       renderApprovals();
-      renderProject();
+      if (discussionChanged && currentMode === 'discuss') { renderModes(); renderInspector(); }
+      else { renderProject(); renderRoomNotes(); }
       renderTokenUsage(state, currentRoomId);
       syncOperationState();
       syncSendButton();
@@ -2641,7 +2768,10 @@ function connectEvents() {
     try {
       const next = JSON.parse(event.data);
       if (next && Array.isArray(next.conversations)) {
+        const before = room().discussion;
         state = next;
+        const after = room().discussion;
+        sseDiscussionChanged ||= ['runtimeIds', 'models', 'efforts', 'worktrees', 'webSearch'].some(key => JSON.stringify(before?.[key]) !== JSON.stringify(after?.[key]));
         scheduleSseFrame(true);
         syncFallbackPoll();
       }
@@ -2684,6 +2814,7 @@ async function pollChatProgress() {
   try {
     state = await request('/api/state');
     syncNavigationProgress(); renderMessages({ preserveScroll: true }); renderApprovals();
+    renderRoomNotes();
     syncOperationState();
     syncSendButton();
   } catch { /* The submit request reports connection errors. */ }
@@ -2944,7 +3075,7 @@ $('composerForm').addEventListener('submit', async event => {
   const sentFiles = composerFiles.filter(item => item.status === 'ready');
   const attachments = sentFiles.length ? sentFiles.map(item => item.attachment.id) : undefined;
   const selected = room();
-  if ((!body && !attachments) || !selected || selected.archivedAt) return;
+  if ((!body && !attachments) || !selected || selected.archivedAt || (currentMode === 'discuss' && discussionSaves.has(selected.id))) return;
   const replyToMessageId = currentMode === 'discuss' ? composerReplyTo.get(selected.id)?.id : undefined;
   if (roomBusy(selected.id) && canInterject(selected.id)) {
     $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(selected.id);
@@ -2968,16 +3099,16 @@ $('composerForm').addEventListener('submit', async event => {
   }
   const model = mode === 'ask' ? chatModel() : '';
   const effort = mode === 'ask' ? chatEffort(resolvedRuntime()?.id) : '';
-  const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
+  const webSearch = webSearchOn() && (mode === 'discuss' || webSearchTargets().supported.length > 0);
   const multi = mode === 'compare' || mode === 'discuss';
   const compareRuntimeIds = multi ? compareAgentIds() : undefined;
-  const compareModels = multi ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
-  const compareEfforts = multi ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
+  const compareModels = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.map(id => [id, compareModel(id)])) : undefined;
+  const compareEfforts = mode === 'compare' ? Object.fromEntries(compareRuntimeIds.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)])) : undefined;
   if (multi && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
   const worktrees = worktreeMode();
-  const payload = { ...(worktrees ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  const payload = { ...(worktrees || mode === 'discuss' ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
   if (roomBusy(selected.id)) {
     const queue = messageQueues.get(selected.id) || [];
     queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
@@ -3124,18 +3255,15 @@ function continueWithAgent(msg) {
 }
 async function continueDiscussion() {
   const source = room();
-  if (!source || source.draft || roomBusy(source.id) || source.archivedAt) return;
-  const lastTurn = state.messages.findLast(item => item.conversationId === source.id && item.senderId === 'you' && item.mode === 'discuss');
-  const worktrees = Boolean(lastTurn?.requestOptions?.worktrees);
-  const ids = worktrees ? lastTurn.requestOptions.compareRuntimeIds || PROJECT_AGENTS : compareAgentIds();
+  if (!source || source.draft || roomBusy(source.id) || source.archivedAt || discussionSaves.has(source.id)) return;
+  currentMode = 'discuss';
+  renderModes(); renderInspector();
+  const ids = compareAgentIds();
   if (ids.length < 2 || ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled)) {
     toast('Select at least two enabled agents to continue the discussion.');
     return;
   }
-  const compareModels = Object.fromEntries(ids.map(id => [id, compareModel(id)]));
-  const compareEfforts = Object.fromEntries(ids.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)]));
-  const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
-  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages`, { body: 'Continue the discussion.', mode: 'discuss', worktrees, webSearch, compareRuntimeIds: ids, compareModels, compareEfforts }, { label: 'Continuing the discussion…' });
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages`, { body: 'Continue the discussion.', mode: 'discuss' }, { label: 'Continuing the discussion…' });
 }
 async function toggleReaction(messageId, emoji) {
   const msg = state?.messages?.find(item => item.id === messageId);

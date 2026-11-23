@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addMessage } from '../src/core.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createAttachmentStore } from '../src/attachments.js';
+import { addMessage, Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
-import { discussionMentions, isPass, runDiscussion } from '../src/discussion.js';
+import { createProviderHub } from '../src/provider-hub.js';
+import { discussionMentions, isPass, readDiscussionDecision, restoreDiscussionRooms, runDiscussion } from '../src/discussion.js';
 
 const agents = ids => ids.map(id => ({ id, name: id }));
 
@@ -102,11 +107,11 @@ async function server(t, reply) {
   return { calls, store, post };
 }
 
-test('Discuss saves agent replies as chat messages with the chosen models in fresh sessions', async t => {
+test('Discuss saves agent replies as chat messages and requests native room sessions', async t => {
   const { calls, store, post } = await server(t, options => options.runtime.id === 'claude' ? 'Use a queue.' : '[pass]');
   const result = await post({ body: '@claude how should we buffer this?', mode: 'discuss', compareRuntimeIds: ['codex', 'claude'], compareModels: { claude: 'fable' } });
   assert.equal(result.status, 200);
-  assert.deepEqual(calls.map(call => [call.runtime.id, call.runtime.model, call.persistent]), [['claude', 'fable', false], ['codex', 'default', false]]);
+  assert.deepEqual(calls.map(call => [call.runtime.id, call.runtime.model, call.persistent]), [['claude', 'fable', true], ['codex', 'default', true]]);
   const [prompt, answer] = store.data.messages;
   assert.equal(prompt.mode, 'discuss');
   assert.deepEqual(prompt.requestOptions.compareRuntimeIds, ['codex', 'claude']);
@@ -114,6 +119,107 @@ test('Discuss saves agent replies as chat messages with the chosen models in fre
   assert.deepEqual(answer.readBy, ['codex']);
   assert.equal(store.data.messages.length, 2);
   assert.equal((await post({ body: 'Solo', mode: 'discuss', compareRuntimeIds: ['codex'] })).status, 400);
+});
+
+test('legacy discussions keep their last roster and modern settings take precedence', () => {
+  const room = { id: 'room', compareSettings: { runtimeIds: ['codex', 'cursor-agent'], models: { codex: 'test-codex' } } };
+  const data = { conversations: [room], messages: [] };
+  addMessage(data, room.id, 'you', 'Group question', 'message', { mode: 'discuss', requestOptions: { compareRuntimeIds: ['codex', 'claude'], compareModels: { claude: 'sonnet' }, webSearch: true } });
+  addMessage(data, room.id, 'you', 'Ask question', 'message', { mode: 'ask' });
+  restoreDiscussionRooms(data);
+  assert.deepEqual(room.discussion, { runtimeIds: ['codex', 'claude'], models: { codex: 'test-codex', claude: 'sonnet' }, efforts: {}, worktrees: false, webSearch: true });
+  room.discussion.runtimeIds = ['claude', 'antigravity'];
+  restoreDiscussionRooms(data);
+  assert.deepEqual(room.discussion.runtimeIds, ['claude', 'antigravity']);
+  assert.deepEqual(room.compareSettings.runtimeIds, ['codex', 'cursor-agent']);
+});
+
+test('decision markers must be standalone, outside code, and at the end of a reply', () => {
+  assert.deepEqual(readDiscussionDecision('Agreed.\n<!--room-decision: Use a bounded queue.-->'), { content: 'Agreed.', decision: 'Use a bounded queue.' });
+  for (const value of ['Quote <!--room-decision: Example-->', '```html\n<!--room-decision: Example-->', 'Hello\n<!--room-decision: Example-->\nBye']) {
+    assert.deepEqual(readDiscussionDecision(value), { content: value });
+  }
+  assert.equal(readDiscussionDecision(`Agreed.\n<!--room-decision: ${'x'.repeat(501)}-->`).decision, '');
+});
+
+test('Discuss stores notes, roster and isolated provider checkpoints across a restart', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-discuss-'));
+  const filename = path.join(root, 'state.json');
+  const attachmentStore = createAttachmentStore(path.join(root, 'attachments'));
+  const calls = [];
+  const runtimes = agents(['codex', 'claude', 'cursor-agent']).map(runtime => ({ ...runtime, enabled: true, transport: 'native', executablePath: process.execPath }));
+  const adapter = {
+    async sendTurn(options) {
+      calls.push(options);
+      const discussing = options.systemPrompt.includes('group chat');
+      const content = !discussing ? 'An Ask answer.' : options.runtime.id === 'claude' && options.prompt.includes('must reply')
+        ? 'Claude agrees with the plan.\n<!--room-decision: Use a bounded queue.-->\n<!--avatar look=cheer-->' : '[pass]';
+      return { content, sessionId: options.sessionId || `private-session-${calls.length}`, context: { used: 100, size: 2000 } };
+    },
+  };
+  let app, store;
+  const close = () => new Promise(resolve => app.close(resolve));
+  t.after(async () => { if (app?.listening) await close(); await rm(root, { recursive: true, force: true }); });
+  const start = async () => {
+    store = new Store(filename);
+    const antigravity = { close() {} };
+    const providerHubImpl = createProviderHub({ store, env: {}, antigravity, attachmentStore, root: path.join(root, 'providers'),
+      legacyRunner: { cancelAll() {} }, adapters: Object.fromEntries(runtimes.map(runtime => [runtime.id, adapter])) });
+    app = createApp({ store, env: {}, providerHubImpl, antigravityImpl: antigravity, detectRuntimesImpl: async () => ({ runtimes }) });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  };
+  const request = async (suffix, method = 'GET', body) => {
+    const response = await fetch(`http://127.0.0.1:${app.address().port}/api/${suffix}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    return { status: response.status, ...await response.json() };
+  };
+  await start();
+  const notes = 'Design a queue for ingestion.';
+  const decision = '- Use a bounded queue.';
+  const runtimeIds = ['claude', 'codex'];
+  const { room } = await request('conversations', 'POST', { title: 'Ingestion design', discussion: { notes, runtimeIds, models: { claude: 'sonnet' }, efforts: { codex: 'high' }, webSearch: false } });
+  const route = `conversations/${room.id}`;
+  assert.equal((await request(`${route}/messages`, 'POST', { body: 'Ask first.', runtimeId: 'codex' })).status, 200);
+  const askSession = store.data.providerSessions[room.id].codex.id;
+  const attached = await attachmentStore.save({ name: 'constraints.txt', body: Buffer.from('attachment bytes') });
+  const first = await request(`${route}/messages`, 'POST', { body: '@claude Pick an approach.', mode: 'discuss', attachments: [attached.id] });
+  assert.equal(first.status, 200);
+  assert.equal(first.state.conversations[0].discussion.notes, `${notes}\n\n${decision}`);
+  assert.deepEqual(calls.slice(1).map(({ runtime, sessionId }) => [runtime.id, runtime.model, runtime.effort, sessionId]), [['claude', 'sonnet', undefined, undefined], ['codex', undefined, 'high', undefined]]);
+  assert.match(calls[1].prompt, /Design a queue for ingestion\.[\s\S]+attachment bytes/);
+  assert.match(calls[2].prompt, /- Use a bounded queue\./);
+  assert.equal(first.state.messages.find(message => message.discussion).body, 'Claude agrees with the plan.');
+  assert.equal((await request(`${route}/discussion`, 'PATCH', { notes: 'Stale edit', expectedNotes: notes })).status, 409);
+  assert.equal((await request(`${route}/discussion`, 'PATCH', { notes: 'x'.repeat(8001) })).status, 400);
+  assert.equal((await request(`${route}/compare-settings`, 'PUT', { runtimeIds: ['codex', 'cursor-agent'] })).status, 200);
+  const savedNotes = `Track queue overflow.\n\n${decision}`;
+  assert.equal((await request(`${route}/discussion`, 'PATCH', { notes: savedNotes, expectedNotes: `${notes}\n\n${decision}` })).status, 200);
+  const claudeSession = store.data.discussionSessions[room.id].claude.id;
+  const codexSession = store.data.discussionSessions[room.id].codex.id;
+  assert.notEqual(codexSession, askSession);
+  await close();
+  await start();
+  const nextAttachment = await attachmentStore.save({ name: 'follow-up.txt', body: Buffer.from('new constraints') });
+  const second = await request(`${route}/messages`, 'POST', { body: '@claude Carry the plan forward.', mode: 'discuss', attachments: [nextAttachment.id] });
+  assert.equal(second.status, 200);
+  assert.deepEqual(calls.slice(3).map(call => [call.runtime.id, call.sessionId]), [['claude', claudeSession], ['codex', codexSession]]);
+  assert.match(calls[3].prompt, /Track queue overflow\.[\s\S]+New messages since your last turn:[\s\S]+Carry the plan forward[\s\S]+new constraints/);
+  assert.doesNotMatch(calls[3].prompt, /Pick an approach|attachment bytes|Claude agrees with the plan|Design a queue/);
+  assert.equal(second.state.conversations[0].discussion.notes, savedNotes);
+  assert.equal(second.state.messages.findLast(message => message.discussion).sessionMode, 'resumed');
+  assert.equal(second.state.contextUsage[room.id].discuss.claude.used, 100);
+  assert.doesNotMatch(JSON.stringify(second.state), /private-session-/);
+
+  const lastPrompt = second.state.messages.findLast(message => message.senderId === 'you');
+  const branch = await request(`${route}/messages/${lastPrompt.id}/branch`, 'POST', {});
+  assert.equal(branch.status, 201);
+  assert.deepEqual(branch.room.discussion.runtimeIds, runtimeIds);
+  assert.equal(branch.room.discussion.notes, savedNotes);
+  assert.equal(store.data.discussionSessions[branch.room.id], undefined);
+  assert.equal((await request(`${route}/sessions?mode=discuss`, 'DELETE')).status, 200);
+  assert.equal(store.data.discussionSessions[room.id], undefined);
+  assert.equal((await request(`${route}/messages`, 'POST', { body: 'Ask again.', runtimeId: 'codex' })).status, 200);
+  assert.equal(calls.at(-1).sessionId, askSession);
+  assert.doesNotMatch(calls.at(-1).prompt, /Track queue overflow/);
 });
 
 test('a message sent during a discussion joins it, and other modes still wait', async t => {
