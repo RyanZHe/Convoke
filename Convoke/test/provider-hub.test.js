@@ -163,3 +163,53 @@ test('session handles remain private, reset is available over the API, and delet
     assert.deepEqual(resets, ['test-chat', 'test-chat']);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('provider hub preserves long replies up to 200k chars and queues extra runs instead of failing', async () => {
+  const longText = 'word '.repeat(5000); // 25,000 chars (> previous 10,000 limit)
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-provider-queue-'));
+  const store = { data: seededData(), save() {} };
+  let releaseFirst, firstStarted;
+  const began = new Promise(resolve => { firstStarted = resolve; });
+  let inFlight = 0, peak = 0, calls = 0;
+  const hub = createProviderHub({
+    store,
+    root,
+    env: {},
+    maxConcurrent: 1,
+    legacyRunner: { async run() { return { content: 'ok' }; }, cancelAll() {} },
+    antigravity: { close() {} },
+    adapters: {
+      codex: {
+        async sendTurn() {
+          const call = ++calls;
+          inFlight++;
+          peak = Math.max(peak, inFlight);
+          if (call === 1) {
+            firstStarted();
+            await new Promise(resolve => { releaseFirst = resolve; });
+          }
+          inFlight--;
+          return { content: call === 1 ? longText : 'queued-ok', sessionId: `s-${call}` };
+        },
+        async close() {},
+      },
+    },
+  });
+  try {
+    const first = hub.run({ runtime: runtime(), conversationId: 'chat-a', turnId: 't1', persistent: false, messages });
+    await began;
+    const second = hub.run({ runtime: runtime(), conversationId: 'chat-b', turnId: 't2', persistent: false, messages });
+    const abortThird = new AbortController();
+    const third = hub.run({ runtime: runtime(), conversationId: 'chat-c', turnId: 't3', persistent: false, messages, signal: abortThird.signal });
+    abortThird.abort();
+    await assert.rejects(third, /Stopped/);
+    releaseFirst();
+    const [r1, r2] = await Promise.all([first, second]);
+    assert.equal(r1.content.length, longText.length);
+    assert.equal(r2.content, 'queued-ok');
+    assert.equal(peak, 1);
+  } finally {
+    await hub.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});

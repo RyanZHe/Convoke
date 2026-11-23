@@ -1,4 +1,4 @@
-import { enhanceMessage, renderStarred, renderReactionBar } from './message-features.js';
+import { enhanceMessage, renderStarred, renderReactionBar, openCopyFormatMenu, cleanBubbleContents } from './message-features.js';
 import { updateScrollTimeline } from './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usage.js';
@@ -11,9 +11,10 @@ import { conversationTurns, agentSegments, switchLabel } from './agent-switches.
 import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
 import { filterConversations } from './conversation-search.js';
 import { installConversationDragDrop } from './conversation-drag.js';
-import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles } from './attachments.js';
+import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles, shouldAttachPastedText, pastedTextFileName } from './attachments.js';
 import { installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
+import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -34,6 +35,34 @@ function installWindowControls() {
   desktop.isMaximized().then(sync).catch(() => {});
 }
 installWindowControls();
+let readingPrefs = { width: 'standard', fontSize: 'medium' };
+try {
+  readingPrefs = normalizeReadingPrefs(JSON.parse(localStorage.getItem('convoke-reading-prefs') || 'null'));
+} catch {}
+function applyReadingPrefs() {
+  document.documentElement.dataset.readingWidth = readingPrefs.width;
+  document.documentElement.dataset.fontSize = readingPrefs.fontSize;
+  if ($('readingWidthSelector')) $('readingWidthSelector').value = readingPrefs.width;
+  if ($('fontSizeSelector')) $('fontSizeSelector').value = readingPrefs.fontSize;
+  if ($('toggleWideView')) $('toggleWideView').textContent = readingPrefs.width === 'wide' ? 'Standard reading width' : 'Wide reading width';
+}
+applyReadingPrefs();
+$('readingWidthSelector')?.addEventListener('change', () => {
+  readingPrefs = normalizeReadingPrefs({ ...readingPrefs, width: $('readingWidthSelector').value });
+  try { localStorage.setItem('convoke-reading-prefs', JSON.stringify(readingPrefs)); } catch {}
+  applyReadingPrefs();
+});
+$('fontSizeSelector')?.addEventListener('change', () => {
+  readingPrefs = normalizeReadingPrefs({ ...readingPrefs, fontSize: $('fontSizeSelector').value });
+  try { localStorage.setItem('convoke-reading-prefs', JSON.stringify(readingPrefs)); } catch {}
+  applyReadingPrefs();
+});
+$('toggleWideView')?.addEventListener('click', () => {
+  readingPrefs = normalizeReadingPrefs({ ...readingPrefs, width: readingPrefs.width === 'wide' ? 'standard' : 'wide' });
+  try { localStorage.setItem('convoke-reading-prefs', JSON.stringify(readingPrefs)); } catch {}
+  applyReadingPrefs();
+  toast(readingPrefs.width === 'wide' ? 'Wide reading width enabled' : 'Standard reading width enabled');
+});
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
@@ -242,24 +271,28 @@ for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
     $(INSPECTOR_TABS[next][0]).focus();
   });
 }
-// Artifact preview: a sandboxed frame on its own route renders the page sent to it by postMessage.
+// Artifact preview: a sandboxed frame renders HTML/SVG; text attachments open in code view.
 let artifact = null;
 let artifactFrame = null;
-const ARTIFACT_EXTENSIONS = { html: 'html', svg: 'svg' };
-function artifactTitle(code, kind) {
+const ARTIFACT_EXTENSIONS = { html: 'html', svg: 'svg', text: 'txt' };
+function artifactTitle(code, kind, explicitTitle) {
+  if (explicitTitle) return explicitTitle;
   const title = kind === 'html' && code.match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1]?.trim();
-  return title || (kind === 'svg' ? 'SVG image' : 'HTML page');
+  return title || (kind === 'svg' ? 'SVG image' : kind === 'text' ? 'Text file' : 'HTML page');
 }
 function renderArtifact() {
   const body = $('previewBody');
   body.replaceChildren();
   artifactFrame = null;
   if (!artifact) return;
+  const isText = artifact.kind === 'text';
+  const modeSwitch = document.querySelector('.preview-mode');
+  if (modeSwitch) modeSwitch.hidden = isText;
   $('previewTitle').textContent = artifact.title;
   $('previewShowRender').setAttribute('aria-pressed', String(!artifact.showCode));
   $('previewShowCode').setAttribute('aria-pressed', String(artifact.showCode));
-  $('previewReload').hidden = artifact.showCode;
-  if (artifact.showCode) {
+  $('previewReload').hidden = isText || artifact.showCode;
+  if (isText || artifact.showCode) {
     const pre = child(body, 'pre', 'preview-code');
     child(pre, 'code', '', artifact.code);
     return;
@@ -276,8 +309,8 @@ window.addEventListener('message', event => {
   // The frame has an opaque origin, so '*' is the only target that reaches it.
   artifactFrame.contentWindow.postMessage({ html: artifactDocument(artifact.kind, artifact.code) }, '*');
 });
-function openArtifact({ kind, code }) {
-  artifact = { kind, code, title: artifactTitle(code, kind), showCode: false };
+function openArtifact({ kind, code, title, filename }) {
+  artifact = { kind, code, title: artifactTitle(code, kind, title), filename: filename || '', showCode: kind === 'text' };
   previewWiden = true;
   $('inspectorTabPreview').hidden = false;
   setInspectorTab('preview');
@@ -291,19 +324,21 @@ function closeArtifact() {
   artifact = null;
   renderArtifact();
   $('inspectorTabPreview').hidden = true;
+  const modeSwitch = document.querySelector('.preview-mode');
+  if (modeSwitch) modeSwitch.hidden = false;
   if (inspectorTab === 'preview') setInspectorTab(localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace');
   previewWiden = false;
   applyRightWidth();
 }
-$('previewShowRender').onclick = () => { if (artifact) { artifact.showCode = false; renderArtifact(); } };
+$('previewShowRender').onclick = () => { if (artifact && artifact.kind !== 'text') { artifact.showCode = false; renderArtifact(); } };
 $('previewShowCode').onclick = () => { if (artifact) { artifact.showCode = true; renderArtifact(); } };
 $('previewReload').onclick = () => renderArtifact();
 $('previewClose').onclick = closeArtifact;
-$('previewCopy').onclick = async () => { if (artifact) toast(await copyText(artifact.code) ? 'Code copied.' : 'Could not copy the code.'); };
+$('previewCopy').onclick = async () => { if (artifact) toast(await copyText(artifact.code) ? 'Copied.' : 'Could not copy.'); };
 $('previewDownload').onclick = () => {
   if (!artifact) return;
-  const name = artifact.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'preview';
-  downloadText(`${name}.${ARTIFACT_EXTENSIONS[artifact.kind]}`, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : 'text/html');
+  const name = artifact.filename || ((artifact.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'preview') + `.${ARTIFACT_EXTENSIONS[artifact.kind] || 'txt'}`);
+  downloadText(name, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : artifact.kind === 'html' ? 'text/html' : 'text/plain');
 };
 $('refreshDiff').onclick = () => loadDiff();
 function diffVisible() {
@@ -1177,10 +1212,31 @@ async function request(url, opts = {}) {
   if (!res.ok) throw new Error(json.error || 'Request failed');
   return json;
 }
-function toast(text) {
-  clearTimeout(timer);
-  const node = $('toast'); node.textContent = text; node.hidden = false;
-  timer = setTimeout(() => { node.hidden = true; }, 5500);
+function toast(text, { actionLabel, onAction, duration = 6000, tone } = {}) {
+  const stack = $('toast');
+  const item = child(stack, 'div', `toast-item${tone === 'error' ? ' toast-error' : ''}`);
+  child(item, 'span', 'toast-message', String(text || ''));
+  const dismiss = () => {
+    clearTimeout(item._timer);
+    item.remove();
+    if (!stack.childElementCount) stack.hidden = true;
+  };
+  if (actionLabel && typeof onAction === 'function') {
+    const action = child(item, 'button', 'toast-action', actionLabel);
+    action.type = 'button';
+    action.onclick = () => { dismiss(); void onAction(); };
+  }
+  const close = child(item, 'button', 'toast-close', '×');
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Dismiss notification');
+  close.onclick = dismiss;
+  while (stack.childElementCount > 4) {
+    const oldest = stack.firstElementChild;
+    clearTimeout(oldest?._timer);
+    oldest?.remove();
+  }
+  stack.hidden = false;
+  item._timer = setTimeout(dismiss, duration);
 }
 // Last activity in a conversation: its newest message, or when it was created.
 function conversationActivityTimes() {
@@ -1452,6 +1508,7 @@ const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !
 const STEP_ICONS = { command: '❯', read: '◇', edit: '✎', search: '⌕', web: '◍', tool: '⚙' };
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 const thinkingTraceOpen = new Map();
+const activityStepOpen = new Map();
 function thinkingTrace(parent, activity, key, { live = false } = {}) {
   const entries = activity?.entries.filter(entry => entry.kind === 'thinking' && entry.text.trim()) || [];
   if (!entries.length) return;
@@ -1463,13 +1520,33 @@ function thinkingTrace(parent, activity, key, { live = false } = {}) {
   for (const entry of entries) child(content, 'div', 'bubble thinking-note').append(renderMarkdown(entry.text));
   if (activity.truncated) child(content, 'p', 'thinking-trace-limit', 'Some earlier or longer activity was shortened.');
 }
+function renderPlanCard(parent, entry) {
+  const details = child(parent, 'details', 'activity-plan');
+  details.open = true;
+  const summary = child(details, 'summary', '');
+  child(summary, 'span', '', 'Plan');
+  if (entry.items?.length) {
+    const done = entry.items.filter(item => item.status === 'completed').length;
+    child(summary, 'span', 'activity-plan-count', `${done}/${entry.items.length}`);
+    const list = child(details, 'ul', 'plan-items');
+    for (const item of entry.items) {
+      const li = child(list, 'li', `plan-item plan-${item.status || 'pending'}`);
+      const mark = item.status === 'completed' ? '✓' : item.status === 'in_progress' ? '●' : '○';
+      child(li, 'span', 'plan-mark', mark).setAttribute('aria-hidden', 'true');
+      child(li, 'span', '', item.text);
+    }
+  } else if (entry.text) {
+    child(details, 'div', 'activity-plan-text bubble').append(renderMarkdown(entry.text));
+  }
+}
 // The work an agent did in a project folder, in order: what it said and each tool call.
-function activityList(parent, entries, { live = false } = {}) {
+function activityList(parent, entries, { live = false, keyPrefix = '' } = {}) {
   const list = child(parent, 'div', 'activity-list');
   const lastStep = entries.findLast(entry => entry.kind === 'step');
-  for (const entry of entries) {
-    if (entry.kind === 'thinking') continue;
-    if (entry.kind === 'text') { child(list, 'div', 'activity-note bubble').append(renderMarkdown(entry.text)); continue; }
+  entries.forEach((entry, index) => {
+    if (entry.kind === 'thinking') return;
+    if (entry.kind === 'plan') { renderPlanCard(list, entry); return; }
+    if (entry.kind === 'text') { child(list, 'div', 'activity-note bubble').append(renderMarkdown(entry.text)); return; }
     const hasOutput = Boolean(entry.output);
     const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
     const row = child(step, hasOutput ? 'summary' : 'div', 'activity-row');
@@ -1479,10 +1556,11 @@ function activityList(parent, entries, { live = false } = {}) {
     child(row, 'span', 'activity-status', (STEP_STATUS[entry.status] || entry.status) + (entry.status === 'failed' && Number.isInteger(entry.exitCode) ? ` · exit ${entry.exitCode}` : ''));
     if (hasOutput) {
       child(step, 'pre', 'activity-output', entry.output);
-      // The thread re-renders while an agent works, so only the newest output is kept open.
-      step.open = live && entry === lastStep;
+      const stepKey = `${keyPrefix}:${index}:${entry.label}:${entry.detail || ''}`;
+      step.open = activityStepOpen.has(stepKey) ? activityStepOpen.get(stepKey) : (live && entry === lastStep);
+      step.addEventListener('toggle', () => activityStepOpen.set(stepKey, step.open));
     }
-  }
+  });
   return list;
 }
 function typingCard(parent, agent, waiting = false) {
@@ -1496,7 +1574,7 @@ function typingCard(parent, agent, waiting = false) {
   // The avatar line an agent may end with is removed from the saved reply; hide it while it streams too.
   const entries = (agent.activity?.entries || []).map(entry => entry.kind === 'text' ? { ...entry, text: entry.text.replace(/\s*<!--\s*avatar\b[\s\S]*$/i, '') } : entry)
     .filter(entry => !(entry.kind === 'text' && !entry.text.trim()) && !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
-  if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true });
+  if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}` });
   const asking = agent.approvals?.length > 0;
   const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
   if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
@@ -1641,6 +1719,7 @@ function renderMessages({ preserveScroll = true } = {}) {
   }
   renderHero(!items.length && !active.length && !isBusy);
   const lastItem = items.at(-1);
+  let lastDayKey = '';
   for (const msg of items) {
     let parent = messages;
     if (msg.senderId === 'you') legacyGroup = null;
@@ -1651,9 +1730,19 @@ function renderMessages({ preserveScroll = true } = {}) {
       if (!slots.has(runtimeId)) slots.set(runtimeId, child(group, 'div', 'comparison-column'));
       parent = slots.get(runtimeId); parent.replaceChildren();
     }
+    if (parent === messages) {
+      const dk = dayKey(msg.createdAt);
+      if (dk && dk !== lastDayKey) {
+        lastDayKey = dk;
+        const divider = child(messages, 'div', 'day-divider');
+        divider.setAttribute('role', 'separator');
+        child(divider, 'span', '', formatDayLabel(msg.createdAt));
+      }
+    }
     if (switchBefore.get(msg.id)) child(messages, 'div', 'agent-switch', switchBefore.get(msg.id)).setAttribute('role', 'separator');
     const isLastPaused = Boolean(msg.senderId === 'system' && msg.discussPaused && msg === lastItem && !isBusy && !currentRoom.archivedAt);
-    const signature = JSON.stringify([msg, highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId))]);
+    const hasBackup = Boolean(msg.backupRoomId && state.conversations.some(c => c.id === msg.backupRoomId));
+    const signature = JSON.stringify([msg, highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup]);
     const cached = messageCache.get(msg.id);
     if (cached?.signature === signature) {
       const placeholder = child(parent, 'span', ''); placeholder.reusedNode = cached.node;
@@ -1679,10 +1768,12 @@ function renderMessages({ preserveScroll = true } = {}) {
     child(heading, 'span', 'message-name', senderName(msg));
     const timeNode = child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (msg.createdAt) { timeNode.dateTime = msg.createdAt; timeNode.title = new Date(msg.createdAt).toLocaleString(); }
-    if (['comparison', 'fusion', 'task'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind);
+    if (['comparison', 'fusion', 'task', 'summary'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind === 'summary' ? 'Compacted summary' : msg.kind);
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
-      const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : ''));
+      const isAskReply = msg.kind !== 'comparison' && !msg.discussion && msg.senderId !== 'fusion';
+      const sessionLabel = isAskReply && msg.sessionMode === 'resumed' ? ' · Session resumed' : isAskReply && msg.sessionMode === 'started' ? ' · New session' : '';
+      const label = child(inner, 'div', 'model-label', modelLabel(msg.model, msg.requestedModel) + (msg.requestedEffort ? ` · Thinking: ${THINKING_LABELS[msg.requestedEffort] || msg.requestedEffort}` : '') + (msg.webSearch ? ' · Web search' : '') + sessionLabel);
       label.title = msg.model ? 'Model reported by the agent.' : msg.requestedModel ? 'Model requested for this response. The CLI did not disclose the resolved model ID.' : 'The CLI returned no model metadata. Choose a model in Compare to request a specific model.';
     }
     if (msg.replyToMessageId) {
@@ -1703,7 +1794,7 @@ function renderMessages({ preserveScroll = true } = {}) {
       child(record, 'summary', '', `Worked in ${projectName(msg.project)} · ${accessLabel(msg.project)} · ${work.stepCount} step${work.stepCount === 1 ? '' : 's'}${files ? ` · ${files} file${files === 1 ? '' : 's'} changed` : ''}`);
       child(record, 'p', 'activity-path', msg.project.path);
       if (work.truncated) child(record, 'p', 'activity-path', 'Only the most recent steps were kept.');
-      if (work.entries.length) activityList(record, work.entries);
+      if (work.entries.length) activityList(record, work.entries, { keyPrefix: `saved:${msg.id}` });
       if (files) {
         child(record, 'div', 'activity-files-title', 'Files changed');
         const list = child(record, 'ul', 'activity-files');
@@ -1715,6 +1806,12 @@ function renderMessages({ preserveScroll = true } = {}) {
     bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
     if (msg.webSearch && bubble) decorateSources(bubble);
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
+    if (hasBackup) {
+      const row = child(inner, 'div', 'prompt-actions');
+      const openBackup = child(row, 'button', 'prompt-action content-action', 'View full backup');
+      openBackup.type = 'button';
+      openBackup.onclick = () => setRoom(msg.backupRoomId);
+    }
     if (isLastPaused) {
       const row = child(inner, 'div', 'prompt-actions discuss-continue-row');
       const cont = child(row, 'button', 'discuss-continue content-action', 'Continue discussion');
@@ -1735,12 +1832,28 @@ function renderMessages({ preserveScroll = true } = {}) {
         button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
         button.onclick = () => promptAction(msg, action);
       }
+      const del = iconButton('trash', 'Delete turn', 'prompt-action', { iconOnly: true });
+      del.title = 'Delete this prompt and its replies (with Undo)';
+      del.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+      del.onclick = () => deleteMessage(msg);
+      actions.append(del);
     }
     const replyActions = msg.senderId !== 'you' && msg.senderId !== 'system' && msg.body ? child(inner, 'div', 'prompt-actions reply-actions') : null;
     if (replyActions) {
-      const copy = iconButton('copy', 'Copy', 'prompt-action', { iconOnly: true });
-      copy.title = 'Copy this reply as Markdown';
-      copy.onclick = async () => flashCopied(copy, await copyText(msg.body));
+      const copy = iconButton('copy', 'Copy', 'prompt-action copy-action', { iconOnly: true });
+      copy.title = 'Copy as Markdown (Shift+click for formatted, right-click for options)';
+      copy.onclick = async event => {
+        if (event.shiftKey) {
+          const clean = cleanBubbleContents(bubble);
+          flashCopied(copy, await copyText(clean.text || msg.body, clean.html || undefined));
+        } else {
+          flashCopied(copy, await copyText(msg.body));
+        }
+      };
+      copy.addEventListener('contextmenu', event => {
+        event.preventDefault();
+        openCopyFormatMenu(copy, { markdown: msg.body, bubble, event, onCopied: ok => flashCopied(copy, ok) });
+      });
       replyActions.append(copy);
       // Ask replies can be regenerated; comparisons, syntheses and discussions have their own retries.
       const askPrompt = msg.replyToId && !msg.comparisonId && !msg.discussion && msg.senderId !== 'fusion'
@@ -1774,6 +1887,21 @@ function renderMessages({ preserveScroll = true } = {}) {
           label: msg.senderId === 'fusion' ? 'Retrying synthesis...' : 'Retrying agent and refreshing synthesis...',
         });
       };
+    } else if (msg.kind === 'error') {
+      const actions = replyActions || child(inner, 'div', 'prompt-actions');
+      const linkedPrompt = msg.replyToId
+        ? items.find(item => item.id === msg.replyToId && item.senderId === 'you')
+        : items.slice(0, items.indexOf(msg)).findLast(item => item.senderId === 'you');
+      if (linkedPrompt) {
+        const retryErr = iconButton('retry', 'Retry prompt', 'prompt-action');
+        retryErr.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+        retryErr.onclick = () => promptAction(linkedPrompt, 'retry');
+        actions.append(retryErr);
+      }
+      const dismissErr = iconButton('trash', 'Dismiss error', 'prompt-action', { iconOnly: true });
+      dismissErr.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+      dismissErr.onclick = () => deleteMessage(msg);
+      actions.append(dismissErr);
     }
     enhanceMessage(wrap, msg, {
       quote: quoteToComposer,
@@ -1802,7 +1930,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
   }
   reconcileThread(liveMessages, messages);
-  for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not([title="Copy this reply as Markdown"]):not(.reply-action):not(.react-action):not(.star-action)')) {
+  for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not(.copy-action):not(.reply-action):not(.react-action):not(.star-action)')) {
     button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
   }
   messageCache = nextCache;
@@ -1826,6 +1954,43 @@ function renderInspector() {
     const info = child(item, 'div'); child(info, 'span', 'name', chatRuntimeNames[id]);
     child(info, 'span', 'role', agent.enabled ? currentMode === 'fusion' ? 'Best available model (automatic)' : modelName(id, chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
   }
+  renderSessionInspector();
+}
+function renderSessionInspector() {
+  const section = $('sessionSection');
+  const panel = $('sessionPanel');
+  if (!section || !panel || !state) return;
+  const selected = room();
+  if (!selected || selected.draft) {
+    section.hidden = true;
+    panel.replaceChildren();
+    return;
+  }
+  const items = (state.messages || []).filter(m => m.conversationId === selected.id);
+  const substantive = items.filter(m => !['info', 'error'].includes(m.kind));
+  const latestAsk = items.findLast(m => m.senderId !== 'you' && m.senderId !== 'system' && m.kind !== 'comparison' && !m.discussion && m.sessionMode);
+  const isBusy = roomBusy(selected.id);
+  section.hidden = false;
+  panel.replaceChildren();
+  const modeNote = latestAsk?.sessionMode === 'resumed'
+    ? `Resumed ${chatRuntimeNames[latestAsk.runtimeId] || latestAsk.runtimeId || 'agent'} session`
+    : latestAsk?.sessionMode === 'started'
+      ? `Started fresh ${chatRuntimeNames[latestAsk.runtimeId] || latestAsk.runtimeId || 'agent'} session`
+      : 'Native Ask turns resume memory automatically';
+  child(panel, 'p', 'project-empty', `${modeNote} · ${items.length} message${items.length === 1 ? '' : 's'}`);
+  const row = child(panel, 'div', 'session-panel-actions');
+  const reset = child(row, 'button', 'secondary-button', 'Reset memory');
+  reset.type = 'button';
+  reset.disabled = isBusy;
+  reset.onclick = async () => {
+    try { await request(`/api/conversations/${selected.id}/sessions`, { method: 'DELETE' }); toast('The next Ask will start a new agent session.'); }
+    catch (error) { toast(error.message, { tone: 'error' }); }
+  };
+  const compact = child(row, 'button', 'secondary-button', 'Compact');
+  compact.type = 'button';
+  compact.disabled = isBusy || Boolean(selected.archivedAt) || substantive.length < 4;
+  compact.title = substantive.length < 4 ? 'Send a couple of exchanges before compacting' : 'Summarize earlier messages while keeping a backup branch';
+  compact.onclick = () => compactConversation(selected);
 }
 function renderModes() {
   const selected = room();
@@ -1947,6 +2112,9 @@ function render() {
   $('pinRoom').disabled = conversationMutation;
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = roomBusy(selected?.id);
+  const substantiveCount = selected && !selected.draft ? (state.messages || []).filter(m => m.conversationId === selected.id && !['info', 'error'].includes(m.kind)).length : 0;
+  if ($('compactRoom')) $('compactRoom').disabled = conversationMutation || running || Boolean(selected?.archivedAt) || substantiveCount < 4;
+  if ($('copyConversation')) $('copyConversation').disabled = !selected || selected.draft;
   $('archiveRoom').disabled = $('deleteRoom').disabled = conversationMutation || running;
   syncConversationContextMenu();
   if (!selected) {
@@ -2116,9 +2284,19 @@ async function archiveConversation(selected) {
     if (archived) {
       if (currentRoomId === selected.id) currentRoomId = null;
       $('archivedRooms').open = true;
+      toast('Conversation archived', {
+        actionLabel: 'Undo',
+        onAction: async () => {
+          const restored = state?.conversations?.find(c => c.id === selected.id);
+          if (!restored?.archivedAt) return;
+          await archiveConversation(restored);
+          setRoom(restored.id);
+        },
+      });
+    } else {
+      toast('Conversation restored');
     }
-    toast(archived ? 'Conversation archived' : 'Conversation restored');
-  } catch (error) { toast(error.message); }
+  } catch (error) { toast(error.message, { tone: 'error' }); }
   finally { conversationMutation = false; render(); }
 }
 $('archiveRoom').onclick = () => archiveConversation(room());
@@ -2368,15 +2546,25 @@ function renderAttachmentTray() {
   tray.replaceChildren();
   tray.hidden = !composerFiles.length;
   for (const item of composerFiles) {
-    const chip = child(tray, 'div', `attachment-chip ${item.status}`);
+    const canPreview = item.status === 'ready' && item.attachment?.kind !== 'image';
+    const chip = child(tray, 'div', `attachment-chip ${item.status}${canPreview ? ' is-clickable' : ''}`);
     chip.setAttribute('role', 'listitem');
     if (item.attachment?.kind === 'image') {
       const image = child(chip, 'img');
       image.src = attachmentUrl(item.attachment.id); image.alt = '';
     } else child(chip, 'span', 'attachment-icon', item.status === 'uploading' ? '…' : '📄').setAttribute('aria-hidden', 'true');
     const meta = child(chip, 'span', 'attachment-meta');
-    child(meta, 'span', 'attachment-name', item.name).title = item.name;
+    child(meta, 'span', 'attachment-name', item.name).title = canPreview ? `${item.name} — click to preview` : item.name;
     child(meta, 'span', 'attachment-size', item.status === 'uploading' ? 'Uploading…' : formatBytes(item.size));
+    if (canPreview) {
+      meta.onclick = async () => {
+        try {
+          const response = await fetch(attachmentUrl(item.attachment.id));
+          if (!response.ok) throw new Error('Could not open attachment preview.');
+          openArtifact({ kind: 'text', code: await response.text(), title: item.name, filename: item.name });
+        } catch (error) { toast(error.message, { tone: 'error' }); }
+      };
+    }
     const remove = child(chip, 'button', 'attachment-remove', '×');
     remove.type = 'button'; remove.title = 'Remove'; remove.setAttribute('aria-label', `Remove ${item.name}`);
     remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
@@ -2462,9 +2650,21 @@ function renderQueueTray() {
     remove.type = 'button'; remove.title = 'Remove queued message'; remove.setAttribute('aria-label', 'Remove queued message');
     remove.onclick = () => {
       const list = messageQueues.get(id) || [];
-      list.splice(index, 1);
+      const [removed] = list.splice(index, 1);
       if (!list.length) messageQueues.delete(id);
       renderQueueTray();
+      if (removed) {
+        toast('Removed queued message', {
+          actionLabel: 'Undo',
+          onAction: () => {
+            const current = messageQueues.get(id) || [];
+            current.splice(Math.min(index, current.length), 0, removed);
+            messageQueues.set(id, current);
+            renderQueueTray();
+            syncSendButton();
+          },
+        });
+      }
     };
   });
 }
@@ -2502,9 +2702,31 @@ $('attachButton').onclick = () => $('attachInput').click();
 $('attachInput').addEventListener('change', () => { addComposerFiles([...$('attachInput').files]); $('attachInput').value = ''; $('draft').focus(); });
 $('draft').addEventListener('paste', event => {
   const files = pastedFiles(event.clipboardData);
-  if (!files.length) return;
+  if (files.length) {
+    event.preventDefault();
+    addComposerFiles(files);
+    return;
+  }
+  const text = event.clipboardData?.getData('text/plain');
+  if (!text || !shouldAttachPastedText(text) || !room() || room().archivedAt || composerFiles.length >= 8) return;
   event.preventDefault();
-  addComposerFiles(files);
+  const name = pastedTextFileName(new Date());
+  const file = new File([text], name, { type: 'text/plain' });
+  const beforeKeys = new Set(composerFiles.map(item => item.key));
+  addComposerFiles([file]);
+  const added = composerFiles.find(item => !beforeKeys.has(item.key));
+  toast(`Attached large paste (${text.length.toLocaleString()} chars) as ${name}`, {
+    actionLabel: 'Insert as text',
+    onAction: () => {
+      if (added) composerFiles = composerFiles.filter(item => item !== added);
+      renderAttachmentTray();
+      const draft = $('draft');
+      const start = draft.selectionStart ?? draft.value.length;
+      const end = draft.selectionEnd ?? start;
+      draft.value = draft.value.slice(0, start) + text.slice(0, Math.max(0, draft.maxLength - draft.value.length + (end - start))) + draft.value.slice(end);
+      saveDraft(); growComposer(); syncSendButton(); draft.focus();
+    },
+  });
 });
 {
   // Files dropped anywhere on the chat attach to the message; elsewhere they are ignored rather than opened.
@@ -2532,9 +2754,18 @@ function renderMessageAttachments(parent, attachments) {
       };
     } else {
       const link = child(list, 'a', 'attachment-file');
-      link.href = attachmentUrl(item.id); link.download = item.name; link.title = `Download ${item.name}`;
+      link.href = attachmentUrl(item.id); link.download = item.name; link.title = `Click to preview ${item.name} (Ctrl+click to download)`;
       child(link, 'span', '', `📄 ${item.name}`);
       child(link, 'small', '', formatBytes(item.size));
+      link.onclick = async event => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        try {
+          const response = await fetch(attachmentUrl(item.id));
+          if (!response.ok) throw new Error('Could not open attachment preview.');
+          openArtifact({ kind: 'text', code: await response.text(), title: item.name, filename: item.name });
+        } catch (error) { toast(error.message, { tone: 'error' }); }
+      };
     }
   }
 }
@@ -2612,15 +2843,21 @@ async function dispatchQueuedItem(conversationId, item) {
   await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, item.payload, { working: item.working, label: item.label });
 }
 async function runPromptRequest(conversationId, url, payload, options = {}) {
-  const { working = false, label = '' } = typeof options === 'boolean' ? { working: options } : options;
+  const { working = false, label = '', onSuccess } = typeof options === 'boolean' ? { working: options } : options;
   const abortController = new AbortController();
   activeRuns.set(conversationId, { abortController, label, working, startedAt: Date.now(), stopping: false });
   syncRoomControls(conversationId);
   syncFallbackPoll();
   let stopped = false;
-  try { await request(url, { method: 'POST', signal: abortController.signal, body: JSON.stringify(payload) }); }
-  catch (error) { stopped = error.name === 'AbortError'; toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message); }
-  finally {
+  let failed = false;
+  let responseData = null;
+  try {
+    responseData = await request(url, { method: 'POST', signal: abortController.signal, body: JSON.stringify(payload) });
+  } catch (error) {
+    failed = true;
+    stopped = error.name === 'AbortError';
+    toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message, { tone: stopped ? 'default' : 'error' });
+  } finally {
     activeRuns.delete(conversationId);
     await refreshChatProgress();
     // After a stop, the server needs a moment to end the agent process and record the outcome.
@@ -2629,7 +2866,17 @@ async function runPromptRequest(conversationId, url, payload, options = {}) {
     }
     syncFallbackPoll();
     if (room()?.id === conversationId) render();
-    else renderNavigation();
+    else {
+      renderNavigation();
+      if (!stopped && !failed) {
+        const finished = state?.conversations?.find(c => c.id === conversationId);
+        toast(`${finished?.title || 'Background chat'} finished replying`, {
+          actionLabel: 'Open',
+          onAction: () => setRoom(conversationId),
+        });
+      }
+    }
+    if (!failed && onSuccess) onSuccess(responseData);
     loadPlanUsage(true);
     if (!stopped) {
       const queue = messageQueues.get(conversationId);
@@ -2642,6 +2889,52 @@ async function runPromptRequest(conversationId, url, payload, options = {}) {
     }
   }
 }
+async function deleteMessage(msg) {
+  const source = room();
+  if (!source || source.draft || roomBusy(source.id) || conversationMutation || source.archivedAt) return;
+  conversationMutation = true;
+  render();
+  try {
+    const res = await request(`/api/conversations/${encodeURIComponent(source.id)}/messages/${encodeURIComponent(msg.id)}`, { method: 'DELETE' });
+    const count = res?.deletedIds?.length || 1;
+    toast(count > 1 ? `Deleted turn (${count} messages)` : 'Deleted message', {
+      actionLabel: 'Undo',
+      onAction: async () => {
+        if (roomBusy(source.id)) return;
+        try {
+          await request(`/api/conversations/${encodeURIComponent(source.id)}/undo-delete`, { method: 'POST', body: JSON.stringify({ undoToken: res.undoToken }) });
+          render();
+          toast('Message restored');
+        } catch (err) { toast(err.message, { tone: 'error' }); }
+      },
+    });
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  } finally {
+    conversationMutation = false;
+    render();
+  }
+}
+async function compactConversation(selected = room()) {
+  if (!selected || selected.draft || roomBusy(selected.id) || conversationMutation || selected.archivedAt) return;
+  const substantive = (state?.messages || []).filter(m => m.conversationId === selected.id && !['info', 'error'].includes(m.kind));
+  if (substantive.length < 4) { toast('Send at least a couple of exchanges before compacting this conversation.'); return; }
+  await runPromptRequest(selected.id, `/api/conversations/${encodeURIComponent(selected.id)}/compact`, {
+    runtimeId: resolvedRuntime()?.id || 'auto',
+    model: chatModel(),
+  }, {
+    label: 'Summarizing and compacting conversation…',
+    onSuccess: res => {
+      if (res?.backupRoomId) {
+        toast(`Compacted ${res.compactedCount || 'earlier'} messages`, {
+          actionLabel: 'Open backup',
+          onAction: () => setRoom(res.backupRoomId),
+        });
+      }
+    },
+  });
+}
+$('compactRoom')?.addEventListener('click', () => compactConversation(room()));
 async function synthesizeComparePrompt(promptId) {
   const source = room();
   if (!source || source.draft || roomBusy(source.id) || conversationMutation || source.archivedAt) return;
@@ -3679,11 +3972,83 @@ $('copyLightbox').onclick = async () => {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]); toast('Image copied');
   } catch { toast('Unable to copy this image. Try saving it instead.'); }
 };
+$('copyConversation')?.addEventListener('click', async () => {
+  const selected = room();
+  if (!selected || selected.draft) return;
+  const msgs = state.messages.filter(m => m.conversationId === selected.id);
+  const content = exportConversationMarkdown(selected, msgs, { senderName, attachmentUrl });
+  $('roomActionsMenu').hidePopover();
+  toast(await copyText(content) ? 'Conversation copied as Markdown' : 'Could not copy conversation');
+});
 $('exportMarkdown').onclick = () => {
-  const content = state.messages.filter(m => m.conversationId === room().id).map(m => `## ${m.senderId === 'you' ? 'You' : m.runtimeName || m.senderId}\n\n${m.body || ''}` + (m.attachments || []).map(a => `\n\n[${a.name || "Attachment"}](${attachmentUrl(a.id)})`).join('')).join('\n\n---\n\n');
-  downloadText('conversation.md', `# ${room().title}\n\n${content}`, 'text/markdown'); $('roomActionsMenu').hidePopover();
+  const selected = room();
+  if (!selected || selected.draft) return;
+  const msgs = state.messages.filter(m => m.conversationId === selected.id);
+  const content = exportConversationMarkdown(selected, msgs, { senderName, attachmentUrl });
+  downloadText(`${slugifyFilename(selected.title)}.md`, content, 'text/markdown');
+  $('roomActionsMenu').hidePopover();
 };
 $('exportPdf').onclick = () => { $('roomActionsMenu').hidePopover(); window.print(); };
+
+let visualZoom = 1;
+let visualSvgMarkup = '';
+let visualTitleText = 'Visual';
+function applyVisualZoom() {
+  const svg = $('visualLightboxStage')?.querySelector('svg');
+  if (svg) svg.style.transform = `scale(${visualZoom})`;
+  if ($('visualZoomReset')) $('visualZoomReset').textContent = `${Math.round(visualZoom * 100)}%`;
+}
+document.addEventListener('convoke-open-visual', event => {
+  const { svg, title } = event.detail || {};
+  if (!svg || !$('visualLightbox')) return;
+  visualSvgMarkup = String(svg);
+  visualTitleText = title || 'Visual';
+  visualZoom = 1;
+  $('visualLightboxTitle').textContent = visualTitleText;
+  $('visualLightboxStage').innerHTML = visualSvgMarkup;
+  applyVisualZoom();
+  $('visualLightbox').showModal();
+});
+$('visualZoomOut')?.addEventListener('click', () => { visualZoom = Math.max(0.5, Number((visualZoom - 0.25).toFixed(2))); applyVisualZoom(); });
+$('visualZoomIn')?.addEventListener('click', () => { visualZoom = Math.min(3, Number((visualZoom + 0.25).toFixed(2))); applyVisualZoom(); });
+$('visualZoomReset')?.addEventListener('click', () => { visualZoom = 1; applyVisualZoom(); });
+$('closeVisualLightbox')?.addEventListener('click', () => $('visualLightbox').close());
+$('visualLightbox')?.addEventListener('click', event => { if (event.target === $('visualLightbox')) $('visualLightbox').close(); });
+$('saveVisualLightbox')?.addEventListener('click', () => {
+  if (!visualSvgMarkup) return;
+  downloadText(`${slugifyFilename(visualTitleText, 'visual')}.svg`, visualSvgMarkup, 'image/svg+xml');
+});
+$('copyVisualLightbox')?.addEventListener('click', async () => {
+  const svg = $('visualLightboxStage')?.querySelector('svg');
+  if (!svg) return;
+  try {
+    const serialized = new XMLSerializer().serializeToString(svg);
+    const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const image = new Image();
+    image.decoding = 'async';
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = url;
+    });
+    const rect = svg.getBoundingClientRect();
+    const width = Math.max(200, Math.round((svg.viewBox?.baseVal?.width || rect.width || 640) * 2));
+    const height = Math.max(150, Math.round((svg.viewBox?.baseVal?.height || rect.height || 360) * 2));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(image, 0, 0, width, height);
+    URL.revokeObjectURL(url);
+    const png = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+    toast('Copied diagram image');
+  } catch {
+    if (await copyText(visualSvgMarkup)) toast('Copied SVG markup (PNG copy unavailable)');
+    else toast('Unable to copy visual.', { tone: 'error' });
+  }
+});
 
 $('imageLightbox').addEventListener('click', event => { if (event.target === $('imageLightbox')) $('imageLightbox').close(); });
 $('lightboxImage').onclick = () => $('lightboxImage').classList.toggle('actual-size');

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { Store, addMessage, branchConversation } from '../src/core.js';
 import { runDiscussion } from '../src/discussion.js';
 import { createApp } from '../src/server.js';
+import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from '../public/chat-helpers.js';
+import { shouldAttachPastedText, pastedTextFileName } from '../public/attachments.js';
 
 function createFixtureStore(conversations = [{ id: 'room-1', type: 'chat', title: 'Room 1' }]) {
   return { data: { conversations, messages: [], tasks: [] }, save() {} };
@@ -260,4 +262,138 @@ test('Discuss threaded replies validate targets, prioritize the replied-to agent
     note: (text, meta) => notes.push({ text, meta }),
   });
   assert.deepEqual(notes[0]?.meta, { discussPaused: true });
+});
+
+test('large message payloads > 64 KB succeed up to 200k chars and reject > 200k chars', async t => {
+  const store = createFixtureStore();
+  const app = createApp({
+    store,
+    env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, installed: true, executablePath: process.execPath }] }),
+    runLocalAgentImpl: async () => ({ content: 'Received large prompt', runtimeId: 'codex', runtimeName: 'Codex' }),
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const bigPrompt = 'a'.repeat(85000);
+  const okRes = await fetch(`${base}/api/conversations/room-1/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: bigPrompt, runtimeId: 'codex' }),
+  });
+  assert.equal(okRes.status, 200);
+  assert.equal(store.data.messages[0].body.length, 85000);
+  const tooBig = 'a'.repeat(200001);
+  const errRes = await fetch(`${base}/api/conversations/room-1/messages`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: tooBig, runtimeId: 'codex' }),
+  });
+  assert.equal(errRes.status, 400);
+});
+
+test('deleting a prompt/turn removes its replies, resets sessions, and supports undo-delete', async t => {
+  const store = createFixtureStore();
+  const resets = [];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-del-att-'));
+  const app = createApp({
+    store,
+    env: {},
+    attachmentsRoot: dir,
+    providerHubImpl: { reset: async id => { resets.push(id); }, close: async () => {} },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    return new Promise(resolve => app.close(resolve));
+  });
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const upload = await fetch(`${base}/api/attachments`, {
+    method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Attachment-Name': 'note.txt' }, body: 'hello attachment',
+  });
+  const { attachment } = await upload.json();
+  const p1 = addMessage(store.data, 'room-1', 'you', 'First question', 'message', { attachments: [attachment] });
+  addMessage(store.data, 'room-1', 'local:codex', 'First answer', 'message', { replyToId: p1.id, runtimeId: 'codex' });
+  const p2 = addMessage(store.data, 'room-1', 'you', 'Second question');
+  addMessage(store.data, 'room-1', 'local:codex', 'Second answer', 'message', { replyToId: p2.id, runtimeId: 'codex' });
+
+  const delRes = await fetch(`${base}/api/conversations/room-1/messages/${p1.id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+  const delJson = await delRes.json();
+  assert.equal(delJson.deletedIds.length, 2);
+  assert.deepEqual(store.data.messages.map(m => m.id), store.data.messages.filter(m => m.replyToId === p2.id || m.id === p2.id).map(m => m.id));
+  assert.equal(resets.length, 1);
+
+  const undoRes = await fetch(`${base}/api/conversations/room-1/undo-delete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ undoToken: delJson.undoToken }),
+  });
+  assert.equal(undoRes.status, 200);
+  assert.equal((await undoRes.json()).restoredCount, 2);
+  assert.equal(store.data.messages.length, 4);
+  assert.equal(store.data.messages[0].id, p1.id);
+  const attRes = await fetch(`${base}/api/attachments/${attachment.id}`);
+  assert.equal(attRes.status, 200);
+  assert.equal(await attRes.text(), 'hello attachment');
+  // Token cannot be reused twice.
+  assert.equal((await fetch(`${base}/api/conversations/room-1/undo-delete`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ undoToken: delJson.undoToken }),
+  })).status, 404);
+});
+
+test('POST /api/conversations/:id/compact creates a backup branch, resets sessions, and saves a summary message', async t => {
+  const store = createFixtureStore();
+  const resets = [];
+  const calls = [];
+  const app = createApp({
+    store,
+    env: {},
+    providerHubImpl: { reset: async id => { resets.push(id); }, close: async () => {} },
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, installed: true, executablePath: process.execPath }] }),
+    runLocalAgentImpl: async options => {
+      calls.push(options);
+      return { content: '## Summary\nAgreed on architecture A.', runtimeId: 'codex', runtimeName: 'Codex', model: 'gpt-6' };
+    },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const base = `http://127.0.0.1:${app.address().port}`;
+
+  addMessage(store.data, 'room-1', 'you', 'Turn 1');
+  assert.equal((await fetch(`${base}/api/conversations/room-1/compact`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 409);
+
+  addMessage(store.data, 'room-1', 'local:codex', 'Reply 1', 'message', { runtimeId: 'codex' });
+  addMessage(store.data, 'room-1', 'you', 'Turn 2');
+  addMessage(store.data, 'room-1', 'local:codex', 'Reply 2', 'message', { runtimeId: 'codex' });
+
+  const res = await fetch(`${base}/api/conversations/room-1/compact`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimeId: 'codex' }) });
+  assert.equal(res.status, 200);
+  const payload = await res.json();
+  assert.equal(payload.compactedCount, 4);
+  assert.ok(payload.backupRoomId);
+  assert.deepEqual(resets, ['room-1']);
+  const roomMessages = store.data.messages.filter(m => m.conversationId === 'room-1');
+  assert.equal(roomMessages.length, 1);
+  assert.equal(roomMessages[0].kind, 'summary');
+  assert.match(roomMessages[0].body, /Agreed on architecture A/);
+  assert.equal(store.data.messages.filter(m => m.conversationId === payload.backupRoomId).length, 4);
+  assert.equal((await fetch(`${base}/chat-helpers.js`)).status, 200);
+});
+
+test('chat-helpers and large-paste helpers format dates, slugs, exports, and reading prefs accurately', () => {
+  const now = new Date('2026-11-22T15:00:00');
+  assert.equal(formatDayLabel('2026-11-22T09:00:00', now), 'Today');
+  assert.equal(formatDayLabel('2026-11-21T23:50:00', now), 'Yesterday');
+  assert.equal(dayKey('2026-11-22T09:00:00'), '2026-11-22');
+  assert.equal(slugifyFilename('Architecture: Plan / v2!'), 'architecture-plan-v2');
+  assert.equal(slugifyFilename('!!!'), 'conversation');
+  assert.deepEqual(normalizeReadingPrefs({ width: 'wide', fontSize: 'large' }), { width: 'wide', fontSize: 'large' });
+  assert.deepEqual(normalizeReadingPrefs({ width: 'bogus', fontSize: 'huge' }), { width: 'standard', fontSize: 'medium' });
+  const md = exportConversationMarkdown({ title: 'Test Chat' }, [
+    { id: 'm1', senderId: 'you', body: 'Hello', createdAt: '2026-11-22T10:00:00.000Z' },
+    { id: 'm2', senderId: 'local:claude', runtimeName: 'Claude', model: 'opus', sessionMode: 'resumed', replyToMessageId: 'm1', body: 'World', reactions: { '👍': ['you'] } },
+  ]);
+  assert.match(md, /# Test Chat/);
+  assert.match(md, /Model: opus · Session resumed/);
+  assert.match(md, /> Replying to You: Hello/);
+  assert.match(md, /Reactions: 👍 ×1/);
+  assert.equal(shouldAttachPastedText('short'), false);
+  assert.equal(shouldAttachPastedText('x'.repeat(6000)), true);
+  assert.equal(shouldAttachPastedText('line\n'.repeat(85)), true);
+  assert.match(pastedTextFileName(now), /^Pasted text 2026-11-22 15\.00\.00\.txt$/);
 });

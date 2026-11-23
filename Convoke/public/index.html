@@ -77,13 +77,28 @@
       <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel">◧</button><div class="room-symbol">⚙</div><div class="room-ident"><h1 id="settingsTitle">Settings</h1><span>Make this workspace yours</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
       <section class="settings-content appearance-settings" aria-labelledby="appearanceTitle">
         <div class="settings-section-title"><h2 id="appearanceTitle">Appearance</h2></div>
-        <label class="settings-field" for="themeSelector">Theme
-          <select id="themeSelector" aria-describedby="themeHelp">
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-            <option value="system" selected>Follow system</option>
-          </select>
-        </label>
+        <div class="appearance-grid">
+          <label class="settings-field" for="themeSelector">Theme
+            <select id="themeSelector" aria-describedby="themeHelp">
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+              <option value="system" selected>Follow system</option>
+            </select>
+          </label>
+          <label class="settings-field" for="readingWidthSelector">Reading width
+            <select id="readingWidthSelector">
+              <option value="standard" selected>Standard</option>
+              <option value="wide">Wide</option>
+            </select>
+          </label>
+          <label class="settings-field" for="fontSizeSelector">Chat text size
+            <select id="fontSizeSelector">
+              <option value="small">Compact</option>
+              <option value="medium" selected>Default</option>
+              <option value="large">Large</option>
+            </select>
+          </label>
+        </div>
         <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
       </section>
       <section class="settings-content benchmark-settings" aria-labelledby="benchmarkSettingsTitle">
@@ -200,6 +215,7 @@
         <section class="inspector-section"><h2>Starred messages</h2><div id="starredMessages"></div></section><section class="inspector-section"><h2>In this conversation</h2><div id="participants"></div></section>
         <section class="inspector-section"><h2>Agent switches</h2><ol id="agentTimeline" class="agent-timeline"></ol></section>
         <section class="inspector-section"><h2>Project folder</h2><div id="projectPanel"></div></section>
+        <section class="inspector-section" id="sessionSection" hidden><h2>Session memory</h2><div id="sessionPanel"></div></section>
         </div>
         <dl class="inspector-bottom shortcut-list" aria-label="Keyboard shortcuts">
           <dt><span class="kbd"><span data-mod-key>Ctrl</span> K</span></dt><dd>Search chats</dd>
@@ -246,7 +262,9 @@
   <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close">&#215;</button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="200000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
-    <button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
+    <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button><button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
+    <button id="toggleWideView" type="button" role="menuitem" tabindex="-1">Wide reading width</button>
+    <button id="compactRoom" type="button" role="menuitem" tabindex="-1">Compact conversation…</button>
     <button id="moveRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move</button>
     <button id="renameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
     <button id="pinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
@@ -258,7 +276,21 @@
     <button id="contextPinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="contextArchiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
   </div>
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="toast" class="toast-stack" role="status" aria-live="polite" hidden></div>
+<dialog id="visualLightbox" class="visual-lightbox" aria-label="Visual preview">
+  <div class="visual-lightbox-toolbar">
+    <span id="visualLightboxTitle" class="visual-lightbox-title">Visual</span>
+    <div class="visual-lightbox-actions">
+      <button id="visualZoomOut" type="button" class="secondary-button" aria-label="Zoom out">−</button>
+      <button id="visualZoomReset" type="button" class="secondary-button" aria-label="Reset zoom">100%</button>
+      <button id="visualZoomIn" type="button" class="secondary-button" aria-label="Zoom in">+</button>
+      <button id="copyVisualLightbox" type="button" class="secondary-button">Copy PNG</button>
+      <button id="saveVisualLightbox" type="button" class="secondary-button">Save SVG</button>
+      <button id="closeVisualLightbox" type="button" class="secondary-button">Close</button>
+    </div>
+  </div>
+  <div id="visualLightboxStage" class="visual-lightbox-stage"></div>
+</dialog>
 <dialog id="imageLightbox" aria-label="Image preview"><div><button id="closeLightbox" type="button" class="secondary-button">Close</button><button id="copyLightbox" type="button" class="secondary-button">Copy image</button><a id="saveLightbox" class="secondary-button" download="image.png">Save image</a></div><img id="lightboxImage" alt="" /></dialog>
 </body>
 </html>

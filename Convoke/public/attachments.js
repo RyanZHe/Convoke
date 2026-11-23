@@ -1,6 +1,21 @@
 // Composer attachments: files picked, pasted or dropped, uploaded before the message is sent.
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_TEXT_ATTACHMENT_BYTES = 256 * 1024;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 8;
+export const LARGE_PASTE_CHARS = 6000;
+export const LARGE_PASTE_LINES = 80;
+
+export function shouldAttachPastedText(text) {
+  if (typeof text !== 'string' || !text.length) return false;
+  const bytes = new TextEncoder().encode(text).length;
+  if (bytes > MAX_TEXT_ATTACHMENT_BYTES) return false;
+  return text.length >= LARGE_PASTE_CHARS || text.split(/\r?\n/).length >= LARGE_PASTE_LINES;
+}
+
+export function pastedTextFileName(now = new Date()) {
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}.${String(now.getMinutes()).padStart(2, '0')}.${String(now.getSeconds()).padStart(2, '0')}`;
+  return `Pasted text ${stamp}.txt`;
+}
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '';
