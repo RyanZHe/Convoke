@@ -66,3 +66,24 @@ test('chat records usage once and pricing API updates state summaries', async ()
     assert.ok(state.messages.find(message => message.senderId === 'local:codex').usageRecordId);
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
+
+test('context usage reports each resumable session and fills the window from the catalog', async () => {
+  const { contextUsage } = await import('../src/token-usage.js');
+  const { claudeContext } = await import('../src/sdk-worker.js');
+  const data = { modelPricing: { prices: { 'openai/gpt-9': { input: 1, output: 1, contextWindow: 400000 } } }, providerSessions: {
+    chat: { codex: { id: 's1', context: { used: 100000, size: null, model: 'gpt-9' } }, claude: { id: 's2', context: { used: 50000, size: 200000, model: 'claude-x' } }, antigravity: { id: 's3' } },
+  } };
+  data.freshContext = { chat: { compare: { codex: { used: 300000, size: null, model: 'gpt-9' } }, discuss: { claude: { used: 1000, size: 200000, model: 'claude-x' } } } };
+  assert.deepEqual(contextUsage(data), { chat: {
+    ask: {
+      codex: { used: 100000, size: 400000, model: 'gpt-9', updatedAt: null, estimatedSize: true },
+      claude: { used: 50000, size: 200000, model: 'claude-x', updatedAt: null, estimatedSize: false },
+    },
+    compare: { codex: { used: 300000, size: 400000, model: 'gpt-9', updatedAt: null, estimatedSize: true } },
+    discuss: { claude: { used: 1000, size: 200000, model: 'claude-x', updatedAt: null, estimatedSize: false } },
+  } });
+  const latest = { model: 'claude-opus-5-5', usage: { input_tokens: 10, cache_read_input_tokens: 9000, cache_creation_input_tokens: 500, output_tokens: 490 } };
+  assert.deepEqual(claudeContext(latest, { 'claude-opus-5-5[1m]': { contextWindow: 1000000 }, 'claude-haiku-4-5': { contextWindow: 200000 } }), { used: 10000, size: 1000000 });
+  assert.deepEqual(claudeContext(latest, {}), { used: 10000, size: null });
+  assert.equal(claudeContext(null, {}), null);
+});

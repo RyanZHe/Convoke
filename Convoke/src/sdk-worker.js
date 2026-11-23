@@ -39,6 +39,17 @@ export async function readPacketImages(packet, readFileImpl = readFile) {
   }));
 }
 
+export function claudeContext(latest, modelUsage = {}) {
+  const usage = latest?.usage;
+  if (!usage) return null;
+  const used = ['input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'output_tokens'].reduce((sum, key) => sum + (Number.isFinite(usage[key]) ? usage[key] : 0), 0);
+  if (!used) return null;
+  const entries = Object.entries(modelUsage || {});
+  const match = entries.find(([id]) => latest.model && (id === latest.model || id.startsWith(latest.model) || latest.model.startsWith(id.replace(/\[.*\]$/, ''))))?.[1];
+  const size = match?.contextWindow ?? (entries.length === 1 ? entries[0][1].contextWindow : null);
+  return { used, size: Number.isFinite(size) && size > 0 ? size : null };
+}
+
 export async function runClaudeSdk(packet, emit, { query }) {
   const options = claudeSdkOptions(packet);
   let release;
@@ -54,18 +65,20 @@ export async function runClaudeSdk(packet, emit, { query }) {
       const models = await request.supportedModels();
       return { models: models.map(model => ({ id: model.value, label: model.displayName || model.value })) };
     }
-    let result, sessionId;
+    let result, sessionId, latest = null;
     const modelUsage = new Set();
     for await (const event of request) {
       if (event.session_id) sessionId = event.session_id;
       if (event.type === 'system' && event.subtype === 'init' && event.model) { modelUsage.add(event.model); emit({ type: 'metadata', model: event.model }); }
       if (event.type === 'rate_limit_event') emit({ type: 'rate-limit', event });
       emit({ type: 'activity', event });
+      // The newest main-thread call's prompt and answer are what the session now holds.
+      if (event.type === 'assistant' && !event.parent_tool_use_id && event.message?.usage) latest = { usage: event.message.usage, model: event.message.model };
       if (event.type === 'result') result = event;
     }
     if (!result || result.subtype !== 'success' || result.is_error || !result.result?.trim()) throw new Error(String(result?.errors?.join('; ') || result?.result || 'Claude returned no completed answer.').slice(0, 700));
     if (packet.persistent && !sessionId) throw new Error('Claude returned no session identifier.');
-    return { content: result.result, usage: result.usage || null, ...claudeTurnUsage(result, packet.usageSnapshot, Boolean(packet.sessionId)), model: Object.keys(result.modelUsage || {}).join(', ') || [...modelUsage].join(', ') || null, sessionId };
+    return { content: result.result, usage: result.usage || null, context: claudeContext(latest, result.modelUsage), ...claudeTurnUsage(result, packet.usageSnapshot, Boolean(packet.sessionId)), model: Object.keys(result.modelUsage || {}).join(', ') || [...modelUsage].join(', ') || null, sessionId };
   } finally { release?.(); request.close(); }
 }
 

@@ -2,7 +2,7 @@ import { usagePacing } from './usage-pacing.js';
 
 // Full-page plan-limit view: one card per quota window, showing what is left.
 const PROVIDERS = {
-  codex: { name: 'Codex', icon: 'openai', color: '#e8e8e8' },
+  codex: { name: 'Codex', icon: 'openai', color: 'var(--usage-codex-color, #e4e0d8)' },
   claude: { name: 'Claude', icon: 'claude', color: '#df805c' },
   'cursor-agent': { name: 'Cursor', icon: 'cursor', color: '#72b3bc' },
   antigravity: { name: 'Antigravity', icon: 'gemini', color: '#9c85d7' },

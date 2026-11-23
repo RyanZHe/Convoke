@@ -437,3 +437,16 @@ test('agent permission requests wait for the user and accept only offered answer
     assert.equal((await answer('yes')).status, 404, 'an answered request is gone');
   }, undefined, runner);
 });
+
+test('non-Ask modes record each agent\'s last fresh prompt size per mode, and Ask does not', async () => {
+  await withApi(async ({ send, store, base }) => {
+    assert.equal((await send({ body: 'Compare plans', mode: 'compare', compareRuntimeIds: ['codex', 'claude'] })).status, 200);
+    assert.equal((await send({ body: 'Just ask', mode: 'ask', runtimeId: 'codex' })).status, 200);
+    const compare = store.data.freshContext['test-chat'].compare;
+    assert.deepEqual(Object.keys(compare).sort(), ['claude', 'codex']);
+    assert.equal(compare.codex.used, 5000); assert.equal(compare.claude.size, 200000);
+    assert.deepEqual(Object.keys(store.data.freshContext['test-chat']), ['compare']);
+    const state = await (await fetch(`${base}/api/state`)).json();
+    assert.equal(state.contextUsage['test-chat'].compare.codex.used, 5000);
+  }, undefined, async options => ({ content: 'Local answer', runtimeId: options.runtime.id, runtimeName: options.runtime.name, model: `${options.runtime.id}-model`, context: { used: 5000, size: 200000 } }));
+});

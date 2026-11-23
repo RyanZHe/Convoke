@@ -1,4 +1,4 @@
-import { defaultModelPrice, pricingInfo } from './model-pricing.js';
+import { defaultModelPrice, modelContextWindow, pricingInfo } from './model-pricing.js';
 import { randomUUID } from 'node:crypto';
 
 const number = (...values) => values.find(value => typeof value === 'number' && Number.isFinite(value) && value >= 0) ?? null;
@@ -113,4 +113,23 @@ export function tokenAnalytics(data, now = new Date()) {
     conversations: Object.fromEntries((data.conversations || []).map(room => [room.id, aggregate(entries.filter(entry => entry.conversationId === room.id))])),
     pricing: data.tokenPricing || [], automaticPricing: pricingInfo(data), generatedAt: now.toISOString(),
   };
+}
+
+// How full each agent's context is, by conversation, mode and agent. Ask reports its
+// resumable session; the other modes report the last fresh prompt they sent. The
+// provider's own window wins; otherwise the published limit for the model is used.
+export function contextUsage(data) {
+  const result = {};
+  const add = (conversationId, mode, runtimeId, context) => {
+    if (!Number.isFinite(context?.used)) return;
+    const size = context.size ?? modelContextWindow({ runtimeId, model: context.model }, data.modelPricing?.prices);
+    ((result[conversationId] ||= {})[mode] ||= {})[runtimeId] = { used: context.used, size: Number.isFinite(size) && size > 0 ? size : null, model: context.model || null, updatedAt: context.updatedAt || null, estimatedSize: context.size == null && Number.isFinite(size) };
+  };
+  for (const [conversationId, sessions] of Object.entries(data.providerSessions || {})) {
+    for (const [runtimeId, record] of Object.entries(sessions || {})) add(conversationId, 'ask', runtimeId, record?.context);
+  }
+  for (const [conversationId, modes] of Object.entries(data.freshContext || {})) {
+    for (const [mode, agents] of Object.entries(modes || {})) for (const [runtimeId, context] of Object.entries(agents || {})) add(conversationId, mode, runtimeId, context);
+  }
+  return result;
 }

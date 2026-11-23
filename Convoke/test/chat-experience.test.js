@@ -397,3 +397,15 @@ test('chat-helpers and large-paste helpers format dates, slugs, exports, and rea
   assert.equal(shouldAttachPastedText('line\n'.repeat(85)), true);
   assert.match(pastedTextFileName(now), /^Pasted text 2026-11-22 15\.00\.00\.txt$/);
 });
+
+test('every module the page imports is served', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const app = createApp({ store: createFixtureStore(), env: {} }).listen(0);
+  await new Promise(resolve => app.once('listening', resolve));
+  try {
+    const source = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+    const modules = [...source.matchAll(/^import .* from '\.\/([\w-]+\.js)';$/gm)].map(match => match[1]);
+    assert.ok(modules.includes('context-meter.js'));
+    for (const name of modules) assert.equal((await fetch(`http://127.0.0.1:${app.address().port}/${name}`)).status, 200, name);
+  } finally { app.close(); }
+});

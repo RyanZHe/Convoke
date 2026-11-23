@@ -146,7 +146,12 @@ export function createProviderHub({ store, env = process.env, root = providerDat
           // A credential changed while work was running. It may be a renewal or a new
           // account; never attach the old session to an account we have not verified.
           if (currentIdentity !== identity) delete store.data.providerSessions[conversationId][runtime.id];
-          else { Object.assign(record, { ...(result.usageSnapshot ? { usageSnapshot: result.usageSnapshot } : {}), id: result.sessionId, lastTurnId: turnId, identity }); delete record.inFlight; }
+          else {
+            Object.assign(record, { ...(result.usageSnapshot ? { usageSnapshot: result.usageSnapshot } : {}), id: result.sessionId, lastTurnId: turnId, identity });
+            // Context occupancy belongs to the session: a reset drops it with the record.
+            if (Number.isFinite(result.context?.used)) record.context = { used: result.context.used, size: Number.isFinite(result.context.size) ? result.context.size : null, model: result.model || runtime.model || null, updatedAt: new Date().toISOString() };
+            delete record.inFlight;
+          }
           store.save();
         }
         const { sessionId, usageSnapshot, ...publicResult } = result;
@@ -172,7 +177,10 @@ export function createProviderHub({ store, env = process.env, root = providerDat
     async reset(conversationId) {
       if ([...locks].some(key => key.startsWith(`${conversationId}:`))) throw new Error('Wait for the running reply before resetting agent memory.');
       const records = Object.values(store.data.providerSessions?.[conversationId] || {});
-      if (store.data.providerSessions) delete store.data.providerSessions[conversationId]; store.save();
+      if (store.data.providerSessions) delete store.data.providerSessions[conversationId];
+      // Fresh-prompt sizes were measured on the history that is being replaced.
+      if (store.data.freshContext) delete store.data.freshContext[conversationId];
+      store.save();
       for (const record of records) await removeDirectory(record.directory);
     },
     async cursorAccount(action, onLoginUrl, signal) {
