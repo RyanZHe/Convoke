@@ -103,8 +103,8 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             else tracker.push({ type: 'item.completed', item: { ...item, type: 'agent_message' } });
           }
           else if (item) {
-            const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call' }[item.type];
-            if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode } });
+            const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call', plan: 'plan' }[item.type];
+            if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: typeof item.text === 'string' ? item.text : [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode, plan: item.plan, steps: item.steps, items: item.items } });
           }
         } else if (method === 'thread/tokenUsage/updated') {
           const report = params.tokenUsage;

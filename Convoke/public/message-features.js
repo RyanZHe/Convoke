@@ -137,8 +137,81 @@ export function enhanceMessage(wrap, msg, { quote, setStarred, onReply, onReact,
 // Right-clicking selected message text offers "Quote selection"; with no selection the browser menu stays.
 // Selecting text in a message bubble also shows a compact floating Quote / Copy toolbar above the selection.
 const QUOTE_LIMIT = 1200;
-let quoteMenu, quoteText = '', quoteHandler = null;
-let selectionToolbar, selectionText = '', selectionTimer = 0, selectionToolbarInstalled = false;
+let quoteMenu, quoteText = '', quoteHtml = '', quoteHandler = null;
+let selectionToolbar, selectionText = '', selectionHtml = '', selectionTimer = 0, selectionToolbarInstalled = false;
+let copyFormatMenu, copyFormatState = null;
+
+function selectionRangeHtml(range) {
+  if (!range) return '';
+  const holder = document.createElement('div');
+  holder.append(range.cloneContents());
+  for (const el of holder.querySelectorAll('.code-actions, .table-toolbar, .fold-toggle, .visual-toolbar, button')) el.remove();
+  return holder.innerHTML.trim();
+}
+
+export function cleanBubbleContents(bubble) {
+  if (!bubble) return { text: '', html: '' };
+  const clone = bubble.cloneNode(true);
+  for (const el of clone.querySelectorAll('.code-actions, .table-toolbar, .fold-toggle, .visual-toolbar')) el.remove();
+  return { text: clone.innerText?.trim() || clone.textContent?.trim() || '', html: clone.innerHTML.trim() };
+}
+
+function ensureCopyFormatMenu() {
+  if (copyFormatMenu) return copyFormatMenu;
+  copyFormatMenu = document.createElement('div');
+  copyFormatMenu.className = 'room-actions-menu';
+  copyFormatMenu.popover = 'auto';
+  copyFormatMenu.setAttribute('role', 'menu');
+  copyFormatMenu.setAttribute('aria-label', 'Copy options');
+  const addItem = (label, mode) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = label;
+    button.setAttribute('role', 'menuitem');
+    button.tabIndex = -1;
+    button.onclick = async () => {
+      copyFormatMenu.hidePopover();
+      if (!copyFormatState) return;
+      const { markdown, bubble, onCopied } = copyFormatState;
+      let ok = false;
+      if (mode === 'markdown') {
+        ok = await copyText(markdown);
+      } else {
+        const clean = cleanBubbleContents(bubble);
+        ok = mode === 'rich'
+          ? await copyText(clean.text || markdown, clean.html || undefined)
+          : await copyText(clean.text || markdown);
+      }
+      onCopied?.(ok, mode);
+    };
+    copyFormatMenu.append(button);
+  };
+  addItem('Copy as Markdown', 'markdown');
+  addItem('Copy formatted (rich text)', 'rich');
+  addItem('Copy plain text', 'plain');
+  copyFormatMenu.addEventListener('keydown', event => {
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    const options = [...copyFormatMenu.querySelectorAll('button')];
+    const index = options.indexOf(document.activeElement);
+    options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
+  });
+  window.addEventListener('resize', () => copyFormatMenu.hidePopover());
+  document.body.append(copyFormatMenu);
+  return copyFormatMenu;
+}
+
+export function openCopyFormatMenu(anchor, { markdown, bubble, onCopied, event } = {}) {
+  copyFormatState = { markdown, bubble, onCopied };
+  const menu = ensureCopyFormatMenu();
+  menu.showPopover();
+  const rect = anchor.getBoundingClientRect();
+  const x = event?.clientX || rect.left;
+  const y = event?.clientY || rect.bottom + 4;
+  menu.style.left = `${Math.max(12, Math.min(x, innerWidth - menu.offsetWidth - 12))}px`;
+  menu.style.top = `${Math.max(12, Math.min(y, innerHeight - menu.offsetHeight - 12))}px`;
+  menu.querySelector('button')?.focus({ preventScroll: true });
+}
 
 function selectionIn(container) {
   const selection = window.getSelection();
@@ -163,7 +236,8 @@ function ensureQuoteMenu() {
     quoteMenu.append(node); return node;
   };
   item('Quote selection', () => quoteHandler?.(excerpt(quoteText)));
-  item('Copy', () => copyText(quoteText));
+  item('Copy formatted', () => copyText(quoteText, quoteHtml || undefined));
+  item('Copy plain text', () => copyText(quoteText));
   quoteMenu.addEventListener('keydown', event => {
     if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
@@ -197,10 +271,11 @@ function ensureSelectionToolbar() {
     window.getSelection()?.removeAllRanges();
     if (text) quoteHandler?.(excerpt(text));
   };
-  copyBtn.onclick = async () => {
+  copyBtn.onclick = async event => {
     const text = selectionText;
     if (!text) return;
-    flashCopied(copyBtn, await copyText(text));
+    const html = selectionHtml;
+    flashCopied(copyBtn, await copyText(text, event.shiftKey ? undefined : (html || undefined)));
   };
   selectionToolbar.append(quoteBtn, copyBtn);
   document.body.append(selectionToolbar);
@@ -225,6 +300,7 @@ function updateSelectionToolbar() {
   const rect = match.range.getBoundingClientRect();
   if (!rect || (rect.width === 0 && rect.height === 0)) { hideSelectionToolbar(); return; }
   selectionText = match.text;
+  selectionHtml = selectionRangeHtml(match.range);
   const toolbar = ensureSelectionToolbar();
   toolbar.hidden = false;
   const width = toolbar.offsetWidth || 136;
@@ -259,11 +335,14 @@ function installSelectionToolbar(quote) {
   $('messages')?.addEventListener('scroll', hideSelectionToolbar, { passive: true });
 }
 function openQuoteMenu(event, bubble, quote) {
+  const selection = window.getSelection();
   const text = selectionIn(bubble);
   if (!text) return;
   event.preventDefault();
   hideSelectionToolbar();
-  quoteText = text; quoteHandler = quote;
+  quoteText = text;
+  quoteHtml = selection && selection.rangeCount ? selectionRangeHtml(selection.getRangeAt(0)) : '';
+  quoteHandler = quote;
   const menu = ensureQuoteMenu();
   menu.showPopover();
   menu.style.left = `${Math.max(12, Math.min(event.clientX, innerWidth - menu.offsetWidth - 12))}px`;

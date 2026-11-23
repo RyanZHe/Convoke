@@ -1,52 +1,262 @@
 let mermaidReady;
+const CHART_COLORS = ['#738ffc', '#df805c', '#5bb89a', '#e0b05c', '#c38cf4', '#6ec3d4'];
+const mermaidTargets = new Set();
+let themeObserverInstalled = false;
+
+function currentThemeName() {
+  return typeof document !== 'undefined' && document.documentElement?.dataset?.theme === 'light' ? 'default' : 'dark';
+}
+
 function loadMermaid() {
   return mermaidReady ||= new Promise((resolve, reject) => {
     const script = document.createElement('script'); script.src = '/vendor/mermaid.js';
     script.onload = () => {
-      globalThis.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, maxTextSize: 50000, maxEdges: 500, flowchart: { htmlLabels: false } });
+      globalThis.mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true, maxTextSize: 50000, maxEdges: 500, theme: currentThemeName(), flowchart: { htmlLabels: false } });
       resolve(globalThis.mermaid);
     };
     script.onerror = reject; document.head.append(script);
   });
 }
+
+async function renderMermaidInto(output, source, fail) {
+  if (source.length > 50000) throw new Error('Diagram exceeds 50,000 characters');
+  const mermaid = await loadMermaid();
+  mermaid.initialize({
+    startOnLoad: false,
+    securityLevel: 'strict',
+    suppressErrorRendering: true,
+    maxTextSize: 50000,
+    maxEdges: 500,
+    theme: currentThemeName(),
+    flowchart: { htmlLabels: false },
+  });
+  const { svg } = await mermaid.render(`diagram-${crypto.randomUUID()}`, source);
+  if (!output.isConnected) return;
+  const host = output.querySelector('.visual-canvas') || output;
+  host.innerHTML = svg;
+  attachVisualControls(output, 'Diagram');
+  if (fail) fail.open = false;
+}
+
+function installThemeObserver() {
+  if (themeObserverInstalled || typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+  themeObserverInstalled = true;
+  let lastTheme = currentThemeName();
+  const observer = new MutationObserver(() => {
+    const nextTheme = currentThemeName();
+    if (nextTheme === lastTheme) return;
+    lastTheme = nextTheme;
+    for (const entry of [...mermaidTargets]) {
+      if (!entry.output.isConnected) { mermaidTargets.delete(entry); continue; }
+      void renderMermaidInto(entry.output, entry.source, entry.details).catch(() => {});
+    }
+  });
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+}
+
 export function parseChart(source) {
   const data = JSON.parse(source);
-  if (!data || !['bar', 'line'].includes(data.type) || !Array.isArray(data.labels) || !Array.isArray(data.values) || !data.labels.length || data.labels.length > 100 || data.labels.length !== data.values.length || !data.values.every(value => typeof value === 'number' && Number.isFinite(value)) || !data.labels.every(label => typeof label === 'string' && label.length <= 200)) throw new Error('Use {"type":"bar" or "line","labels":["A","B"],"values":[1,2]} (up to 100 points).');
-  return data;
+  if (!data || !['bar', 'line'].includes(data.type) || !Array.isArray(data.labels) || !data.labels.length || data.labels.length > 100 || !data.labels.every(label => typeof label === 'string' && label.length <= 200)) {
+    throw new Error('Use {"type":"bar" or "line","labels":["A","B"],"values":[1,2]} (up to 100 points).');
+  }
+  const title = data.title === undefined ? '' : typeof data.title === 'string' && data.title.length <= 200 ? data.title.trim() : (() => { throw new Error('Chart title must be a short string.'); })();
+  const yLabel = data.yLabel === undefined ? '' : typeof data.yLabel === 'string' && data.yLabel.length <= 80 ? data.yLabel.trim() : (() => { throw new Error('yLabel must be a short string.'); })();
+  const validValues = values => Array.isArray(values) && values.length === data.labels.length && values.every(value => typeof value === 'number' && Number.isFinite(value));
+
+  if (Array.isArray(data.series)) {
+    if (!data.series.length || data.series.length > 6) throw new Error('Supply 1–6 chart series.');
+    const series = data.series.map((item, index) => {
+      if (!item || typeof item !== 'object' || !validValues(item.values)) throw new Error('Each series needs values matching labels.');
+      const name = typeof item.name === 'string' && item.name.trim() ? item.name.trim().slice(0, 60) : `Series ${index + 1}`;
+      return { name, values: item.values };
+    });
+    return { type: data.type, labels: data.labels, series, title, yLabel };
+  }
+  if (!validValues(data.values)) {
+    throw new Error('Use {"type":"bar" or "line","labels":["A","B"],"values":[1,2]} (up to 100 points).');
+  }
+  return {
+    type: data.type,
+    labels: data.labels,
+    values: data.values,
+    series: [{ name: data.seriesName || yLabel || 'Value', values: data.values }],
+    title,
+    yLabel,
+  };
 }
+
 function chartSvg(data) {
   const ns = 'http://www.w3.org/2000/svg';
-  const make = (name, attrs, text) => { const node = document.createElementNS(ns, name); for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value); if (text !== undefined) node.textContent = text; return node; };
-  const svg = make('svg', { viewBox: '0 0 640 300', role: 'img', 'aria-label': data.title || `${data.type} chart` });
-  const min = Math.min(0, ...data.values), max = Math.max(0, ...data.values);
-  const span = max - min || 1, y = value => 240 - ((value - min) / span) * 210;
-  svg.append(make('line', { x1: 55, x2: 620, y1: y(0), y2: y(0), stroke: 'currentColor' }));
-  for (const value of [min, max]) svg.append(make('text', { x: 2, y: y(value) + 4, fill: 'currentColor', 'font-size': 12 }, Number(value.toPrecision(4))));
-  const step = 550 / data.values.length, points = [];
-  data.values.forEach((value, index) => {
-    const x = 65 + step * (index + .5); points.push(`${x},${y(value)}`);
-    const mark = make(data.type === 'bar' ? 'rect' : 'circle', data.type === 'bar' ? { x: x - step * .35, y: Math.min(y(0), y(value)), width: step * .7, height: Math.max(1, Math.abs(y(0) - y(value))), fill: '#738ffc' } : { cx: x, cy: y(value), r: 4, fill: '#738ffc' });
-    mark.append(make('title', {}, `${data.labels[index]}: ${value}`)); svg.append(mark);
-    if (index % Math.max(1, Math.ceil(data.values.length / 8)) === 0) svg.append(make('text', { x, y: 267, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 12 }, data.labels[index].slice(0, 18)));
+  const make = (name, attrs, text) => {
+    const node = document.createElementNS(ns, name);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const seriesList = data.series?.length ? data.series : [{ name: 'Value', values: data.values || [] }];
+  const hasTitle = Boolean(data.title);
+  const hasLegend = seriesList.length > 1;
+  const topPad = (hasTitle ? 32 : 16) + (hasLegend ? 20 : 0);
+  const bottomPad = 42;
+  const height = 270 + (hasTitle ? 16 : 0) + (hasLegend ? 16 : 0);
+  const plotBottom = height - bottomPad;
+  const plotHeight = plotBottom - topPad;
+  const leftPad = 60;
+  const rightPad = 622;
+  const plotWidth = rightPad - leftPad;
+
+  const svg = make('svg', { viewBox: `0 0 640 ${height}`, role: 'img', 'aria-label': data.title || `${data.type} chart` });
+  if (hasTitle) {
+    svg.append(make('text', { x: leftPad, y: 20, fill: 'currentColor', 'font-size': 14, 'font-weight': 650 }, data.title));
+  }
+  if (hasLegend) {
+    let lx = leftPad;
+    const ly = hasTitle ? 39 : 18;
+    seriesList.forEach((serie, sIndex) => {
+      const color = CHART_COLORS[sIndex % CHART_COLORS.length];
+      svg.append(make('rect', { x: lx, y: ly - 9, width: 10, height: 10, rx: 2, fill: color }));
+      svg.append(make('text', { x: lx + 15, y: ly, fill: 'currentColor', 'font-size': 11, opacity: 0.88 }, serie.name.slice(0, 22)));
+      lx += Math.min(140, 28 + serie.name.slice(0, 22).length * 6.5);
+    });
+  }
+
+  const allValues = seriesList.flatMap(item => item.values);
+  const min = Math.min(0, ...allValues);
+  const max = Math.max(0, ...allValues);
+  const span = max - min || 1;
+  const y = value => plotBottom - ((value - min) / span) * plotHeight;
+
+  const gridTicks = min < 0 && max > 0 ? [min, 0, max] : [min, min + span / 2, max];
+  for (const value of gridTicks) {
+    const py = y(value);
+    svg.append(make('line', {
+      x1: leftPad - 4,
+      x2: rightPad,
+      y1: py,
+      y2: py,
+      stroke: 'currentColor',
+      'stroke-opacity': value === 0 ? 0.55 : 0.14,
+      ...(value !== 0 ? { 'stroke-dasharray': '3 3' } : {}),
+    }));
+    svg.append(make('text', { x: leftPad - 8, y: py + 4, fill: 'currentColor', 'text-anchor': 'end', 'font-size': 11, opacity: 0.72 }, Number(value.toPrecision(4))));
+  }
+
+  const groupStep = plotWidth / data.labels.length;
+  if (data.type === 'line') {
+    seriesList.forEach((serie, sIndex) => {
+      const color = CHART_COLORS[sIndex % CHART_COLORS.length];
+      const points = serie.values.map((value, index) => `${leftPad + groupStep * (index + 0.5)},${y(value)}`);
+      svg.append(make('polyline', { points: points.join(' '), fill: 'none', stroke: color, 'stroke-width': 2.2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      serie.values.forEach((value, index) => {
+        const cx = leftPad + groupStep * (index + 0.5);
+        const cy = y(value);
+        const dot = make('circle', { cx, cy, r: 4, fill: color });
+        dot.append(make('title', {}, `${hasLegend ? `${serie.name} · ` : ''}${data.labels[index]}: ${value}`));
+        svg.append(dot);
+      });
+    });
+  } else {
+    const barSlot = (groupStep * 0.78) / seriesList.length;
+    const groupWidth = barSlot * seriesList.length;
+    seriesList.forEach((serie, sIndex) => {
+      const color = CHART_COLORS[sIndex % CHART_COLORS.length];
+      serie.values.forEach((value, index) => {
+        const groupStart = leftPad + groupStep * (index + 0.5) - groupWidth / 2;
+        const x = groupStart + sIndex * barSlot + 1;
+        const width = Math.max(2, barSlot - 2);
+        const mark = make('rect', {
+          x,
+          y: Math.min(y(0), y(value)),
+          width,
+          height: Math.max(1, Math.abs(y(0) - y(value))),
+          rx: 2,
+          fill: color,
+        });
+        mark.append(make('title', {}, `${hasLegend ? `${serie.name} · ` : ''}${data.labels[index]}: ${value}`));
+        svg.append(mark);
+      });
+    });
+  }
+
+  const labelStep = Math.max(1, Math.ceil(data.labels.length / 8));
+  data.labels.forEach((label, index) => {
+    if (index % labelStep !== 0) return;
+    const x = leftPad + groupStep * (index + 0.5);
+    svg.append(make('text', { x, y: height - 16, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 11, opacity: 0.78 }, label.slice(0, 18)));
   });
-  if (data.type === 'line') svg.prepend(make('polyline', { points: points.join(' '), fill: 'none', stroke: '#738ffc', 'stroke-width': 2 }));
   return svg;
 }
+
+function attachVisualControls(output, title = 'Visual') {
+  const canvas = output.querySelector('.visual-canvas') || output;
+  const svg = canvas.querySelector('svg');
+  if (!svg) return;
+  svg.classList.add('visual-svg');
+  svg.title = 'Click to zoom and inspect';
+  svg.onclick = () => {
+    output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: svg.outerHTML, title } }));
+  };
+  if (output.querySelector('.visual-toolbar')) return;
+  const toolbar = document.createElement('div');
+  toolbar.className = 'visual-toolbar';
+
+  const makeBtn = (label, handler) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'content-action visual-action';
+    btn.textContent = label;
+    btn.onclick = handler;
+    return btn;
+  };
+  const zoomBtn = makeBtn('Zoom', () => {
+    const current = canvas.querySelector('svg');
+    if (current) output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: current.outerHTML, title } }));
+  });
+  const copyBtn = makeBtn('Copy SVG', async () => {
+    const current = canvas.querySelector('svg');
+    if (!current) return;
+    try {
+      await navigator.clipboard.writeText(current.outerHTML);
+      copyBtn.textContent = 'Copied';
+      setTimeout(() => { copyBtn.textContent = 'Copy SVG'; }, 1400);
+    } catch {}
+  });
+  const downloadBtn = makeBtn('Save SVG', () => {
+    const current = canvas.querySelector('svg');
+    if (!current) return;
+    const url = URL.createObjectURL(new Blob([current.outerHTML], { type: 'image/svg+xml;charset=utf-8' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.svg`;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  toolbar.append(zoomBtn, copyBtn, downloadBtn);
+  output.prepend(toolbar);
+}
+
 export function renderInlineVisual(block, language, source) {
   if (!['mermaid', 'chart'].includes(language)) return;
-  const output = document.createElement('div'); output.className = 'inline-visual'; output.textContent = 'Rendering…';
+  const output = document.createElement('div'); output.className = 'inline-visual';
+  const canvas = document.createElement('div'); canvas.className = 'visual-canvas'; canvas.textContent = 'Rendering…';
+  output.append(canvas);
   const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'View source';
   block.replaceWith(output, details); details.append(summary, block);
-  const fail = error => { output.textContent = `Unable to render ${language}: ${error.message || 'invalid source'}`; details.open = true; };
-  if (language === 'chart') { try { const data = parseChart(source); output.replaceChildren(chartSvg(data)); } catch (error) { fail(error); } return; }
+  const fail = error => { canvas.textContent = `Unable to render ${language}: ${error.message || 'invalid source'}`; details.open = true; };
+  if (language === 'chart') {
+    try {
+      const data = parseChart(source);
+      canvas.replaceChildren(chartSvg(data));
+      attachVisualControls(output, data.title || 'Chart');
+    } catch (error) { fail(error); }
+    return;
+  }
+  installThemeObserver();
+  mermaidTargets.add({ output, source, details });
   // Render only after the message is attached: Mermaid measures SVG text in the document.
   requestAnimationFrame(async () => {
     if (!output.isConnected) return;
-    try {
-      if (source.length > 50000) throw new Error('Diagram exceeds 50,000 characters');
-      const mermaid = await loadMermaid();
-      const { svg } = await mermaid.render(`diagram-${crypto.randomUUID()}`, source);
-      output.innerHTML = svg;
-    } catch (error) { fail(error); }
+    try { await renderMermaidInto(output, source, details); }
+    catch (error) { fail(error); }
   });
 }

@@ -577,7 +577,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       document.getElementById('openSettings').click();
       await waitFor(() => document.querySelectorAll('.runtime-model input').length === 4, 'Chat model settings missing');
       const googleSetup = document.querySelector('[data-runtime="antigravity"] .antigravity-setup');
-      if (!googleSetup || !googleSetup.textContent.includes('Install ACP runtime')) throw new Error('Antigravity setup controls missing');
+      if (!googleSetup || !googleSetup.textContent.includes('Install or update ACP runtime')) throw new Error('Antigravity setup controls missing');
       const connectionChoices = document.querySelectorAll('[name="transport"]');
       if (connectionChoices.length !== 3 || [...connectionChoices].some(select => select.value !== 'native' || ![...select.options].some(option => option.value === 'cli'))) throw new Error('Native/CLI connection choices missing');
       if (document.querySelectorAll('.provider-account').length !== 2) throw new Error('Native Codex/Cursor account controls missing');

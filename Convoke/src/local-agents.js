@@ -129,9 +129,32 @@ export function agentCommand(executablePath, args, platform = process.platform) 
 }
 
 // Work in a project folder takes longer and produces more output than a conversational reply.
-export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOutputBytes = 2 * 1024 * 1024, projectTimeoutMs = 20 * 60000, projectOutputBytes = 32 * 1024 * 1024 } = {}) {
+export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOutputBytes = 2 * 1024 * 1024, projectTimeoutMs = 20 * 60000, projectOutputBytes = 32 * 1024 * 1024, maxConcurrent = 6 } = {}) {
   const active = new Set();
+  const waitQueue = [];
   let reservations = 0;
+  const acquireSlot = signal => {
+    if (signal?.aborted) return Promise.reject(new Error('Local chat cancelled'));
+    if (reservations < maxConcurrent) { reservations++; return Promise.resolve(); }
+    return new Promise((resolve, reject) => {
+      const entry = {
+        resolve: () => { signal?.removeEventListener('abort', onAbort); resolve(); },
+        reject: err => { signal?.removeEventListener('abort', onAbort); reject(err); },
+      };
+      const onAbort = () => {
+        const index = waitQueue.indexOf(entry);
+        if (index >= 0) waitQueue.splice(index, 1);
+        reject(new Error('Local chat cancelled'));
+      };
+      waitQueue.push(entry);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  };
+  const releaseSlot = () => {
+    const next = waitQueue.shift();
+    if (next) next.resolve();
+    else reservations--;
+  };
   function terminate(child) {
     if (process.platform === 'win32' && child.pid) {
       const killer = spawn('taskkill.exe', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true, stdio: 'ignore' });
@@ -141,13 +164,17 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
     }
   }
   return {
-    cancelAll() { for (const child of active) terminate(child); },
+    cancelAll() {
+      while (waitQueue.length) waitQueue.shift().reject(new Error('Local chat cancelled'));
+      for (const child of active) terminate(child);
+    },
     async run({ runtime, messages, env = process.env, signal, onMetadata, project = null, onActivity, timeoutMs: requestedTimeoutMs }) {
-      if (reservations >= CHAT_RUNTIME_IDS.length) throw new Error('Local agents are busy. Wait for a running chat to finish.');
-      reservations++;
+      let slotAcquired = false;
       // Only a directory created here is removed afterwards. A project folder is never cleaned up.
       let isolatedDir;
       try {
+        await acquireSlot(signal);
+        slotAcquired = true;
         const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'convoke-chat-')));
         const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
         const tracker = createActivityTracker(runtime.id, { root: project?.path });
@@ -229,11 +256,11 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         });
         const result = parseAgentOutput(runtime.id, output.stdout);
         result.model ||= output.stderr.match(/^model:\s*(\S[^\r\n]*)/mi)?.[1]?.trim() || null;
-        // Store messages have a 10,000 character bound; avoid losing a successful turn.
-        const content = result.content.length > 10000 ? result.content.slice(0, 9940) + '\n\n[Response shortened to fit the conversation.]' : result.content;
+        // Store messages have a 200,000 character bound; avoid losing a successful turn.
+        const content = result.content.length > 200000 ? result.content.slice(0, 199940) + '\n\n[Response shortened to fit the conversation.]' : result.content;
         return { ...result, content, requestedModel: runtime.model || null, runtimeId: runtime.id, runtimeName: runtime.name, ...(tracker ? { activity: finalizeActivity(tracker.state) } : {}) };
       } finally {
-        reservations--;
+        if (slotAcquired) releaseSlot();
         if (isolatedDir) await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
       }
     },

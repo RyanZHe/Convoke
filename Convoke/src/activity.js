@@ -19,6 +19,24 @@ const SAVED_OUTPUT = 500;
 const clip = (value, max) => { const text = String(value ?? ''); return text.length > max ? text.slice(0, max - 1) + '…' : text; };
 const tail = (value, max) => { const text = String(value ?? '').trimEnd(); return text.length > max ? '…' + text.slice(1 - max) : text; };
 
+function normalizePlanStatus(status) {
+  const value = String(status || '').toLowerCase().replace(/[\s_-]+/g, '');
+  if (['completed', 'done'].includes(value)) return 'completed';
+  if (['inprogress', 'active', 'running'].includes(value)) return 'in_progress';
+  return 'pending';
+}
+
+function normalizePlan(raw) {
+  const list = Array.isArray(raw?.plan) ? raw.plan : Array.isArray(raw?.steps) ? raw.steps : Array.isArray(raw?.items) ? raw.items : Array.isArray(raw?.todos) ? raw.todos : [];
+  const items = list.slice(0, 30).map(step => {
+    const text = String(step?.step ?? step?.content ?? step?.text ?? step?.title ?? '').trim();
+    return text ? { text: clip(text, MAX_DETAIL), status: normalizePlanStatus(step?.status) } : null;
+  }).filter(Boolean);
+  const text = typeof raw?.text === 'string' && raw.text.trim() ? clip(raw.text.trim(), MAX_TEXT) : '';
+  if (!items.length && !text) return null;
+  return { kind: 'plan', ...(items.length ? { items } : {}), ...(text ? { text } : {}) };
+}
+
 // Paths inside the project are shown relative to it; anything else is shown as reported.
 export function displayPath(file, root) {
   const text = String(file ?? '');
@@ -64,6 +82,8 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
   const steps = new Map();
   const thoughts = new Map();
   const thinkingBlocks = new Map();
+  const plans = new Map();
+  let claudePlan = null;
   const add = entry => {
     if (state.entries.length >= MAX_ENTRIES) { state.truncated = true; return null; }
     state.entries.push(entry);
@@ -122,6 +142,15 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
           else add({ kind: 'text', text: clip(block.text, MAX_TEXT) });
           updated = true;
         } else if (block.type === 'tool_use') {
+          if (block.name === 'TodoWrite') {
+            const normalized = normalizePlan(block.input);
+            if (normalized) {
+              if (!claudePlan) claudePlan = add(normalized);
+              else Object.assign(claudePlan, normalized);
+              if (claudePlan) updated = true;
+            }
+            continue;
+          }
           const { file, ...tool } = claudeTool(block.name, block.input || {}, root);
           const step = add({ kind: 'step', ...tool, detail: clip(tool.detail, MAX_DETAIL), status: 'running' });
           if (step) steps.set(block.id, { step, file });
@@ -159,6 +188,21 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
       entry.text = boundedText(item.text);
       return true;
     }
+    if (item.type === 'plan') {
+      const normalized = normalizePlan(item);
+      if (!normalized) return false;
+      let entry = item.id ? plans.get(item.id) : null;
+      if (!entry) {
+        entry = add(normalized);
+        if (!entry) return false;
+        if (item.id) plans.set(item.id, entry);
+      } else {
+        delete entry.items;
+        delete entry.text;
+        Object.assign(entry, normalized);
+      }
+      return true;
+    }
     if (item.type === 'agent_message') {
       if (event.type !== 'item.completed' || !item.text?.trim()) return false;
       return Boolean(add({ kind: 'text', text: clip(item.text.trim(), MAX_TEXT) }));
@@ -180,7 +224,7 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     } else if (item.type === 'error') {
       fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
       status = 'failed';
-    } else return false; // plan items are not shown
+    } else return false;
     let step = steps.get(item.id)?.step;
     if (!step) {
       step = add({ kind: 'step' });
@@ -207,9 +251,19 @@ export function finalizeActivity(state) {
   if (!state) return null;
   const entries = state.entries.map(({ streaming, ...entry }) => entry);
   while (entries.at(-1)?.kind === 'text') entries.pop();
-  const kept = entries.slice(-SAVED_ENTRIES).map(entry => ['text', 'thinking'].includes(entry.kind)
-    ? { kind: entry.kind, text: clip(entry.text, entry.kind === 'thinking' ? SAVED_THINKING : SAVED_TEXT) }
-    : { ...entry, status: entry.status === 'running' ? 'stopped' : entry.status, ...(entry.output ? { output: tail(entry.output, SAVED_OUTPUT) } : {}) });
+  const kept = entries.slice(-SAVED_ENTRIES).map(entry => {
+    if (entry.kind === 'plan') {
+      return {
+        kind: 'plan',
+        ...(Array.isArray(entry.items) && entry.items.length ? { items: entry.items.slice(0, 30).map(item => ({ text: clip(item.text, MAX_DETAIL), status: item.status })) } : {}),
+        ...(entry.text ? { text: clip(entry.text, SAVED_TEXT) } : {}),
+      };
+    }
+    if (['text', 'thinking'].includes(entry.kind)) {
+      return { kind: entry.kind, text: clip(entry.text, entry.kind === 'thinking' ? SAVED_THINKING : SAVED_TEXT) };
+    }
+    return { ...entry, status: entry.status === 'running' ? 'stopped' : entry.status, ...(entry.output ? { output: tail(entry.output, SAVED_OUTPUT) } : {}) };
+  });
   return {
     entries: kept,
     changedFiles: [...state.changedFiles],
