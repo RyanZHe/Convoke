@@ -7,7 +7,7 @@ import { createAttachmentStore } from '../src/attachments.js';
 import { addMessage, Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import { createProviderHub } from '../src/provider-hub.js';
-import { discussionMentions, isPass, readDiscussionDecision, restoreDiscussionRooms, runDiscussion } from '../src/discussion.js';
+import { discussionMentions, isPass, readDiscussionDecision, readNoveltyClaim, restoreDiscussionRooms, runDiscussion } from '../src/discussion.js';
 
 const agents = ids => ids.map(id => ({ id, name: id }));
 
@@ -140,6 +140,35 @@ test('decision markers must be standalone, outside code, and at the end of a rep
     assert.deepEqual(readDiscussionDecision(value), { content: value });
   }
   assert.equal(readDiscussionDecision(`Agreed.\n<!--room-decision: ${'x'.repeat(501)}-->`).decision, '');
+});
+
+test('a reply that names nothing new is a pass unless the agent was mentioned', () => {
+  assert.deepEqual(readNoveltyClaim('<!--new: bypassing the cache still reproduces it-->\nI bypassed the cache and still reproduced it.'),
+    { content: 'I bypassed the cache and still reproduced it.', novelty: 'bypassing the cache still reproduces it' });
+  for (const claim of ['none', 'Nothing new.', 'n/a', '']) {
+    const reply = `<!--new: ${claim}-->\nAgreed, the cache may be stale.`;
+    assert.equal(isPass(readNoveltyClaim(reply).content), true, claim);
+    assert.deepEqual(readNoveltyClaim(reply, { mentioned: true }), { content: 'Agreed, the cache may be stale.' });
+  }
+  // Without the line, or with it anywhere but first, the reply is kept as written.
+  for (const value of ['Agreed, the cache may be stale.', 'Agreed.\n<!--new: none-->', '```\n<!--new: none-->\n```']) {
+    assert.deepEqual(readNoveltyClaim(value), { content: value });
+  }
+});
+
+test('Discuss suppresses replies that name nothing new and records what the others add', async t => {
+  const replies = {
+    codex: '<!--new: none-->\nWe might be serving outdated cached data.',
+    claude: '<!--new: bypassing the cache made the bug disappear-->\nI bypassed the cache and the problem disappeared.\n<!--room-decision: The stale cache causes the bug.-->',
+  };
+  const { calls, store, post } = await server(t, (options, all) => all.filter(call => call.runtime.id === options.runtime.id).length === 1 ? replies[options.runtime.id] : '[pass]');
+  const result = await post({ body: 'The cache may be stale. Thoughts?', mode: 'discuss', compareRuntimeIds: ['codex', 'claude'] });
+  assert.equal(result.status, 200);
+  assert.match(calls[0].messages[0].content, /<!--new: /);
+  const answers = store.data.messages.slice(1).filter(message => message.kind === 'message');
+  assert.deepEqual(answers.map(message => [message.senderId, message.body, message.novelty]),
+    [['local:claude', 'I bypassed the cache and the problem disappeared.', 'bypassing the cache made the bug disappear']]);
+  assert.equal(store.data.conversations[0].discussion.notes, '- The stale cache causes the bug.');
 });
 
 test('Discuss stores notes, roster and isolated provider checkpoints across a restart', async t => {

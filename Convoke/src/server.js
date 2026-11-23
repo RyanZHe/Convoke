@@ -11,7 +11,7 @@ import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setC
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
-import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, appendDiscussionDecision } from './discussion.js';
+import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, readNoveltyClaim, appendDiscussionDecision } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { projectBase, createCandidate, checkCandidate, candidatePatch, reviewAction } from './git-review.js';
 import { validateProject } from './projects.js';
@@ -238,7 +238,8 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       } });
       // The avatar line is never part of the reply, whether or not avatars are showing.
       const { content, expression } = readAvatarExpression(raw.content, { self: runtime.id, mentions: Boolean(discussion) });
-      const result = { ...raw, ...(discussion ? readDiscussionDecision(content) : { content }) };
+      const claim = discussion ? readNoveltyClaim(content, { mentioned: discussion.mentioned }) : { content };
+      const result = { ...raw, ...claim, ...(discussion ? readDiscussionDecision(claim.content) : {}) };
       recordUsage(result.rateLimitEvents || []);
       // Native sessions track their own context. Independent modes keep the last prompt size.
       if (discussion && ['started', 'resumed'].includes(result.sessionMode)) {
@@ -281,7 +282,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     await runDiscussion({ store, roomId, turnId, participants, signal, operation,
       run: (runtime, messages, turn) => run(runtime, messages, null, 'discussion', turn),
       post: (runtime, content, result, replyToId) => {
-        const reply = addMessage(store.data, roomId, `local:${runtime.id}`, content, 'message', { ...metadata(result), replyToId, discussion: true });
+        const reply = addMessage(store.data, roomId, `local:${runtime.id}`, content, 'message', { ...metadata(result), replyToId, discussion: true, ...(result.novelty ? { novelty: result.novelty } : {}) });
         appendDiscussionDecision(room, result.decision);
         result.finishDiscussionTurn?.(reply.id);
         store.save();
