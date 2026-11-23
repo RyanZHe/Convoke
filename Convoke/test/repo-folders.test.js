@@ -110,11 +110,29 @@ test('attaching a repository files the conversation, and existing ones are backf
     const room = (await response.json()).state.conversations.find(c => c.id === 'test-room');
     assert.equal(room.folderId, old.folderId);
 
+    const create = body => fetch(base + '/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const folder = newFolder(store.data, 'My project chats');
+    const project = { path: dir, access: 'edit' };
+    const nested = await create({ title: 'New chat', autoTitle: true, folderId: folder.id, project });
+    assert.equal(nested.status, 201);
+    const { room: newChat, state } = await nested.json();
+    assert.equal(newChat.folderId, folder.id);
+    assert.equal(newChat.autoTitle, true);
+    assert.deepEqual(newChat.project, { path: fs.realpathSync.native(dir), access: 'edit' });
+    assert.ok(!state.messages.some(message => message.conversationId === newChat.id));
+    assert.deepEqual(new Store(filename).data.conversations.find(c => c.id === newChat.id), newChat);
+    const autoFiled = await create({ title: 'Repository chat', project });
+    assert.equal(autoFiled.status, 201);
+    assert.equal((await autoFiled.json()).room.folderId, old.folderId);
+    const count = store.data.conversations.length;
+    assert.equal((await create({ title: 'Invalid project', folderId: folder.id, project: { ...project, path: path.join(dir, 'missing') } })).status, 400);
+    assert.equal(store.data.conversations.length, count);
+
     // A folder that is not a repository leaves the conversation where it is.
     names.clear();
     assert.equal((await put('test-chat', { path: dir, access: 'read' })).status, 200);
     assert.equal(store.data.conversations.find(c => c.id === 'test-chat').folderId, undefined);
-    assert.equal(JSON.parse(fs.readFileSync(filename, 'utf8')).folders.length, 1);
+    assert.equal(JSON.parse(fs.readFileSync(filename, 'utf8')).folders.length, 2);
   } finally {
     await new Promise(resolve => app.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
