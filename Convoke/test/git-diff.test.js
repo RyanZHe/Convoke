@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core.js';
 import { parsePorcelainStatus, readGitDiff } from '../src/git-projects.js';
+import { reviewAction } from '../src/git-review.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
@@ -113,4 +114,102 @@ test('diff API reads the conversation project, and layout saves a right panel wi
     await new Promise(resolve => app.close(resolve));
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('project comparison isolates edits, synthesizes actual diffs and applies the reviewed candidate', async t => {
+  if (!hasGit) return t.skip('git not installed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-review-api-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.name', 'Test');
+  git(repo, 'config', 'user.email', 'test@example.com');
+  git(repo, 'commit', '--allow-empty', '-m', 'base');
+  const store = new Store(path.join(dir, 'state.json'));
+  store.data = seededData();
+  const room = store.data.conversations[0];
+  room.project = { path: repo, access: 'edit' };
+  const ids = ['codex', 'claude'];
+  const runs = [];
+  const app = createApp({ store, env: {},
+    detectRuntimesImpl: async () => ({ runtimes: ids.map(id => ({ id, name: id, enabled: true, installed: true, executablePath: id })) }),
+    discoverChatModelsImpl: async () => ({}),
+    runLocalAgentImpl: async options => {
+      if (!options.project) {
+        assert.match(options.messages[1].content, /\+combined/);
+        return { content: 'Implement combined answer', runtimeId: options.runtime.id };
+      }
+      runs.push(options);
+      const content = runs.length <= 2 ? options.runtime.id : 'combined';
+      fs.writeFileSync(path.join(options.project.path, 'answer.txt'), content + '\n');
+      return { content, runtimeId: options.runtime.id, runtimeName: options.runtime.id };
+    },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const url = 'http://127.0.0.1:' + app.address().port + '/api/conversations/test-room/';
+  const post = async (route, body) => {
+    const response = await fetch(url + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const result = await response.json();
+    assert.equal(response.ok, true, result.error);
+    return result;
+  };
+  await post('messages', { body: 'Implement answer', mode: 'compare', worktrees: true, compareRuntimeIds: ids });
+  assert.equal(runs.length, 2);
+  assert.notEqual(runs[0].project.path, runs[1].project.path);
+  assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+  await post('messages/' + room.worktrees[0].turnId + '/synthesize-compare', {});
+  assert.equal(runs.length, 3);
+  assert.match(runs[2].messages[1].content, /\+codex/);
+  assert.match(runs[2].messages[1].content, /\+claude/);
+  const synthesis = room.worktrees.find(item => item.label === 'synthesis');
+  const route = 'diff?candidate=' + synthesis.id;
+  await post(route, { action: 'stage', file: 'answer.txt' });
+  await post(route, { action: 'unstage', file: 'answer.txt' });
+  await post(route, { action: 'stage-all' });
+  const remote = path.join(dir, 'upstream.git');
+  git(dir, 'init', '--bare', remote);
+  git(repo, 'remote', 'add', 'origin', remote);
+  await post(route, { action: 'commit-push', message: '  ', expectedBranch: synthesis.branch });
+  assert.equal(git(remote, 'log', '-1', '--format=%s', synthesis.branch).toString().trim(), 'Implement combined answer');
+  await post(route, { action: 'merge' });
+  assert.equal(fs.readFileSync(path.join(repo, 'answer.txt'), 'utf8').trimEnd(), 'combined');
+  assert.match(git(repo, 'diff', '--cached').toString(), /\+combined/);
+  const failedMerge = await fetch(url + route, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'merge' }) });
+  assert.equal(failedMerge.ok, false);
+  await post('diff', { action: 'revert', file: 'answer.txt' });
+  assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+});
+
+
+test('publishing default-branch commits uses a separate remote review branch and reuses an open PR', async t => {
+  if (!hasGit) return t.skip('git not installed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-review-publish-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const remote = path.join(dir, 'upstream.git');
+  const repo = path.join(dir, 'repo');
+  git(dir, 'init', '--bare', '-b', 'main', remote);
+  git(dir, 'init', '-b', 'main', repo);
+  git(repo, 'commit', '--allow-empty', '-m', 'initial');
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', 'origin', 'main');
+  const original = git(remote, 'rev-parse', 'main').toString();
+  git(repo, 'commit', '--allow-empty', '-m', 'review me');
+  const pr = 'https://github.com/example/repo/pull/1';
+  let creates = 0;
+  const ghImpl = async (_, args) => {
+    if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' }, url: 'https://github.com/example/repo' });
+    if (args[1] === 'list') return JSON.stringify(creates ? [{ url: pr }] : []);
+    assert.deepEqual(args.slice(0, 2), ['pr', 'create']);
+    assert.match(args[args.indexOf('--head') + 1], /^convoke\/review-/);
+    creates++;
+    return pr;
+  };
+  const project = { path: repo, access: 'edit' };
+  await assert.rejects(reviewAction({ ...project, access: 'read' }, null, { action: 'pr' }, { ghImpl }), /edit access/);
+  for (let i = 0; i < 2; i++) assert.equal(await reviewAction(project, null, { action: 'pr' }, { ghImpl }), pr);
+  assert.equal(creates, 1);
+  assert.equal(git(remote, 'rev-parse', 'main').toString(), original);
+  assert.match(git(remote, 'branch', '--list').toString(), /convoke\/review-/);
 });

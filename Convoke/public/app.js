@@ -353,7 +353,8 @@ function syncDiff() {
   if (running && !diffPoll) diffPoll = setInterval(() => { if (diffVisible()) loadDiff({ quiet: true }); }, DIFF_POLL_MS);
   if (!running && diffPoll) { clearInterval(diffPoll); diffPoll = null; }
   if (!visible) { diffKey = ''; return; }
-  const key = JSON.stringify([selected?.id, selected?.draft ? draftProject?.path : selected?.project?.path, running]);
+  if (selected && !selected.worktrees?.some(tree => tree.id === selectedTrees.get(selected.id) && tree.source === selected.project?.path)) selectedTrees.delete(selected.id);
+  const key = JSON.stringify([selected?.id, selected?.project?.access, selected?.worktrees?.length, selected?.draft ? draftProject?.path : selected?.project?.path, running]);
   if (key === diffKey) return;
   diffKey = key;
   loadDiff();
@@ -362,6 +363,10 @@ function diffMessage(text) {
   $('diffSummary').textContent = '';
   const body = $('diffBody'); body.replaceChildren();
   child(body, 'p', 'project-empty diff-empty', text);
+}
+const selectedTrees = new Map();
+function reviewUrl(id, treeId) {
+  return '/api/conversations/' + encodeURIComponent(id) + '/diff' + (treeId ? '?candidate=' + encodeURIComponent(treeId) : '');
 }
 async function loadDiff({ quiet = false } = {}) {
   const selected = room();
@@ -375,7 +380,7 @@ async function loadDiff({ quiet = false } = {}) {
     if (diffShownFor !== selected.id) { diffShownFor = null; diffMessage('Reading changes…'); }
   }
   try {
-    const result = await request(`/api/conversations/${encodeURIComponent(selected.id)}/diff`);
+    const result = await request(reviewUrl(selected.id, selectedTrees.get(selected.id)));
     if (generation !== diffGeneration || room()?.id !== selected.id) return;
     renderDiff(result);
     diffShownFor = selected.id;
@@ -421,6 +426,85 @@ function renderDiff(result) {
   const body = $('diffBody');
   if (!result.repo) return diffMessage('This project folder is not a Git repository.');
   const summary = $('diffSummary'); summary.replaceChildren();
+  const conversation = room();
+  const id = conversation.id;
+  const treeId = selectedTrees.get(id);
+  const tree = result.candidates?.find(item => item.id === treeId);
+  const busy = roomBusy(id);
+  const edits = conversation.project?.access === 'edit';
+  const button = (parent, label, callback) => {
+    const el = child(parent, 'button', 'secondary-button', label);
+    el.type = 'button'; el.disabled = busy;
+    el.onclick = callback;
+    return el;
+  };
+  const reviewRequest = (action, file, message) => request(reviewUrl(id, treeId), {
+    method: 'POST', body: JSON.stringify({ action, file, message, expectedBranch: result.branch, projectPath: conversation.project.path }),
+  });
+  const action = async (action, file, message) => {
+    try {
+      const response = await reviewRequest(action, file, message);
+      if (action === 'pr' && /^https:\/\//.test(response.message || '')) {
+        toast(response.message, { actionLabel: 'Copy PR link', onAction: () => navigator.clipboard.writeText(response.message).catch(() => toast(response.message)) });
+      } else toast(response.message || 'Git action completed.');
+    } catch (error) { toast(error.message); }
+    finally { if (room()?.id === id) await loadDiff(); }
+  };
+  function confirmAction(title, detail, input, accept, { commit = false, confirmLabel = 'Confirm' } = {}) {
+    const dialog = $('reviewDialog');
+    const field = $('reviewInput');
+    $('reviewTitle').textContent = title;
+    $('reviewDetail').textContent = detail;
+    $('reviewField').hidden = !input;
+    $('reviewInputLabel').textContent = commit ? 'Commit message' : 'Comment';
+    $('reviewConfirm').textContent = confirmLabel;
+    field.value = '';
+    field.placeholder = commit ? 'Leave blank to generate a message' : '';
+    dialog.returnValue = '';
+    dialog.onclose = () => {
+      const text = $('reviewInput').value.trim();
+      if (dialog.returnValue === 'accept' && (!input || commit || text)) accept(text);
+    };
+    dialog.showModal();
+    if (input) $('reviewInput').focus();
+  }
+  if (result.candidates?.length) {
+    const picker = child(summary, 'select', 'review-target');
+    picker.setAttribute('aria-label', 'Review worktree');
+    picker.add(new Option('Attached project', ''));
+    for (const item of result.candidates) {
+      const prompt = state.messages.find(message => message.id === item.turnId)?.body || item.turnId;
+      picker.add(new Option((chatRuntimeNames[item.label] || 'Synthesis') + ' / ' + prompt.slice(0, 48), item.id));
+    }
+    picker.value = treeId || '';
+    picker.onchange = () => { selectedTrees.set(id, picker.value); loadDiff(); };
+    if (tree) {
+      button(summary, 'Compare diffs', async () => {
+        const group = result.candidates.filter(item => item.turnId === tree.turnId);
+        try {
+          const patches = await Promise.all(group.map(item => request(reviewUrl(id, item.id))));
+          if (room()?.id !== id || selectedTrees.get(id) !== treeId) return;
+          body.replaceChildren();
+          const columns = child(body, 'div', 'review-columns');
+          patches.forEach((patch, i) => {
+            const col = child(columns, 'section', '');
+            child(col, 'strong', '', group[i].label);
+            child(col, 'pre', '', patch.patch || 'No changes from base.');
+          });
+        } catch (error) { toast(error.message); }
+      });
+      if (edits && result.patch) button(summary, 'Merge this one', () => confirmAction('Apply candidate changes?', 'Stage the complete candidate diff in the attached project.', false, () => action('merge')));
+    }
+  }
+  if (edits) {
+    if (result.files.some(f => f.worktree !== ' ')) button(summary, 'Stage all', () => action('stage-all'));
+    if (result.files.some(f => ![' ', '?'].includes(f.index))) {
+      button(summary, 'Commit staged', () => confirmAction('Commit staged changes', result.branch, true, msg => action('commit', null, msg), { commit: true, confirmLabel: 'Commit' }));
+      if (result.branch) button(summary, 'Commit and push', () => confirmAction('Commit and push staged changes?', 'Publish to origin/' + result.branch + '.', true, msg => action('commit-push', null, msg), { commit: true, confirmLabel: 'Commit and push' }));
+    }
+    if (result.branch) button(summary, 'Push branch', () => confirmAction('Push branch?', 'Publish local commits to origin/' + result.branch + '.', false, () => action('push')));
+    if (result.branch) button(summary, 'Open PR', () => confirmAction('Publish branch and open PR?', 'Publish commits from ' + result.branch + ' to origin and open a GitHub pull request. On the default branch, Convoke publishes a separate review branch.', false, () => action('pr')));
+  }
   if (result.branch) child(summary, 'span', 'diff-branch', result.branch).title = result.root || '';
   if (!result.files.length) {
     body.replaceChildren(); child(body, 'p', 'project-empty diff-empty', 'No uncommitted changes.');
@@ -450,15 +534,33 @@ function renderDiff(result) {
     if (slash >= 0) child(name, 'span', 'diff-file-dir', file.path.slice(0, slash));
     name.title = file.from ? `${file.from} → ${file.path}` : file.path;
     if (chunk) { child(head, 'span', 'diff-added', `+${chunk.added}`); child(head, 'span', 'diff-removed', `−${chunk.removed}`); }
+    if (edits) {
+      const actions = child(details, 'div', 'review-actions');
+      if (file.worktree !== ' ') button(actions, 'Stage', () => action('stage', file.path));
+      if (![' ', '?'].includes(file.index)) button(actions, 'Unstage', () => action('unstage', file.path));
+      button(actions, 'Revert', () => confirmAction('Discard changes?', 'Discard staged and unstaged changes to ' + file.path, false, () => action('revert', file.path)));
+    }
     const content = child(details, 'div', 'diff-lines');
     if (!chunk) { child(content, 'div', 'diff-line meta', file.index === '?' ? 'Preview not available.' : 'No text changes.'); continue; }
     const fill = () => {
       if (content.childElementCount) return;
       const fragment = document.createDocumentFragment();
+      let before = 0, after = 0;
       for (const line of chunk.lines) {
         if (DIFF_META.test(line)) continue;
         const cls = line.startsWith('@@') ? 'hunk' : line.startsWith('+') ? 'add' : line.startsWith('-') ? 'del' : line.startsWith(' ') ? 'context' : 'meta';
-        fragment.append(elem('div', `diff-line ${cls}`, line || ' '));
+        const row = elem('div', `diff-line ${cls}`, line || ' ');
+        const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+        if (hunk) { before = Number(hunk[1]); after = Number(hunk[2]); }
+        if (['add', 'del', 'context'].includes(cls)) {
+          const location = file.path + ':' + (cls === 'del' ? before + ' (removed)' : after);
+          if (cls !== 'add') before++;
+          if (cls !== 'del') after++;
+          const agent = tree?.runtimeId || (PROJECT_AGENTS.includes(resolvedRuntime()?.id) ? resolvedRuntime().id : PROJECT_AGENTS.find(key => chatRuntimes.some(r => r.id === key && r.enabled)));
+          if (agent) button(row, 'Comment', () => confirmAction('Send line comment to ' + agent, location + ' ' + line, true, msg =>
+            runPromptRequest(id, '/api/conversations/' + id + '/messages', { body: location + '\n' + line + '\n\n' + msg, mode: 'ask', runtimeId: agent, ...(tree ? { reviewTree: treeId } : {}) })));
+        }
+        fragment.append(row);
       }
       content.append(fragment);
     };
@@ -786,7 +888,7 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-web-search')); if (
 const webSearchOn = () => webSearchSelections[room()?.id] === true;
 // Which agents in the current mode would search: the resolved agent, or every supporting agent in a comparison.
 function webSearchTargets() {
-  const ids = multiAgent() ? compareAgentIds() : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
+  const ids = multiAgent() ? compareAgentIds() : currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : [resolvedRuntime()?.id].filter(Boolean);
   return { supported: ids.filter(id => WEB_SEARCH_AGENTS.includes(id)), unsupported: ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)) };
 }
 function renderWebSearchToggle() {
@@ -971,7 +1073,7 @@ function renderSinglePicker() {
 // fullest of their agents, measured on the last prompt each mode sent.
 function renderConversationContext() {
   const id = currentMode === 'ask' ? resolvedRuntime()?.id : null;
-  const ids = currentMode === 'ask' ? (id ? [id] : []) : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : compareAgentIds();
+  const ids = currentMode === 'ask' ? (id ? [id] : []) : currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : compareAgentIds();
   renderContextMeter($('contextMeter'), { state, roomId: room()?.id, mode: currentMode, ids, focusId: id, names: chatRuntimeNames });
 }
 function saveChatModel(model) {
@@ -1007,7 +1109,14 @@ $('chatCustomModel').addEventListener('change', () => {
   if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
   saveChatModel(value);
 });
+function worktreeMode() {
+  return Boolean(room()?.project && currentMode !== 'ask' && $('useWorktrees').checked);
+}
+function enabledGroupRuntimes() {
+  return chatRuntimes.filter(runtime => runtime.enabled && (!worktreeMode() || PROJECT_AGENTS.includes(runtime.id)));
+}
 function compareAgentIds() {
+  if (worktreeMode()) return enabledGroupRuntimes().map(runtime => runtime.id);
   const saved = compareSelections[room().id] ?? room().compareSettings?.runtimeIds;
   return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : chatRuntimes.filter(r => r.enabled).map(r => r.id);
 }
@@ -1127,12 +1236,12 @@ function renderCompareAgents() {
     }
     if (id === 'cursor-agent' && runtime?.transport !== 'native') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
-    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.disabled = isBusy;
+    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = isBusy;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from comparison`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
     if (reopen === id) { identity.showPopover(); positionComparePopover(identity); }
   }
-  const available = chatRuntimes.filter(r => r.enabled && !ids.includes(r.id));
+  const available = enabledGroupRuntimes().filter(r => !ids.includes(r.id));
   const picker = $('compareAddAgent'); picker.replaceChildren();
   const placeholder = child(picker, 'option', '', available.length ? '+ Add agent…' : 'All available agents added'); placeholder.value = '';
   for (const runtime of available) { const option = child(picker, 'option', '', chatRuntimeNames[runtime.id]); option.value = runtime.id; }
@@ -1140,7 +1249,7 @@ function renderCompareAgents() {
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
-  $('compareAgentHint').textContent = missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  $('compareAgentHint').textContent = worktreeMode() && ids.length < 2 ? 'Enable Codex and Claude in Settings to use worktrees.' : missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
   $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
   syncSendButton();
@@ -1976,7 +2085,7 @@ whenHighlighterReady().then(() => { highlightRevision++; if (state && room()) re
 function renderInspector() {
   const participants = $('participants'); participants.replaceChildren();
   const comparing = multiAgent();
-  const ids = currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : comparing ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
+  const ids = currentMode === 'fusion' ? enabledGroupRuntimes().map(r => r.id) : comparing ? compareAgentIds() : [resolvedRuntime()?.id].filter(Boolean);
   for (const id of ids) {
     const agent = chatRuntimes.find(r => r.id === id);
     if (!agent) continue;
@@ -2032,7 +2141,7 @@ function renderModes() {
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   const hints = { ask: 'Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: `Group chat · Agents reply when they have something to add · ${compareAgentIds().map(id => '@' + MENTION_ALIASES[id]).join(', ')} or @all requires a reply` };
   $('draft').placeholder = currentMode === 'discuss' ? 'Message the group… @mention an agent to require a reply' : 'Message your agent…';
-  const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : ' · Project folder not used in this mode' : '';
+  const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : $('useWorktrees').checked ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   if (currentMode !== 'discuss') mentionController?.close();
   renderCompareAgents();
@@ -2046,6 +2155,7 @@ function renderProject() {
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${project.access}` : ''}`;
   chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude work inside a folder on this computer.';
+  $('worktreeOption').hidden = !project || currentMode === 'ask';
   chip.disabled = isBusy;
   const panel = $('projectPanel'); panel.replaceChildren();
   if (!project) {
@@ -2098,6 +2208,7 @@ function openProjectDialog() {
   $('projectPath').focus();
 }
 $('projectChip').onclick = openProjectDialog;
+$('useWorktrees').onchange = () => render();
 $('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog').close();
 $('projectSourceLocal').onclick = () => { setProjectSource('local'); $('projectPath').focus(); };
 $('projectSourceGit').onclick = () => { setProjectSource('git'); $('projectGitUrl').focus(); };
@@ -2843,7 +2954,8 @@ $('composerForm').addEventListener('submit', async event => {
   if (multi && (compareRuntimeIds.length < 2 || compareRuntimeIds.some(id => !chatRuntimes.find(r => r.id === id)?.enabled))) { renderCompareAgents(); return; }
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
-  const payload = { body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  const worktrees = worktreeMode();
+  const payload = { ...(worktrees ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
   if (roomBusy(selected.id)) {
     const queue = messageQueues.get(selected.id) || [];
     queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
@@ -2991,7 +3103,9 @@ function continueWithAgent(msg) {
 async function continueDiscussion() {
   const source = room();
   if (!source || source.draft || roomBusy(source.id) || source.archivedAt) return;
-  const ids = compareAgentIds();
+  const lastTurn = state.messages.findLast(item => item.conversationId === source.id && item.senderId === 'you' && item.mode === 'discuss');
+  const worktrees = Boolean(lastTurn?.requestOptions?.worktrees);
+  const ids = worktrees ? lastTurn.requestOptions.compareRuntimeIds || PROJECT_AGENTS : compareAgentIds();
   if (ids.length < 2 || ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled)) {
     toast('Select at least two enabled agents to continue the discussion.');
     return;
@@ -2999,7 +3113,7 @@ async function continueDiscussion() {
   const compareModels = Object.fromEntries(ids.map(id => [id, compareModel(id)]));
   const compareEfforts = Object.fromEntries(ids.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id)]));
   const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
-  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages`, { body: 'Continue the discussion.', mode: 'discuss', webSearch, compareRuntimeIds: ids, compareModels, compareEfforts }, { label: 'Continuing the discussion…' });
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages`, { body: 'Continue the discussion.', mode: 'discuss', worktrees, webSearch, compareRuntimeIds: ids, compareModels, compareEfforts }, { label: 'Continuing the discussion…' });
 }
 async function toggleReaction(messageId, emoji) {
   const msg = state?.messages?.find(item => item.id === messageId);

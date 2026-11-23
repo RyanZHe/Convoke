@@ -167,11 +167,15 @@ export async function readGitDiff(folder, { execFileImpl = execFileAsync, readFi
     const absolute = path.resolve(top, file.path);
     if (path.relative(top, absolute).startsWith('..')) continue;
     try {
+      const stat = await fs.promises.lstat(absolute);
+      if (!stat.isFile()) continue;
+      if (stat.size > MAX_UNTRACKED_PREVIEW_BYTES) { diff += `diff --git a/${file.path} b/${file.path}\nBinary or large file not shown\n`; continue; }
       const buffer = await readFileImpl(absolute);
       if (buffer.length > MAX_UNTRACKED_PREVIEW_BYTES || buffer.includes(0)) { diff += `diff --git a/${file.path} b/${file.path}\nnew file mode 100644\nBinary or large file not shown\n`; continue; }
       diff += untrackedPatch(file.path, buffer.toString('utf8'));
     } catch { /* The file vanished or is unreadable; it still appears in the file list. */ }
   }
   if (diff.length > MAX_DIFF_BYTES) { diff = diff.slice(0, MAX_DIFF_BYTES); truncated = true; }
-  return { repo: true, root: top, branch: branch && branch !== 'HEAD' ? branch : null, files, diff, truncated };
+  const branchName = hasHead ? (branch === 'HEAD' ? null : branch) : await gitOutput(execFileImpl, folder, ['symbolic-ref', '--short', 'HEAD']);
+  return { repo: true, root: top, branch: branchName, files, diff, truncated };
 }
