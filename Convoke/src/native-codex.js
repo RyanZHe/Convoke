@@ -76,7 +76,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
     },
     async sendTurn(options) {
       const tracker = createActivityTracker('codex', { root: options.project?.path }); options.onActivity?.(tracker.state);
-      let threadId, turnId, content = '', usage, previousUsageTotal, model = options.runtime.model || null;
+      let threadId, turnId, content = '', usage, context = null, previousUsageTotal, model = options.runtime.model || null;
       const items = new Map();
       let resolveTurn, rejectTurn;
       const completion = new Promise((resolve, reject) => { resolveTurn = resolve; rejectTurn = reject; });
@@ -118,6 +118,8 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
               }
             } else usage = { ...last };
             previousUsageTotal = report?.total;
+            // The latest response's full prompt plus its answer is what the thread now carries.
+            if (Number.isFinite(last.totalTokens)) context = { used: last.totalTokens, size: Number.isFinite(report?.modelContextWindow) ? report.modelContextWindow : null };
           }
         }
         else if (method === 'turn/completed') { if (params.turn?.status === 'completed') resolveTurn(); else rejectTurn(new Error(params.turn?.error?.message || `Codex turn ${params.turn?.status || 'failed'}.`)); }
@@ -136,7 +138,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
         await completion;
         content ||= [...items].filter(([key]) => !key.startsWith('thinking:')).at(-1)?.[1] || '';
         if (!content.trim()) throw new Error('Codex returned no completed answer.');
-        return { content, model, usage: usage || null, sessionId: threadId, activity: finalizeActivity(tracker.state) };
+        return { content, model, usage: usage || null, context, sessionId: threadId, activity: finalizeActivity(tracker.state) };
       } finally { active.delete(rpc); await rpc.close(); }
     },
     async close() { await Promise.all([...active].map(rpc => rpc.close())); },

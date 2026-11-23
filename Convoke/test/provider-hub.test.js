@@ -213,3 +213,15 @@ test('provider hub preserves long replies up to 200k chars and queues extra runs
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('resumed sessions keep their context occupancy until memory is reset, with fresh-prompt sizes', async () => fixture(async ({ store, make }) => {
+  const hub = make({ codex: { async sendTurn(options) { return { content: 'Answer', sessionId: 'kept', model: 'gpt-x', context: { used: 1234, size: 8000 } }; }, async close() {} } });
+  const result = await hub.run({ runtime: runtime(), conversationId: 'test-chat', turnId: 'turn1', persistent: true, history: [user('turn1', 'Question')], messages });
+  assert.deepEqual(result.context, { used: 1234, size: 8000 });
+  assert.deepEqual({ ...store.data.providerSessions['test-chat'].codex.context, updatedAt: null }, { used: 1234, size: 8000, model: 'gpt-x', updatedAt: null });
+  store.data.freshContext = { 'test-chat': { compare: { codex: { used: 1 } } }, other: { compare: { codex: { used: 2 } } } };
+  await hub.reset('test-chat');
+  assert.equal(store.data.providerSessions['test-chat'], undefined);
+  assert.deepEqual(store.data.freshContext, { other: { compare: { codex: { used: 2 } } } });
+  await hub.close();
+}));

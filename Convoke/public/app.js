@@ -2,6 +2,7 @@ import { enhanceMessage, renderStarred, renderReactionBar, openCopyFormatMenu, c
 import { updateScrollTimeline } from './scroll-indicator.js';
 import { usagePacing } from './usage-pacing.js';
 import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usage.js';
+import { renderContextMeter } from './context-meter.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
 import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory } from './model-presets.js';
@@ -964,7 +965,14 @@ function renderSinglePicker() {
     ? `${autoRoute() || chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
   if (runtime?.capabilities && runtime.enabled && !projectBlocked()) $('chatRuntimeHint').textContent += runtime.capabilities.persistentSessions ? ' - Ask remembers this conversation' : ' - Fresh session each reply';
-  renderModelSlider();
+  renderModelSlider();  renderConversationContext();
+}
+// Ask follows the chosen agent's session. Compare, Synthesize and Discuss show the
+// fullest of their agents, measured on the last prompt each mode sent.
+function renderConversationContext() {
+  const id = currentMode === 'ask' ? resolvedRuntime()?.id : null;
+  const ids = currentMode === 'ask' ? (id ? [id] : []) : currentMode === 'fusion' ? chatRuntimes.filter(r => r.enabled).map(r => r.id) : compareAgentIds();
+  renderContextMeter($('contextMeter'), { state, roomId: room()?.id, mode: currentMode, ids, focusId: id, names: chatRuntimeNames });
 }
 function saveChatModel(model) {
   const id = resolvedRuntime()?.id; const roomId = room()?.id; if (!id || !roomId) return;
@@ -1141,20 +1149,29 @@ function renderCompareAgents() {
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !roomBusy()) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
+const AVATAR_ICONS = {
+  you: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>',
+  fusion: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z"/></svg>',
+  model: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 12l8 9 8-9-8-9Z"/></svg>',
+  system: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 9v3"/><path d="M12 15h.01"/></svg>',
+};
 function createAvatar(id, fallbackText) {
   const company = agentCompany(id);
   const isYou = id === 'you';
   const isFusion = id === 'fusion';
   const isModel = /^(model|local):/.test(id) || Boolean(company) || Object.hasOwn(chatRuntimeNames, id);
-  const node = elem('div', `agent-avatar avatar-${isYou ? 'you' : isFusion ? 'fusion' : isModel ? 'model' : 'system'}`);
+  const role = isYou ? 'you' : isFusion ? 'fusion' : isModel ? 'model' : 'system';
+  const node = elem('div', `agent-avatar avatar-${role}`);
   if (company) {
     const icon = child(node, 'img', 'company-icon');
     icon.alt = '';
     icon.setAttribute('aria-hidden', 'true');
     icon.dataset.company = company;
     icon.src = `/icons/${company}.svg`;
+  } else if (fallbackText) {
+    node.textContent = fallbackText;
   } else {
-    node.textContent = fallbackText || (isYou ? 'Y' : isFusion ? '✧' : isModel ? '◈' : '●');
+    node.innerHTML = AVATAR_ICONS[role];
   }
   return node;
 }
@@ -1449,19 +1466,21 @@ function renderNavigation() {
     badge.setAttribute('aria-hidden', 'true');
     child(summary, 'span', 'item-name', folder.name);
     const actions = child(summary, 'span', 'nav-folder-actions');
-    const rename = child(actions, 'button', 'icon-button nav-folder-action', '✎');
+    const rename = child(actions, 'button', 'icon-button nav-folder-action');
     rename.type = 'button';
     rename.title = 'Rename folder';
     rename.setAttribute('aria-label', 'Rename folder');
+    rename.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
     rename.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
       openRenameFolder(folder);
     };
-    const remove = child(actions, 'button', 'icon-button nav-folder-action', '×');
+    const remove = child(actions, 'button', 'icon-button nav-folder-action');
     remove.type = 'button';
     remove.title = 'Delete folder';
     remove.setAttribute('aria-label', 'Delete folder');
+    remove.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
     remove.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
@@ -1479,7 +1498,9 @@ function renderNavigation() {
     const button = child(archiveList, 'button', 'nav-item' + (c.id === currentRoomId ? ' active' : '') + (c.pinnedAt ? ' pinned' : ''));
     button.dataset.roomId = c.id;
     button.title = c.title;
-    child(button, 'span', 'nav-icon', '▤');
+    const archiveIcon = child(button, 'span', 'nav-icon');
+    archiveIcon.setAttribute('aria-hidden', 'true');
+    archiveIcon.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/></svg>';
     if (c.pinnedAt) button.append(navPinMark());
     child(button, 'span', 'item-name', c.title);
     button.onclick = () => setRoom(c.id);
@@ -1505,7 +1526,14 @@ const accessLabel = project => project?.access === 'edit' ? 'Can edit' : 'Read-o
 // Ask runs in the folder; Compare and Synthesize stay conversational.
 const projectApplies = () => Boolean(room()?.project) && currentMode === 'ask';
 const projectBlocked = () => projectApplies() && Boolean(resolvedRuntime()) && !PROJECT_AGENTS.includes(resolvedRuntime().id);
-const STEP_ICONS = { command: '❯', read: '◇', edit: '✎', search: '⌕', web: '◍', tool: '⚙' };
+const STEP_ICONS = {
+  command: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
+  read: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  search: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
+  web: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></svg>',
+  tool: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>',
+};
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 const thinkingTraceOpen = new Map();
 const activityStepOpen = new Map();
@@ -1550,7 +1578,9 @@ function activityList(parent, entries, { live = false, keyPrefix = '' } = {}) {
     const hasOutput = Boolean(entry.output);
     const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
     const row = child(step, hasOutput ? 'summary' : 'div', 'activity-row');
-    child(row, 'span', 'activity-icon', STEP_ICONS[entry.action] || STEP_ICONS.tool).setAttribute('aria-hidden', 'true');
+    const stepIcon = child(row, 'span', 'activity-icon');
+    stepIcon.setAttribute('aria-hidden', 'true');
+    stepIcon.innerHTML = STEP_ICONS[entry.action] || STEP_ICONS.tool;
     child(row, 'span', 'activity-label', entry.label);
     if (entry.detail) child(row, 'code', 'activity-detail', entry.detail).title = entry.detail;
     child(row, 'span', 'activity-status', (STEP_STATUS[entry.status] || entry.status) + (entry.status === 'failed' && Number.isInteger(entry.exitCode) ? ` · exit ${entry.exitCode}` : ''));
@@ -2373,6 +2403,7 @@ function syncOperationState() {
   }
   syncElapsedTicker();
 }
+const SEND_ICON = '<span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>';
 function syncSendButton() {
   const selected = room();
   const running = roomBusy(selected?.id);
@@ -2385,19 +2416,19 @@ function syncSendButton() {
   if (running && !interject) {
     if (hasComposerContent() && !blocked) {
       button.disabled = false;
-      button.innerHTML = 'Queue <span>&#8599;</span>';
+      button.innerHTML = `Queue ${SEND_ICON}`;
       button.classList.add('is-queue');
       button.title = 'Queue this message to send when the current reply finishes';
     } else {
       button.disabled = true;
-      button.innerHTML = 'Send <span>&#8599;</span>';
+      button.innerHTML = `Send ${SEND_ICON}`;
       button.classList.remove('is-queue');
       button.title = '';
     }
     return;
   }
   button.disabled = blocked;
-  button.innerHTML = 'Send <span>&#8599;</span>';
+  button.innerHTML = `Send ${SEND_ICON}`;
   button.classList.remove('is-queue');
   button.title = '';
 }
@@ -3794,6 +3825,10 @@ function updateJumpButton() {
     const composeArea = document.querySelector('.compose-area');
     if (composeArea) $('jumpLatest').style.bottom = `${Math.max(96, composeArea.offsetHeight + 14)}px`;
   }
+}
+if (typeof ResizeObserver !== 'undefined') {
+  const composeArea = document.querySelector('.compose-area');
+  if (composeArea) new ResizeObserver(() => { if (!$('jumpLatest').hidden) updateJumpButton(); }).observe(composeArea);
 }
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });

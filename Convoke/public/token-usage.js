@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
 const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(value || 0) < 0.01 ? 5 : 2 }).format(value || 0);
-const providerInfo = id => ({ codex: { name: 'Codex', color: '#e8e8e8', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' } })[id] || { name: id || 'Unknown provider', color: '#aaa' };
+const providerInfo = id => ({ codex: { name: 'Codex', color: 'var(--usage-codex-color, #e4e0d8)', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' } })[id] || { name: id || 'Unknown provider', color: '#8a847a' };
 const tokenText = total => total?.records && total.unknownTokens === total.records ? 'Unavailable' : compact(total?.totalTokens) + (total?.unknownTokens ? ' + unknown' : '');
 const shortDate = date => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function node(parent, tag, text, className = '') {
@@ -74,7 +74,7 @@ function installReceipt() {
   const dialog = $('usageReceiptDialog'), status = $('usageReceiptStatus');
   $('openUsageReceipt').onclick = () => {
     const analytics = latest?.tokenAnalytics; if (!analytics) return;
-    const colors = id => { const color = providerInfo(id).color; return color === '#e8e8e8' || color === '#aaa' ? '#23201c' : color; };
+    const colors = id => { const color = providerInfo(id).color; return id === 'codex' || color.startsWith('var(') || color === '#e8e8e8' || color === '#aaa' || color === '#8a847a' ? '#23201c' : color; };
     drawReceipt($('usageReceiptCanvas'), receiptData(analytics, { period: $('tokenPeriod').value, provider: $('usageProvider').value, now: new Date(), providerName: id => providerInfo(id).name }), { colors });
     status.textContent = ''; dialog.showModal();
   };
@@ -193,7 +193,7 @@ function renderDashboard() {
 }
 function renderTokenTypes(period) {
   const bar = $('usageTokenBar'), legend = $('usageTokenLegend'); bar.replaceChildren(); legend.replaceChildren();
-  const types = [['Input', period.uncachedInputTokens || 0, '#8b8b8e'], ['Cache read', period.cachedInputTokens || 0, '#434346'], ['Cache write', period.cacheWriteTokens || 0, '#b3b3b6'], ['Output', period.outputTokens || 0, '#f0f0f0']];
+  const types = [['Input', period.uncachedInputTokens || 0, 'var(--usage-type-input, #9a948a)'], ['Cache read', period.cachedInputTokens || 0, 'var(--usage-type-cache-read, #57534c)'], ['Cache write', period.cacheWriteTokens || 0, 'var(--usage-type-cache-write, #c2bab0)'], ['Output', period.outputTokens || 0, 'var(--usage-type-output, #ece8e0)']];
   const typeTotal = types.reduce((sum, [, value]) => sum + value, 0);
   for (const [label, value, color] of types) {
     if (value > 0) { const part = node(bar, 'span', ''); part.style.width = `${value / typeTotal * 100}%`; part.style.background = color; part.title = `${label}: ${count(value)}`; }

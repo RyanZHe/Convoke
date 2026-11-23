@@ -30,14 +30,15 @@ export function parseModelPrices(document) {
     const tiers = [...new Set(Object.keys(entry).flatMap(key => key.match(/^input_cost_per_token_above_(\d+)k_tokens$/)?.[1] || []))]
       .map(size => { const suffix = `_above_${size}k_tokens`; const base = rates(suffix); return { above: Number(size) * 1000, rates: base, fast: fastRates(base, suffix) }; }).filter(tier => tier.rates).sort((a, b) => b.above - a.above);
     const fast = fastRates(standard);
-    prices[`${vendor}/${model}`] = { ...standard, tiers, fast };
+    const window = [entry.max_input_tokens, entry.max_tokens].find(value => valid(value) && value >= 1000);
+    prices[`${vendor}/${model}`] = { ...standard, tiers, fast, ...(window ? { contextWindow: window } : {}) };
   }
   return prices;
 }
 
-export function defaultModelPrice(entry, catalog = {}) {
+// Resolves the catalog row for a recorded model, plus whether Cursor's fast variant was used.
+function catalogModel(entry, catalog = {}) {
   let model = normalized(entry.model);
-  if (entry.runtimeId === 'codex' && ['codex-auto-review', 'openai/codex-auto-review'].includes(model)) return { input: 0, output: 0, cachedInput: 0, cacheWrite: 0 };
   if (entry.runtimeId === 'cursor-agent') {
     const display = model.match(/^(grok\s+\d+\.\d+|composer\s+\d+\.\d+)(?:\s+(?:256k|500k))?(?:\s+(low|medium|high|xhigh))?(\s+fast)?$/);
     if (display) model = display[1].replace(/\s+/, '-') + (display[2] ? `-${display[2]}` : '') + (display[3] ? '-fast' : '');
@@ -69,11 +70,23 @@ export function defaultModelPrice(entry, catalog = {}) {
     const undated = model.replace(/-\d{8}$/, '');
     return undated !== model && prices[`${provider}/${undated}`] ? [prices[`${provider}/${undated}`]] : [];
   });
-  if (candidates.length !== 1) return null;
-  const price = candidates[0];
+  return candidates.length === 1 ? { price: candidates[0], fast } : null;
+}
+
+export function defaultModelPrice(entry, catalog = {}) {
+  if (entry.runtimeId === 'codex' && ['codex-auto-review', 'openai/codex-auto-review'].includes(normalized(entry.model))) return { input: 0, output: 0, cachedInput: 0, cacheWrite: 0 };
+  const found = catalogModel(entry, catalog);
+  if (!found) return null;
+  const { price, fast } = found;
   const tier = price.tiers?.find(tier => entry.inputTokens > tier.above);
   if (fast) return (tier ? tier.fast : price.fast) || null;
   return tier?.rates || price;
+}
+
+// Published input limit, used when the provider does not report its own window.
+export function modelContextWindow(entry, catalog = {}) {
+  if (/\[1m\]$/i.test(String(entry.model || '').trim())) return 1000000;
+  return catalogModel(entry, catalog)?.price.contextWindow ?? null;
 }
 
 export function pricingInfo(data) {

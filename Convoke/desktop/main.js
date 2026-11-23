@@ -47,7 +47,7 @@ function showMain(conversationId) {
 async function openWindow() {
   window = new BrowserWindow({
     title: 'Convoke', width: 1440, height: 960, minWidth: 900, minHeight: 640,
-    backgroundColor: '#10131a', show: false,
+    backgroundColor: '#1b1a18', show: false,
     frame: !integratedTitleBar,
     icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
     webPreferences: {

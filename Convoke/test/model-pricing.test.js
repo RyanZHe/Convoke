@@ -69,3 +69,14 @@ test('malformed and empty refreshes keep bundled prices available', async () => 
     assert.equal(defaultModelPrice({ runtimeId: 'codex', model: 'gpt-6.1-sol' }, store.data.modelPricing.prices).input, 2);
   }
 });
+
+test('catalog context windows back up providers that do not report their own', async () => {
+  const { modelContextWindow } = await import('../src/model-pricing.js');
+  const prices = parseModelPrices({ 'gpt-9': { ...raw, max_input_tokens: 400000, max_tokens: 128000 }, 'gpt-9-mini': { ...raw, max_tokens: 64000 }, 'gpt-9-nano': raw });
+  assert.equal(prices['openai/gpt-9'].contextWindow, 400000);
+  assert.equal(prices['openai/gpt-9-mini'].contextWindow, 64000);
+  assert.equal(prices['openai/gpt-9-nano'].contextWindow, undefined);
+  assert.equal(modelContextWindow({ runtimeId: 'codex', model: 'gpt-9' }, prices), 400000);
+  assert.equal(modelContextWindow({ runtimeId: 'claude', model: 'gpt-9' }, prices), null);
+  assert.equal(modelContextWindow({ runtimeId: 'claude', model: 'claude-opus-5-5[1m]' }, prices), 1000000);
+});

@@ -1,6 +1,6 @@
 import { createPricingRefresh } from './model-pricing.js';
 import { createBenchmarkRefresh, matchBenchmarks, benchmarkInfo, validateBenchmarkKey } from './model-benchmarks.js';
-import { migrateTokenUsage, recordTokenUsage, tokenAnalytics, validatePricing } from './token-usage.js';
+import { contextUsage, migrateTokenUsage, recordTokenUsage, tokenAnalytics, validatePricing } from './token-usage.js';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -59,6 +59,7 @@ allowedAssets.set('/conversation-drag.js', ['conversation-drag.js', 'text/javasc
 allowedAssets.set('/mention-autocomplete.js', ['mention-autocomplete.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/thread-search.js', ['thread-search.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/chat-helpers.js', ['chat-helpers.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/context-meter.js', ['context-meter.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/theme.js', ['theme.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/themes.css', ['themes.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
@@ -114,6 +115,7 @@ async function readRawBody(req, limit) {
 function responseState(store, env, { folderPicker = false, desktopAvatars = false } = {}) {
   return {
     tokenAnalytics: tokenAnalytics(store.data),
+    contextUsage: contextUsage(store.data),
     folders: store.data.folders || [],
     conversations: store.data.conversations,
     messages: store.data.messages,
@@ -185,6 +187,14 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       const { content, expression } = readAvatarExpression(raw.content, { self: runtime.id, mentions: phase === 'discussion' });
       const result = { ...raw, content };
       recordUsage(result.rateLimitEvents || []);
+      // Compare, Synthesize and Discuss send a fresh prompt each turn; remember how much
+      // of each agent's window it took, per mode, as a guide to the next turn.
+      if (mode !== 'ask' && Number.isFinite(result.context?.used)) {
+        const rooms = store.data.freshContext ||= {};
+        const modes = rooms[roomId] ||= {};
+        (modes[mode] ||= {})[runtime.id] = { used: result.context.used, size: Number.isFinite(result.context.size) ? result.context.size : null, model: result.model || runtime.model || null, updatedAt: new Date().toISOString() };
+        store.save();
+      }
       // An agent that stays silent in a discussion has nothing to celebrate.
       if (!(phase === 'discussion' && isPass(result.content))) onAgentDone?.(runtime.id, 'done', avatarExpressions ? expression : null);
       return { ...result, requestedModel: runtime.model || null, requestedEffort: runtime.effort || null, webSearch: Boolean(runtime.webSearch) };

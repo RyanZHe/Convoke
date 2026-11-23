@@ -296,7 +296,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
       if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
       if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
-      let content = '', sessionId, usage = null, model = null;
+      let content = '', sessionId, usage = null, context = null, model = null;
       const activity = { entries: [], changedFiles: [], truncated: false };
       const steps = new Map();
       onActivity?.(activity);
@@ -323,7 +323,11 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           let step = steps.get(update.toolCallId);
           if (!step && activity.entries.length < 300) { step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running' }; steps.set(update.toolCallId, step); activity.entries.push(step); }
           if (step && !step.blocked) Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
-        } else if (update?.sessionUpdate === 'usage_update') usage = update;
+        } else if (update?.sessionUpdate === 'usage_update') {
+          usage = update;
+          // ACP reports the session's context occupancy and window as `used` and `size`.
+          if (Number.isFinite(update.used)) context = { used: update.used, size: Number.isFinite(update.size) && update.size > 0 ? update.size : null };
+        }
       } });
       try {
         const created = await session(client, Boolean(runtime.webSearch), savedId, systemPrompt); sessionId = created.sessionId;

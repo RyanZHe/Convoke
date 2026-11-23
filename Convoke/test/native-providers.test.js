@@ -113,7 +113,7 @@ test('Codex app-server starts or resumes with current permissions and requires t
         queueMicrotask(() => {
           hooks.onNotification('item/agentMessage/delta', { threadId: 'codex-thread', turnId: 'turn', itemId: 'answer', delta: 'Hello' });
           hooks.onNotification('item/completed', { threadId: 'codex-thread', turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'Hello' } });
-          for (const total of [1020, 1040, 1040]) hooks.onNotification('thread/tokenUsage/updated', { threadId: 'codex-thread', turnId: 'turn', tokenUsage: { last: { inputTokens: 15, outputTokens: 5, totalTokens: 20 }, total: { inputTokens: total * .75, outputTokens: total * .25, totalTokens: total } } });
+          for (const total of [1020, 1040, 1040]) hooks.onNotification('thread/tokenUsage/updated', { threadId: 'codex-thread', turnId: 'turn', tokenUsage: { modelContextWindow: 272000, last: { inputTokens: 15, outputTokens: 5, totalTokens: 20 }, total: { inputTokens: total * .75, outputTokens: total * .25, totalTokens: total } } });
           hooks.onNotification('turn/completed', { threadId: 'codex-thread', turn: { id: 'turn', status: fail ? 'failed' : 'completed', error: fail ? { message: 'Failed turn' } : null } });
         });
         return { turn: { id: 'turn' } };
@@ -125,6 +125,7 @@ test('Codex app-server starts or resumes with current permissions and requires t
     let live;
     const result = await provider.sendTurn({ ...options, onActivity: activity => { live = activity; } });
     assert.equal(result.usage.totalTokens, 40); assert.equal(result.usage.inputTokens, 30);
+    assert.deepEqual(result.context, { used: 20, size: 272000 });
     assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'codex-thread'); assert.equal(live.entries[0].text, 'Hello');
     assert.equal(launches[0].env.ELECTRON_RUN_AS_NODE, undefined);
     assert.equal(launches[0].env.CODEX_HOME, options.profileDirectory);
