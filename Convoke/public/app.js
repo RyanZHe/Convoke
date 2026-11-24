@@ -2388,6 +2388,7 @@ function render() {
   $('roomActionsButton').disabled = conversationMutation;
   if (!selected || selected.draft || conversationMutation) $('roomActionsMenu').hidePopover();
   $('moveRoom').disabled = $('renameRoom').disabled = conversationMutation;
+  $('regenerateTitle').disabled = !titleRegenerable(selected);
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('pinRoom').textContent = selected?.pinnedAt ? 'Unpin' : 'Pin';
   $('pinRoom').disabled = conversationMutation;
@@ -2473,6 +2474,7 @@ function syncConversationContextMenu() {
   const selected = contextConversation();
   if (!selected || conversationMutation) { menu.hidePopover(); return; }
   $('contextRenameRoom').disabled = conversationMutation;
+  $('contextRegenerateTitle').disabled = !titleRegenerable(selected);
   $('contextPinRoom').textContent = selected.pinnedAt ? 'Unpin' : 'Pin';
   $('contextPinRoom').disabled = conversationMutation;
   $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
@@ -2508,6 +2510,11 @@ $('contextRenameRoom').onclick = () => {
   closeConversationContextMenu();
   openRenameConversation(selected);
 };
+$('contextRegenerateTitle').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  regenerateTitle(selected);
+};
 $('contextPinRoom').onclick = () => {
   const selected = contextConversation();
   closeConversationContextMenu();
@@ -2530,6 +2537,22 @@ async function pinConversation(selected) {
   finally { conversationMutation = false; render(); }
 }
 $('pinRoom').onclick = () => pinConversation(room());
+const regeneratingTitles = new Set();
+function titleRegenerable(selected) {
+  return Boolean(selected && !selected.draft && !conversationMutation && !regeneratingTitles.has(selected.id)
+    && (state?.messages || []).some(m => m.conversationId === selected.id && m.senderId === 'you' && m.kind === 'message'));
+}
+async function regenerateTitle(selected) {
+  if (!titleRegenerable(selected)) return;
+  regeneratingTitles.add(selected.id); render();
+  const runtimeId = selected.id === currentRoomId ? resolvedRuntime()?.id || 'auto' : 'auto';
+  try {
+    const { title } = await request(`/api/conversations/${encodeURIComponent(selected.id)}/title`, { method: 'POST', body: JSON.stringify({ runtimeId }) });
+    toast(title ? `Title updated: ${title}` : 'Title kept — the conversation was renamed meanwhile');
+  } catch (error) { toast(error.message, { tone: 'error' }); }
+  finally { regeneratingTitles.delete(selected.id); render(); }
+}
+$('regenerateTitle').onclick = () => regenerateTitle(room());
 let pendingRenameId = null;
 function openRenameConversation(selected) {
   if (!selected || selected.draft || conversationMutation) return;
@@ -3405,7 +3428,7 @@ $('addFolder').onclick = () => {
 $('newChat').onclick = () => setRoom(DRAFT_ID);
 $('newProjectChat').onclick = () => {
   const selected = room();
-  if (selected?.project?.path && !selected.draft) void createChatIn(selected.folderId, selected.project);
+  if (selected?.project?.path && !selected.draft) void createChatIn(selected.folderId, { ...selected.project, access: 'auto' });
 };
 let creatingScopedChat = false;
 async function createChatIn(folderId, project, trigger = document.activeElement) {
@@ -3437,39 +3460,14 @@ async function createChatIn(folderId, project, trigger = document.activeElement)
     creatingScopedChat = false;
   }
 }
-let folderChatChoice = null;
+// New chats in a folder work in the folder's project (from its newest project chat) with Auto access.
 function openFolderChat(folder) {
   if (creatingScopedChat) return;
-  const projects = new Map();
-  for (const { folderId, project } of state.conversations) {
-    if (folderId !== folder.id || !project?.path) continue;
-    projects.set(JSON.stringify([project.path, project.access]), project);
-  }
-  const choices = [...projects.values()];
-  if (choices.length <= 1) { void createChatIn(folder.id, choices[0]); return; }
-  folderChatChoice = { folderId: folder.id, choices };
-  const select = $('folderChatProject');
-  select.replaceChildren();
-  const placeholder = child(select, 'option', '', 'Choose a project');
-  placeholder.value = '';
-  placeholder.disabled = placeholder.selected = true;
-  for (const [index, project] of choices.entries()) {
-    child(select, 'option', '', `${project.path} · ${accessLabel(project)}`).value = index;
-  }
-  $('folderChatDialog').showModal();
-  select.focus();
+  const latest = state.conversations
+    .filter(chat => chat.folderId === folder.id && chat.project?.path)
+    .reduce((best, chat) => !best || String(chat.createdAt || '') > String(best.createdAt || '') ? chat : best, null);
+  void createChatIn(folder.id, latest ? { ...latest.project, access: 'auto' } : undefined);
 }
-$('cancelFolderChat').onclick = () => $('folderChatDialog').close();
-$('folderChatForm').onsubmit = event => {
-  event.preventDefault();
-  if (!folderChatChoice) return;
-  const { folderId, choices } = folderChatChoice;
-  const project = choices[$('folderChatProject').value];
-  if (!project) return;
-  $('folderChatDialog').close();
-  void createChatIn(folderId, project);
-};
-$('folderChatDialog').addEventListener('close', () => { folderChatChoice = null; });
 $('closeRoom').onclick = $('cancelRoom').onclick = () => $('newRoomDialog').close();
 $('closeFolder').onclick = $('cancelFolder').onclick = () => $('newFolderDialog').close();
 $('newFolderName').oninput = () => $('newFolderName').setCustomValidity('');

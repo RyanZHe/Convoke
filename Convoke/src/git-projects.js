@@ -92,12 +92,16 @@ async function gitOutput(execFileImpl, folder, args) {
   } catch { return null; }
 }
 
+export async function gitWorkTreeRoot(folder, { execFileImpl = execFileAsync } = {}) {
+  if (!folder || typeof folder !== 'string') return null;
+  return gitOutput(execFileImpl, folder, ['rev-parse', '--show-toplevel']);
+}
+
 // Names the Git repository a folder belongs to: the origin remote's name when there is one
 // (so managed clones lose their unique suffix), otherwise the work tree's directory name.
 // Returns null when the folder is not inside a Git work tree or Git is unavailable.
 export async function repoNameForFolder(folder, { execFileImpl = execFileAsync } = {}) {
-  if (!folder || typeof folder !== 'string') return null;
-  const top = await gitOutput(execFileImpl, folder, ['rev-parse', '--show-toplevel']);
+  const top = await gitWorkTreeRoot(folder, { execFileImpl });
   if (!top) return null;
   const origin = await gitOutput(execFileImpl, folder, ['config', '--get', 'remote.origin.url']);
   const name = origin ? repoLeaf(origin) : path.basename(top.replace(/[\/]+$/, ''));
@@ -139,8 +143,7 @@ function untrackedPatch(file, content) {
 // Working-tree changes against HEAD (staged and unstaged), plus a preview of untracked text files.
 // Returns { repo: false } outside a Git work tree. The diff text is capped at MAX_DIFF_BYTES.
 export async function readGitDiff(folder, { execFileImpl = execFileAsync, readFileImpl = fs.promises.readFile } = {}) {
-  if (!folder || typeof folder !== 'string') return { repo: false };
-  const top = await gitOutput(execFileImpl, folder, ['rev-parse', '--show-toplevel']);
+  const top = await gitWorkTreeRoot(folder, { execFileImpl });
   if (!top) return { repo: false };
   const branch = await gitOutput(execFileImpl, folder, ['rev-parse', '--abbrev-ref', 'HEAD']);
   const hasHead = Boolean(await gitOutput(execFileImpl, folder, ['rev-parse', '--verify', '--quiet', 'HEAD']));

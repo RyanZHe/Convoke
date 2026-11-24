@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation } from './core.js';
+import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation, titleFromMessage } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext } from './providers.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
@@ -17,7 +17,7 @@ import { projectBase, createCandidate, checkCandidate, candidatePatch, reviewAct
 import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
 import { createAttachmentStore, referencedAttachmentIds, MAX_ATTACHMENT_BYTES } from './attachments.js';
-import { cloneGitProject, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
+import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
@@ -26,7 +26,7 @@ import { createAntigravity, antigravityRoot } from './antigravity.js';
 import { ACP_TIMEOUT } from './acp.js';
 import { createProviderHub } from './provider-hub.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
-import { generateConversationTitle } from './titles.js';
+import { generateConversationTitle, regenerateConversationTitle } from './titles.js';
 import { petSettings, validatePetSettings, petActivity } from './pet.js';
 import { avatarInstructions, readAvatarExpression } from './pet-expressions.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
@@ -538,6 +538,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   };
   const reviewLocks = new Set();
   const runningRooms = new Set();
+  const titlingRooms = new Set();
   const operations = new Map();
   const runControllers = new Map();
   const sseClients = new Set();
@@ -1102,6 +1103,21 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         pushState();
         return respond(res, 200, { restoredCount: sorted.length, state: getState() });
       }
+      const titleMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/title$/);
+      if (titleMatch && req.method === 'POST') {
+        const room = getRoom(storage, titleMatch[1]);
+        if (titlingRooms.has(room.id)) return respond(res, 409, { error: 'A title is already being generated for this conversation.' });
+        const { runtimeId = 'auto' } = await readBody(req);
+        if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
+        titlingRooms.add(room.id);
+        try {
+          const title = await regenerateConversationTitle({ store: storage, roomId: room.id, runtimeId, detectRuntimesImpl, runLocalAgent: trackedRun, env });
+          pushState();
+          return respond(res, 200, { title, state: publicState() });
+        } finally {
+          titlingRooms.delete(room.id);
+        }
+      }
       const compactMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/compact$/);
       if (compactMatch && req.method === 'POST') {
         const room = getRoom(storage, compactMatch[1]);
@@ -1260,6 +1276,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { url, branch } = await readBody(req);
         const cloned = await cloneGitProjectImpl({ url, branch, root: projectsRoot(env, storage.filename) });
         return respond(res, 200, { path: cloned.path });
+      }
+      if (req.method === 'POST' && pathname === '/api/project/git-status') {
+        const { path: folder } = await readBody(req);
+        const project = validateProject({ path: folder });
+        return respond(res, 200, { repo: Boolean(await gitWorkTreeRoot(project.path)) });
       }
       // Uncommitted changes in the conversation's project folder, for the right panel's diff view.
       const diffMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/diff$/);
@@ -1445,6 +1466,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         const requestOptions = { ...(worktrees ? { worktrees: true } : {}), ...(reviewTree ? { reviewTree } : {}), mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
         const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions, ...files, ...(retryPrompt ? { retryOfId: retryPrompt.id } : {}), ...(mode === 'compare' ? { compareModels } : {}), ...(replyTargetId ? { replyToMessageId: replyTargetId } : {}) });
+        // Chats created empty (e.g. "New chat" in a project folder) get a provisional title from the
+        // first message right away; the agent-generated title replaces it after the reply.
+        if (!synthesisPrompt && room.autoTitle && room.title === 'New chat' && String(body || '').trim()) room.title = titleFromMessage(body);
         storage.save();
         const controller = new AbortController();
         const cancel = () => { if (!res.writableEnded) controller.abort(); };

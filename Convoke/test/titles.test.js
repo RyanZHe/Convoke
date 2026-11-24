@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sanitizeGeneratedTitle, titleFromMessage, newConversation } from '../src/core.js';
-import { generateConversationTitle } from '../src/titles.js';
+import { generateConversationTitle, titleTranscript } from '../src/titles.js';
 import { createApp } from '../src/server.js';
 
 test('title helpers truncate messages and clean model output', () => {
@@ -101,4 +101,54 @@ test('title generation failures leave the provisional title in place', async () 
     env: {},
   }), /offline/);
   assert.equal(store.data.conversations[0].title, 'Provisional title');
+});
+
+test('regenerate title endpoint retitles from the conversation, even after a manual rename', async () => {
+  const calls = [];
+  const store = {
+    data: {
+      conversations: [{ id: 'room', type: 'chat', title: 'Manual name' }, { id: 'empty', type: 'chat', title: 'New chat', autoTitle: true }],
+      messages: [
+        { id: 'p1', conversationId: 'room', senderId: 'you', body: 'Help me plan a launch', kind: 'message' },
+        { id: 'r1', conversationId: 'room', senderId: 'codex', body: 'Here is a launch plan.', kind: 'message' },
+        { id: 'e1', conversationId: 'room', senderId: 'system', body: 'ignored error', kind: 'error' },
+      ],
+      tasks: [],
+    },
+    save() {},
+  };
+  const app = createApp({
+    store,
+    env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, executablePath: '/codex' }] }),
+    runLocalAgentImpl: async options => { calls.push(options); return { content: '"Product Launch Plan."', runtimeId: 'codex' }; },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${app.address().port}`;
+  const post = id => fetch(`${base}/api/conversations/${id}/title`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimeId: 'codex' }) });
+  try {
+    const response = await post('room');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).title, 'Product Launch Plan');
+    assert.equal(store.data.conversations[0].title, 'Product Launch Plan');
+    assert.equal(calls[0].persistent, false);
+    assert.equal(calls[0].runtime.effort, 'low');
+    assert.match(calls[0].messages[1].content, /User: Help me plan a launch/);
+    assert.doesNotMatch(calls[0].messages[1].content, /ignored error/);
+
+    const empty = await post('empty');
+    assert.equal(empty.status, 400);
+    assert.match((await empty.json()).error, /Send a message/);
+    assert.equal(calls.length, 1);
+  } finally {
+    await new Promise(resolve => app.close(resolve));
+  }
+});
+
+test('title transcript keeps the opening prompt and recent turns', () => {
+  const messages = Array.from({ length: 10 }, (_, i) => ({ senderId: i % 2 ? 'codex' : 'you', body: `turn ${i}`, kind: 'message' }));
+  const text = titleTranscript(messages);
+  assert.match(text, /^User: turn 0/);
+  assert.match(text, /turn 9$/);
+  assert.doesNotMatch(text, /turn 1\b/);
 });
