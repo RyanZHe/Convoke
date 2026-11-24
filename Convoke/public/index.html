@@ -210,7 +210,7 @@
     <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="Resize left panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
     <aside class="inspector" id="inspector">
       <div class="inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-controls="inspector" aria-label="Resize right panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
-      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff">Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
+      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff" hidden>Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
         <section class="inspector-section"><h2>Tokens &amp; cost &middot; all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div></section>
         <div class="inspector-scroll">
@@ -291,17 +291,6 @@
   <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerName"><div class="image-viewer-body"><div class="image-viewer-bar"><span id="imageViewerName"></span><button id="closeImageViewer" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><img id="imageViewerImage" alt="" /></div></dialog>
   <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="200000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
-  <dialog id="folderChatDialog" aria-labelledby="folderChatTitle">
-    <form id="folderChatForm" class="room-form">
-      <div class="dialog-header"><h2 id="folderChatTitle">New project chat</h2></div>
-      <label class="form-label" for="folderChatProject">Project folder and access</label>
-      <select id="folderChatProject" required></select>
-      <div class="dialog-actions">
-        <button id="cancelFolderChat" type="button" class="secondary-button">Cancel</button>
-        <button type="submit" class="send-button">Create chat</button>
-      </div>
-    </form>
-  </dialog>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
     <button id="newProjectChat" type="button" role="menuitem" tabindex="-1" hidden>New chat in this project</button>
     <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button><button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
@@ -309,12 +298,14 @@
     <button id="compactRoom" type="button" role="menuitem" tabindex="-1">Compact conversation…</button>
     <button id="moveRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move</button>
     <button id="renameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
+    <button id="regenerateTitle" type="button" role="menuitem" tabindex="-1">Regenerate title</button>
     <button id="pinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="archiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
     <button id="deleteRoom" type="button" role="menuitem" tabindex="-1" class="room-action-danger" aria-haspopup="dialog">Delete</button>
   </div>
   <div id="conversationContextMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation options">
     <button id="contextRenameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
+    <button id="contextRegenerateTitle" type="button" role="menuitem" tabindex="-1">Regenerate title</button>
     <button id="contextPinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="contextArchiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
   </div>

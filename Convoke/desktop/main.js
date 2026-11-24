@@ -461,21 +461,18 @@ Also \(x_i^2\) and \[y = x + 1\].
       const addButton = await waitFor(add, 'Project folder has no new chat button');
       group().open = false;
       addButton.click();
-      const first = await checkNewChat(null, 'read');
+      const first = await checkNewChat(null, 'auto');
       if (!group().open || document.activeElement !== byId('draft')) throw new Error('New chat must expand the folder and focus the composer');
 
       const editable = await createSource('edit');
       await waitFor(() => group().querySelector('[data-room-id="' + editable.id + '"]'), 'Editable source did not appear');
       add().click();
-      if (!byId('folderChatDialog').open || byId('folderChatProject').options.length !== 3) throw new Error('Expected separate choices for project access');
-      byId('folderChatProject').value = '1';
-      byId('folderChatForm').requestSubmit();
-      const second = await checkNewChat(first, 'edit');
+      const second = await checkNewChat(first, 'auto');
 
       byId('roomActionsButton').click();
       if (byId('newProjectChat').hidden) throw new Error('Project chat action is missing');
       byId('newProjectChat').click();
-      const third = await checkNewChat(second, 'edit');
+      const third = await checkNewChat(second, 'auto');
       (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
       for (const id of [source.id, first, editable.id, second, third]) {
         if (!(await fetch('/api/conversations/' + id, { method: 'DELETE' })).ok) throw new Error('Could not clean up project chat');
