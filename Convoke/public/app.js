@@ -241,7 +241,9 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
 };
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 // Right panel views: the workspace summary, or the project folder's uncommitted Git changes.
-let inspectorTab = localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace';
+let preferredInspectorTab = localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace';
+let inspectorTab = 'workspace';
+let diffProject = null;
 let diffKey = '';
 let diffGeneration = 0;
 let diffPoll = null;
@@ -249,14 +251,25 @@ const DIFF_POLL_MS = 5000;
 // The Preview tab exists only while an HTML or SVG code block is open in it.
 const INSPECTOR_TABS = { workspace: ['inspectorTabWorkspace', 'inspectorWorkspace'], diff: ['inspectorTabDiff', 'inspectorDiff'], preview: ['inspectorTabPreview', 'inspectorPreview'] };
 const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
-function setInspectorTab(tab) {
-  inspectorTab = inspectorTabs().includes(tab) ? tab : 'workspace';
-  if (inspectorTab !== 'preview') localStorage.setItem('convoke-inspector-tab', inspectorTab);
+function renderInspectorTabs(diffAvailable, expanded) {
+  const diffTab = $('inspectorTabDiff');
+  const moveFocus = expanded && !diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement));
+  diffTab.hidden = !diffAvailable;
+  if (inspectorTab !== 'preview' || $('inspectorTabPreview').hidden) inspectorTab = diffAvailable ? preferredInspectorTab : 'workspace';
   for (const [name, [id, view]] of Object.entries(INSPECTOR_TABS)) {
     const active = inspectorTab === name;
     $(id).setAttribute('aria-selected', String(active));
     $(id).tabIndex = active ? 0 : -1;
     $(view).hidden = !active;
+  }
+  if (moveFocus) $('inspectorTabWorkspace').focus();
+}
+function setInspectorTab(tab) {
+  if (!inspectorTabs().includes(tab)) return;
+  inspectorTab = tab;
+  if (tab !== 'preview') {
+    preferredInspectorTab = tab;
+    localStorage.setItem('convoke-inspector-tab', tab);
   }
   diffKey = '';
   syncDiff();
@@ -267,6 +280,7 @@ for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
     event.preventDefault();
     const tabs = inspectorTabs();
+    if (tabs.length < 2) return;
     const next = tabs[(tabs.indexOf(inspectorTab) + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
     setInspectorTab(next);
     $(INSPECTOR_TABS[next][0]).focus();
@@ -327,7 +341,7 @@ function closeArtifact() {
   $('inspectorTabPreview').hidden = true;
   const modeSwitch = document.querySelector('.preview-mode');
   if (modeSwitch) modeSwitch.hidden = false;
-  if (inspectorTab === 'preview') setInspectorTab(localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace');
+  if (inspectorTab === 'preview') syncDiff();
   previewWiden = false;
   applyRightWidth();
 }
@@ -342,19 +356,35 @@ $('previewDownload').onclick = () => {
   downloadText(name, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : artifact.kind === 'html' ? 'text/html' : 'text/plain');
 };
 $('refreshDiff').onclick = () => loadDiff();
+function inspectorOpen() {
+  return Boolean(state) && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !auxiliaryHash();
+}
 function diffVisible() {
-  return Boolean(state) && inspectorTab === 'diff' && $('toggleInfo').getAttribute('aria-expanded') === 'true' && !['#settings', '#status', '#usage'].includes(location.hash);
+  return inspectorTab === 'diff' && inspectorOpen();
 }
 // Reloads when the conversation, its folder, or its running state changes, and polls while agents work.
 function syncDiff() {
-  const visible = diffVisible();
-  const selected = visible ? room() : null;
-  const running = Boolean(selected && state.operations?.some(operation => operation.conversationId === selected.id));
-  if (running && !diffPoll) diffPoll = setInterval(() => { if (diffVisible()) loadDiff({ quiet: true }); }, DIFF_POLL_MS);
-  if (!running && diffPoll) { clearInterval(diffPoll); diffPoll = null; }
+  const expanded = inspectorOpen();
+  const selected = expanded ? room() : null;
+  const folder = selected?.project?.path;
+  const running = Boolean(folder && state.operations?.some(operation => operation.conversationId === selected.id));
+  if (!folder) diffProject = null;
+  else if (diffProject?.id !== selected.id || diffProject.path !== folder || diffProject.running !== running) {
+    const check = { id: selected.id, path: folder, running, repo: diffProject?.path === folder && diffProject.repo };
+    diffProject = check;
+    request('/api/project/git-status', { method: 'POST', body: JSON.stringify({ path: folder }) }).catch(() => null).then(result => {
+      if (diffProject !== check) return;
+      check.repo = result?.repo === true;
+      syncDiff();
+    });
+  }
+  renderInspectorTabs(diffProject?.repo === true, expanded);
+  const visible = expanded && inspectorTab === 'diff';
+  if (visible && running && !diffPoll) diffPoll = setInterval(() => loadDiff({ quiet: true }), DIFF_POLL_MS);
+  if ((!visible || !running) && diffPoll) { clearInterval(diffPoll); diffPoll = null; }
   if (!visible) { diffKey = ''; return; }
-  if (selected && !selected.worktrees?.some(tree => tree.id === selectedTrees.get(selected.id) && tree.source === selected.project?.path)) selectedTrees.delete(selected.id);
-  const key = JSON.stringify([selected?.id, selected?.project?.access, selected?.worktrees?.length, selected?.draft ? draftProject?.path : selected?.project?.path, running]);
+  if (!selected.worktrees?.some(tree => tree.id === selectedTrees.get(selected.id) && tree.source === folder)) selectedTrees.delete(selected.id);
+  const key = JSON.stringify([selected.id, selected.project.access, selected.worktrees?.length, folder, running]);
   if (key === diffKey) return;
   diffKey = key;
   loadDiff();
@@ -369,23 +399,33 @@ function reviewUrl(id, treeId) {
   return '/api/conversations/' + encodeURIComponent(id) + '/diff' + (treeId ? '?candidate=' + encodeURIComponent(treeId) : '');
 }
 async function loadDiff({ quiet = false } = {}) {
+  if (!diffVisible()) return;
   const selected = room();
+  const folder = selected?.project?.path;
+  if (!folder || folder !== diffProject?.path || selected.id !== diffProject.id) return;
   const generation = ++diffGeneration;
+  const shownFor = JSON.stringify([selected.id, folder]);
+  const treeId = selectedTrees.get(selected.id);
+  const isCurrent = () => generation === diffGeneration && diffVisible() && room()?.id === selected.id && room()?.project?.path === folder;
   $('refreshDiff').disabled = false;
-  if (!selected) return diffMessage('No conversation selected.');
-  if (selected.draft) return diffMessage(draftProject ? 'Send the first message to see changes in this folder.' : 'Attach a Git project folder to see its uncommitted changes.');
-  if (!selected.project) return diffMessage('Attach a Git project folder to see its uncommitted changes.');
+  if (selected.draft) return diffMessage('Send the first message to see changes in this folder.');
   if (!quiet) {
     $('refreshDiff').disabled = true;
-    if (diffShownFor !== selected.id) { diffShownFor = null; diffMessage('Reading changes…'); }
+    if (diffShownFor !== shownFor) { diffShownFor = null; diffMessage('Reading changes…'); }
   }
   try {
-    const result = await request(reviewUrl(selected.id, selectedTrees.get(selected.id)));
-    if (generation !== diffGeneration || room()?.id !== selected.id) return;
+    const result = await request(reviewUrl(selected.id, treeId));
+    if (!isCurrent()) return;
+    if (!result.repo && !treeId) {
+      diffProject = { ...diffProject, repo: false };
+      diffShownFor = null;
+      syncDiff();
+      return;
+    }
     renderDiff(result);
-    diffShownFor = selected.id;
+    diffShownFor = shownFor;
   } catch (error) {
-    if (generation === diffGeneration) { diffShownFor = null; diffMessage(error.message); }
+    if (isCurrent()) { diffShownFor = null; diffMessage(error.message); }
   } finally {
     if (generation === diffGeneration) $('refreshDiff').disabled = false;
   }
@@ -4110,7 +4150,6 @@ window.addEventListener('hashchange', () => { render(); if (location.hash === '#
 try {
   state = await request('/api/state');
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
-  setInspectorTab(inspectorTab);
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   render();
