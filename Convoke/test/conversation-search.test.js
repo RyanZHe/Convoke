@@ -40,6 +40,20 @@ test('empty queries restore all conversations and search preserves data and sort
   assert.deepEqual(filterConversations(), []);
 });
 
+test('sidebar history hides empty scoped chats until they have content', () => {
+  const folderChat = { id: 'folder', folderId: 'work', autoTitle: true, title: 'New chat' };
+  const projectChat = { id: 'project', project: { path: '/project' }, autoTitle: true, title: 'New chat' };
+  const namedChat = { id: 'named', folderId: 'work', title: 'New chat' };
+  const notesChat = { ...folderChat, id: 'notes', discussion: { notes: 'Project context' } };
+  const rooms = [folderChat, projectChat, namedChat, notesChat];
+
+  assert.deepEqual(ids(filterConversations(rooms)), ['named', 'notes']);
+  assert.deepEqual(ids(filterConversations(rooms, [], 'new chat')), ['named', 'notes']);
+  const history = [{ conversationId: folderChat.id, senderId: 'you', body: 'First message' }];
+  assert.deepEqual(ids(filterConversations(rooms, history)), ['folder', 'named', 'notes']);
+  assert.deepEqual(ids(filterConversations(rooms, history, 'first message')), ['folder']);
+});
+
 test('new messages and renamed titles update search results', () => {
   const rooms = structuredClone(conversations);
   const history = [];

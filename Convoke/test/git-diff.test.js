@@ -80,6 +80,39 @@ test('a repository with no commits shows staged files', async t => {
   }
 });
 
+test('project Git status recognizes working trees without loading their diffs', async t => {
+  if (!hasGit) return t.skip('git not installed');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-git-status-'));
+  const app = createApp({ store: { data: seededData(), save() {} }, env: {}, readGitDiffImpl: () => assert.fail('Unexpected diff read') });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  const status = folder => fetch(`http://127.0.0.1:${app.address().port}/api/project/git-status`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: folder }),
+  });
+  const isRepo = async folder => {
+    const response = await status(folder);
+    assert.equal(response.status, 200);
+    return (await response.json()).repo;
+  };
+  try {
+    const repo = path.join(dir, 'repo');
+    const subfolder = path.join(repo, 'src');
+    fs.mkdirSync(subfolder, { recursive: true });
+    assert.equal(await isRepo(repo), false);
+    git(repo, 'init', '-q', '-b', 'main');
+    assert.equal(await isRepo(repo), true);
+    assert.equal(await isRepo(subfolder), true);
+    assert.equal(await isRepo(dir), false);
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    const worktree = path.join(dir, 'worktree');
+    git(repo, 'worktree', 'add', '-q', '--detach', worktree);
+    assert.equal(await isRepo(worktree), true);
+    assert.equal((await status(path.join(dir, 'missing'))).status, 400);
+  } finally {
+    await new Promise(resolve => app.close(resolve));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('diff API reads the conversation project, and layout saves a right panel width', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-diff-api-'));
   const store = new Store(path.join(dir, 'state.json'));
