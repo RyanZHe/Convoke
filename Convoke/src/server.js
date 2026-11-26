@@ -680,17 +680,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   function invalidateCodexUsage() { codexUsageGeneration++; codexUsage = null; codexUsageTask = null; codexUsageCheckedAt = 0; }
   const subscriptionUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
-    const name = id === 'claude' ? 'Claude' : id === 'antigravity' ? 'Antigravity' : 'Cursor';
+    const name = id === 'claude' ? 'Claude' : 'Cursor';
     const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
     if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
-    const identity = async () => JSON.stringify([runtime.transport, id === 'antigravity' ? await antigravity.usageIdentity?.(runtime) : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    const identity = async () => JSON.stringify([runtime.transport, nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = id === 'antigravity' ? () => antigravity.usage(runtime) : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+      const reader = nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
       cached.task = Promise.resolve().then(() => reader({ env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
         cached.value = result;
       }).catch(cause => {
@@ -855,7 +855,6 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const payload = await readBody(req);
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const runtime = runtimes.find(item => item.id === 'antigravity');
-        subscriptionUsage.delete('antigravity');
         if (action === 'install') antigravity.install();
         if (action === 'configure') await antigravity.configure(payload);
         if (action === 'connect') antigravity.connect(runtime);
@@ -878,13 +877,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'GET' && pathname === '/api/usage') {
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const refresh = url.searchParams.get('refresh') === '1';
-        const [codex, claude, cursor, google] = await Promise.all([
+        // Antigravity quota checks are disabled for now because calling Google's internal quota endpoints can trigger account bans.
+        const [codex, claude, cursor] = await Promise.all([
           getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
-          getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'antigravity'), 'antigravity', refresh),
         ]);
-        return respond(res, 200, { agents: [codex, claude, cursor, google] });
+        return respond(res, 200, { agents: [codex, claude, cursor] });
       }
       if (req.method === 'GET' && pathname === '/api/pet') {
         return respond(res, 200, { settings: publicAvatarSettings(), activity: petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes }) });

@@ -712,8 +712,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (paceTicks.length !== 2 || Math.abs(Number(paceTicks[1].dataset.elapsedPercent) - 80) > 1) throw new Error('Usage pace ticks do not match elapsed reset windows');
       codexCard.focus(); codexCard.dispatchEvent(new Event('focus'));
       if (document.querySelectorAll('#planUsageDetail .usage-bar-fill').length !== 2) throw new Error('Usage details unavailable on keyboard focus');
-      const googleQuota = document.querySelector('.usage-card[data-usage-agent="antigravity"]');
-      if (!googleQuota || googleQuota.querySelector('.usage-ring')) throw new Error('Google quota availability did not render');
+      if (document.querySelector('.usage-card[data-usage-agent="antigravity"]')) throw new Error('Antigravity quota check should be disabled');
       document.getElementById('planUsage').hidePopover();
       document.getElementById('toggleInfo').click(); await frame();
       if (getComputedStyle(document.getElementById('inspector')).display === 'none') throw new Error('Cannot reopen right panel');

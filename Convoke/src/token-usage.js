@@ -70,23 +70,55 @@ export function validatePricing(pricing) {
   });
 }
 
+const findOverride = (entry, pricing) => pricing.find(row => row.runtimeId === entry.runtimeId && row.model === entry.model);
+const missingModel = model => ['', 'auto', 'default'].includes(String(model || '').trim().toLowerCase());
+const cursorEstimateModels = ['cursor/composer-2.5', 'cursor/grok-4.7'];
+
+function costAtRate(entry, rate) {
+  const cached = entry.cachedInputTokens || 0;
+  const writes = entry.cacheWriteTokens || 0;
+  const longWrites = entry.cacheWriteLongTokens || 0;
+  const writeRate = rate.cacheWriteLong ?? rate.cacheWrite ?? 0;
+  return (Math.max(0, entry.inputTokens - cached - writes) * rate.input
+    + cached * (rate.cachedInput ?? 0)
+    + Math.max(0, writes - longWrites) * (rate.cacheWrite ?? 0)
+    + longWrites * writeRate
+    + entry.outputTokens * rate.output) / 1e6;
+}
+
+function averageCursorCost(entry, pricing, catalog) {
+  const costs = [];
+  for (const model of cursorEstimateModels) {
+    for (const variant of [model, model + '-fast']) {
+      const candidate = { ...entry, model: variant };
+      const rate = findOverride(candidate, pricing) || findOverride({ ...candidate, model: variant.split('/')[1] }, pricing) || defaultModelPrice(candidate, catalog);
+      if (!rate || (entry.cachedInputTokens > 0 && rate.cachedInput == null) || (entry.cacheWriteTokens > 0 && rate.cacheWrite == null)) return null;
+      costs.push(costAtRate(entry, rate));
+    }
+  }
+  return costs.reduce((sum, cost) => sum + cost, 0) / costs.length;
+}
+
 function priceEntry(entry, pricing, catalog) {
-  const override = pricing.find(row => row.runtimeId === entry.runtimeId && row.model === entry.model);
+  const override = findOverride(entry, pricing);
   const rate = override || defaultModelPrice(entry, catalog);
   const savings = rate && rate.cachedInput !== null ? Math.max(0, rate.input - rate.cachedInput) * entry.cachedInputTokens / 1e6 : null;
   if (number(entry.costUsd) !== null) return { costUsd: entry.costUsd, estimated: false, priceSource: 'reported', cacheSavingsUsd: savings };
   let reason = null;
   if (entry.contextOnly) reason = 'Provider reported context occupancy only, not billable input/output tokens.';
-  else if (entry.inputTokens === null || entry.outputTokens === null) reason = 'Provider did not report input and output token counts.';
-  else if (!entry.model || ['default', 'auto'].includes(entry.model)) reason = 'The actual model ID was not recorded for this call.';
-  else if (entry.model.includes(',')) reason = 'Older multi-model reply has combined tokens without a per-model split.';
+  else if (number(entry.inputTokens) === null || number(entry.outputTokens) === null) reason = 'Provider did not report input and output token counts.';
+  else if (missingModel(entry.model)) {
+    reason = 'The actual model ID was not recorded for this call.';
+    if (entry.runtimeId === 'cursor-agent') {
+      const costUsd = averageCursorCost(entry, pricing, catalog);
+      if (costUsd !== null) return { costUsd, estimated: true, priceSource: 'conditional estimate', cacheSavingsUsd: savings };
+    }
+  } else if (entry.model.includes(',')) reason = 'Older multi-model reply has combined tokens without a per-model split.';
   else if (!rate) reason = 'No published price matches this model and speed variant.';
   else if (entry.cachedInputTokens > 0 && rate.cachedInput === null) reason = 'No cache-read rate is available for this model.';
   else if (entry.cacheWriteTokens > 0 && rate.cacheWrite === null) reason = 'No cache-write rate is available for this model.';
   if (reason) return { costUsd: null, estimated: false, priceSource: 'unavailable', unpricedReason: reason, cacheSavingsUsd: savings };
-  const longWrites = entry.cacheWriteLongTokens || 0;
-  const writeRate = rate.cacheWriteLong ?? rate.cacheWrite;
-  return { estimated: true, priceSource: override ? 'custom' : 'automatic', cacheSavingsUsd: savings, costUsd: (Math.max(0, entry.inputTokens - entry.cachedInputTokens - entry.cacheWriteTokens) * rate.input + entry.cachedInputTokens * rate.cachedInput + Math.max(0, entry.cacheWriteTokens - longWrites) * rate.cacheWrite + longWrites * writeRate + entry.outputTokens * rate.output) / 1e6 };
+  return { estimated: true, priceSource: override ? 'custom' : 'automatic', cacheSavingsUsd: savings, costUsd: costAtRate(entry, rate) };
 }
 
 function totals(entries) {

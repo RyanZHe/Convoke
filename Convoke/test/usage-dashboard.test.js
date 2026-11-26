@@ -46,3 +46,26 @@ test('provider, date, session, cache and daily totals reconcile without counting
   assert.deepEqual(chartDays(total[7], now.toISOString(), '7').slice(-3), ['2026-11-10', '2026-11-11', '2026-11-12']);
   assert.equal(chartDays({ days: [] }, now.toISOString(), 'all').length, 1);
 });
+
+test('average Cursor estimates count toward usage totals and only unresolved records stay unpriced', () => {
+  const data = { conversations: [{ id: 'chat' }] };
+  const now = new Date('2026-11-25T12:00:00Z');
+  const options = { runtimeId: 'cursor-agent', conversationId: 'chat', createdAt: now.toISOString() };
+  recordTokenUsage(data, { usage: { inputTokens: 100000, outputTokens: 10000, cacheReadTokens: 200000 } }, options);
+  recordTokenUsage(data, { model: 'auto', usage: { inputTokens: 100000, outputTokens: 10000 } }, options);
+  recordTokenUsage(data, { usage: { inputTokens: 10 } }, options);
+  recordTokenUsage(data, { usage: { inputTokens: 20, outputTokens: 10, cacheWriteTokens: 5 } }, options);
+  recordTokenUsage(data, { costUsd: 0, usage: { inputTokens: 10, outputTokens: 5 } }, options);
+  recordTokenUsage(data, { model: 'composer-2.5', usage: { inputTokens: 100000, outputTokens: 10000 } }, options);
+  const report = tokenAnalytics(data, now);
+  const total = report.periods[30];
+  assert.equal(total.unknownCosts, 2);
+  assert.equal(total.estimatedCosts, 3);
+  assert.ok(Math.abs(total.costUsd - 1.0175) < 1e-9);
+  assert.equal(total.providers[0].costUsd, total.costUsd);
+  assert.equal(total.days[0].costUsd, total.costUsd);
+  assert.equal(report.conversations.chat.costUsd, total.costUsd);
+  const auto = total.models.find(row => row.model === 'auto');
+  assert.equal(auto.unknownCosts, 0);
+  assert.deepEqual(auto.unpricedReasons, []);
+});

@@ -4021,7 +4021,7 @@ function renderRuntimeSettings() {
       child(field, 'small', '', 'Native Ask sessions remember earlier turns. Compare always starts independently. Save changes to apply a different connection.');
     }
     if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
-    if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); refreshAccountUsage(runtime.id); } });
+    if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
       renderRuntimeModelsSection(card, runtime);
       const modelField = child(card, 'label', 'settings-field runtime-model');

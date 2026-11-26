@@ -16,6 +16,7 @@ function costText(total) {
   if (total.unknownCosts === (total.records ?? total.calls)) return 'Unpriced';
   return `${money(total.costUsd)}${total.estimatedCosts ? ' est.' : ''}${total.unknownCosts ? ' + unpriced' : ''}`;
 }
+const cursorEstimateBasis = 'Assumes Composer 2.5 and Grok 4.7 at Standard and Fast speeds, with all four equally weighted.';
 function stat(parent, label, value) { const item = node(parent, 'div', '', 'token-stat'); node(item, 'span', label); node(item, 'strong', value); }
 function summary(parent, total) {
   parent.replaceChildren();
@@ -179,7 +180,7 @@ function renderDashboard() {
   }
   drawUsageChart({ period, series, now: analytics.generatedAt, selectedPeriod: $('tokenPeriod').value, metric, providerInfo, compact, money, count, costText, shortDate });
   const totals = $('tokenTotals'); totals.replaceChildren();
-  stat(totals, metric === 'tokens' ? 'Processed tokens' : 'Known cost (USD)', metric === 'tokens' ? tokenText(period) : costText(period));
+  stat(totals, metric === 'tokens' ? 'Processed tokens' : 'Cost (USD)', metric === 'tokens' ? tokenText(period) : costText(period));
   stat(totals, 'Cached input', compact(period.cachedInputTokens)); stat(totals, 'Uncached input', compact(period.uncachedInputTokens)); stat(totals, 'Output', compact(period.outputTokens)); stat(totals, 'Cache savings (est.)', money(period.cacheSavingsUsd) + (period.unknownSavings ? ' + unknown' : ''));
   renderTokenTypes(period); renderBreakdown(period, metricTotal);
   $('usageCoverage').textContent = period.unknownCosts || period.unknownTokens ? `${count(period.unknownCosts)} usage records unpriced / ${count(period.unknownTokens)} without token counts. Totals include available reports and estimates; missing data is not treated as free usage.` : 'All recorded usage in this selection has token counts and cost coverage.';
@@ -211,11 +212,19 @@ function renderBreakdown(period, metricTotal) {
     node(identity, 'strong', breakdown === 'day' ? shortDate(row.date) : row.model || 'Model not recorded');
     const share = metricTotal ? (metric === 'tokens' ? row.totalTokens : row.costUsd) / metricTotal * 100 : 0;
     const shareBar = node(name, 'div', '', 'usage-model-share'); shareBar.style.width = `${Math.max(0, Math.min(100, share))}%`; shareBar.style.background = info.color;
-    if (row.unpricedReasons?.length) { const detail = node(name, 'details', '', 'usage-unpriced-detail'); node(detail, 'summary', 'Why unpriced?'); for (const reason of row.unpricedReasons) node(detail, 'p', reason); }
-    const cost = node(tr, 'td', costText(row), row.unknownCosts === row.records ? 'usage-muted' : ''); cost.title = (row.priceSources || []).join(', ');
+    if (row.unpricedReasons?.length) {
+      const detail = node(name, 'details', '', 'usage-unpriced-detail'); node(detail, 'summary', 'Why unpriced?');
+      for (const reason of row.unpricedReasons) node(detail, 'p', reason);
+    }
+    const cost = node(tr, 'td', costText(row), row.unknownCosts === row.records ? 'usage-muted' : '');
+    cost.title = (row.priceSources || []).map(source => source === 'conditional estimate' ? cursorEstimateBasis : source).join(', ');
     node(tr, 'td', `${share.toFixed(1)}%`, 'usage-muted'); node(tr, 'td', tokenText(row), 'usage-muted');
     const action = node(tr, 'td', '', 'usage-row-action');
-    if (breakdown === 'model') { const edit = node(action, 'button', 'Set price', 'usage-text-button'); edit.type = 'button'; edit.onclick = () => { $('tokenPricingDetails').open = true; priceRow({ ...row.defaultPrice, runtimeId: row.runtimeId || '', model: row.model || '' }); $('tokenPricingDetails').scrollIntoView({ block: 'nearest' }); }; }
+    if (breakdown === 'model' && row.model?.trim() && !['auto', 'default'].includes(row.model.trim().toLowerCase())) {
+      const edit = node(action, 'button', 'Set price', 'usage-text-button');
+      edit.type = 'button';
+      edit.onclick = () => { $('tokenPricingDetails').open = true; priceRow({ ...row.defaultPrice, runtimeId: row.runtimeId || '', model: row.model }); $('tokenPricingDetails').scrollIntoView({ block: 'nearest' }); };
+    }
   });
   if (!sorted.length) { const row = node(rows, 'tr', ''); const empty = node(row, 'td', 'No recorded usage for this selection.', 'usage-muted'); empty.colSpan = 6; }
 }

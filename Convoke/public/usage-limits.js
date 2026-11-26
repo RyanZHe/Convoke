@@ -79,7 +79,10 @@ export function renderUsageLimits(container, agents, { provider = 'all', now = D
     .filter(agent => provider === 'all' || agent.runtimeId === provider)
     .sort((a, b) => (ORDER.indexOf(a.runtimeId) + 1 || 99) - (ORDER.indexOf(b.runtimeId) + 1 || 99));
   if (!visible.length) {
-    node(container, 'p', 'usage-limits-empty', error || (loading ? 'Checking plan limits…' : 'No plan limits to show. Enable an agent in Settings and sign in to its account.'));
+    const empty = provider === 'antigravity'
+      ? 'Antigravity plan limit checks are disabled.'
+      : 'No plan limits to show. Enable an agent in Settings and sign in to its account.';
+    node(container, 'p', 'usage-limits-empty', error || (loading ? 'Checking plan limits…' : empty));
     return;
   }
   for (const agent of visible) {
