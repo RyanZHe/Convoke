@@ -5,9 +5,9 @@ const PROVIDERS = {
   codex: { name: 'Codex', icon: 'openai', color: 'var(--usage-codex-color, #e4e0d8)' },
   claude: { name: 'Claude', icon: 'claude', color: '#df805c' },
   'cursor-agent': { name: 'Cursor', icon: 'cursor', color: '#72b3bc' },
-  antigravity: { name: 'Antigravity', icon: 'gemini', color: '#9c85d7' },
+  'antigravity-cli': { name: 'Antigravity CLI', icon: 'gemini', color: '#9c85d7' },
 };
-const ORDER = ['codex', 'claude', 'cursor-agent', 'antigravity'];
+const ORDER = Object.keys(PROVIDERS);
 const NAMES = { '5-hour': 'Session', weekly: 'Weekly', 'monthly included': 'Overall', 'monthly shared pool': 'Shared pool', 'monthly auto': 'Auto', 'monthly api models': 'API models', 'monthly requests': 'Requests' };
 
 const durationMins = window => window.windowDurationMins ?? ({ '5-hour': 300 })[String(window.label).toLowerCase()] ?? (/weekly/i.test(window.label) ? 10080 : /monthly/i.test(window.label) ? 43200 : Infinity);
@@ -79,9 +79,7 @@ export function renderUsageLimits(container, agents, { provider = 'all', now = D
     .filter(agent => provider === 'all' || agent.runtimeId === provider)
     .sort((a, b) => (ORDER.indexOf(a.runtimeId) + 1 || 99) - (ORDER.indexOf(b.runtimeId) + 1 || 99));
   if (!visible.length) {
-    const empty = provider === 'antigravity'
-      ? 'Antigravity plan limit checks are disabled.'
-      : 'No plan limits to show. Enable an agent in Settings and sign in to its account.';
+    const empty = 'No plan limits to show. Enable an agent in Settings and sign in to its account.';
     node(container, 'p', 'usage-limits-empty', error || (loading ? 'Checking plan limits…' : empty));
     return;
   }
