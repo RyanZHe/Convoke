@@ -87,7 +87,8 @@ async function quotaServer(t, { cursorRead, cursorIdentity, legacyRead = () => a
   const runtimes = [{ id: 'cursor-agent', enabled: true, transport: 'native' }, { id: 'antigravity', enabled: true }];
   const server = createApp({ store: { data: seededData(), save() {} }, env: {}, detectRuntimesImpl: async () => ({ runtimes }), readCursorPlanUsageImpl: legacyRead,
     providerHubImpl: { cursorAccount: cursorRead, cursorUsageIdentity: cursorIdentity, close() {} },
-    antigravityImpl: { usage: () => assert.fail('Antigravity quota check must remain disabled'), usageIdentity: () => assert.fail('Antigravity quota identity must remain disabled') },
+    antigravityImpl: { usage: () => assert.fail('CLI quota must not call ACP'), usageIdentity: () => assert.fail('CLI quota must not read ACP identity') },
+    readAntigravityCliUsageImpl: () => assert.fail('CLI quota must not run without an executable'),
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
@@ -99,7 +100,7 @@ async function quotaServer(t, { cursorRead, cursorIdentity, legacyRead = () => a
 }
 const report = (runtimeId, usedPercent, accountKey) => ({ runtimeId, status: 'available', windows: [{ id: 'quota', label: 'Reported quota', bucket: runtimeId, usedPercent }], updatedAt: '2026-11-10T10:00:00Z', accountKey });
 
-test('usage API includes native Cursor quota, skips Antigravity, deduplicates requests, hides identity, and clears externally switched accounts', async t => {
+test('usage API includes native Cursor quota, reports missing Antigravity CLI, and clears externally switched accounts', async t => {
   let account = 'account-a', cursorCalls = 0, mode = 'success';
   const read = async () => {
     cursorCalls++;
@@ -107,8 +108,11 @@ test('usage API includes native Cursor quota, skips Antigravity, deduplicates re
     return report('cursor-agent', account === 'account-a' ? 30 : 80, account);
   };
   const { get } = await quotaServer(t, { cursorRead: read, cursorIdentity: async () => account });
-  const first = await get(); assert.equal(first.agents.length, 3); assert.equal(first.agents[2].windows[0].usedPercent, 30);
+  const first = await get(); assert.equal(first.agents.length, 4); assert.equal(first.agents[2].windows[0].usedPercent, 30);
   assert.ok(!first.agents.some(agent => agent.runtimeId === 'antigravity'));
+  const antigravityCli = first.agents.find(agent => agent.runtimeId === 'antigravity-cli');
+  assert.equal(antigravityCli.status, 'unavailable');
+  assert.match(antigravityCli.reason, /Install the Antigravity CLI/);
   assert.ok(!JSON.stringify(first).includes('account-a'));
   await Promise.all([get(), get()]); assert.equal(cursorCalls, 1);
   mode = 'network'; const stale = await get(true); assert.equal(stale.agents[2].stale, true);

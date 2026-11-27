@@ -623,7 +623,8 @@ function renderPlanUsage() {
   setUsageLimits(planUsage, { loading: Boolean(usageTask) && !planUsage.length });
   const cards = $('planUsageCards'); cards.replaceChildren();
   for (const agent of planUsage) {
-    const name = chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
+    const antigravityCli = agent.runtimeId === 'antigravity-cli';
+    const name = antigravityCli ? 'Antigravity CLI' : chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
     const card = child(cards, 'button', 'usage-card');
     card.type = 'button'; card.dataset.usageAgent = agent.runtimeId;
     card.setAttribute('popovertarget', 'planUsage');
@@ -707,7 +708,7 @@ function renderPlanUsage() {
       }
       if (agent.updatedAt) child(detail, 'small', 'usage-bar-source', `${agent.source || 'Agent report'} / ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
       if (agent.stale || !agent.windows.length) {
-        const status = child(detail, 'small', 'usage-bar-status', agent.stale ? 'Stale' : 'Unavailable');
+        const status = child(detail, 'small', 'usage-bar-status', antigravityCli && agent.reason ? agent.reason : agent.stale ? 'Stale' : 'Unavailable');
         status.title = agent.reason || '';
       }
     };

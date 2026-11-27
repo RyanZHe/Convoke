@@ -5,7 +5,7 @@ const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
 const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(value || 0) < 0.01 ? 5 : 2 }).format(value || 0);
-const providerInfo = id => ({ codex: { name: 'Codex', color: 'var(--usage-codex-color, #e4e0d8)', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' } })[id] || { name: id || 'Unknown provider', color: '#8a847a' };
+const providerInfo = id => ({ codex: { name: 'Codex', color: 'var(--usage-codex-color, #e4e0d8)', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' }, 'antigravity-cli': { name: 'Antigravity CLI', color: '#9c85d7', icon: 'gemini' } })[id] || { name: id || 'Unknown provider', color: '#8a847a' };
 const tokenText = total => total?.records && total.unknownTokens === total.records ? 'Unavailable' : compact(total?.totalTokens) + (total?.unknownTokens ? ' + unknown' : '');
 const shortDate = date => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function node(parent, tag, text, className = '') {
@@ -33,6 +33,7 @@ export function setUsageLimits(agents, { loading = false, error = '' } = {}) {
 }
 function renderLimits() {
   selectButtons('usageMetricTabs', 'metric', metric);
+  setProviderOptions(limits.agents);
   renderUsageLimits($('usageLimits'), limits.agents, { provider: $('usageProvider').value, loading: limits.loading, error: limits.error });
 }
 function showView() {
@@ -150,19 +151,23 @@ function installProviderPicker() {
   });
   button.addEventListener('keydown', event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.showPopover(); } });
 }
-function renderDashboard() {
-  syncProviderPicker();
-  if (showView()) return renderLimits();
-  const analytics = latest?.tokenAnalytics; if (!analytics) return;
-  const selectedProvider = $('usageProvider').value;
-  const available = analytics.periods.all?.providers || [];
+function setProviderOptions(available) {
+  const select = $('usageProvider');
   const key = available.map(provider => provider.runtimeId).join('|');
-  if ($('usageProvider').dataset.key !== key) {
-    $('usageProvider').replaceChildren(); const all = node($('usageProvider'), 'option', 'All providers'); all.value = 'all';
-    for (const provider of available) { const option = node($('usageProvider'), 'option', providerInfo(provider.runtimeId).name); option.value = provider.runtimeId; }
-    $('usageProvider').value = available.some(provider => provider.runtimeId === selectedProvider) ? selectedProvider : 'all'; $('usageProvider').dataset.key = key;
-    syncProviderPicker();
+  if (select.dataset.key !== key) {
+    const selectedProvider = select.value;
+    select.replaceChildren(); const all = node(select, 'option', 'All providers'); all.value = 'all';
+    for (const provider of available) { const option = node(select, 'option', providerInfo(provider.runtimeId).name); option.value = provider.runtimeId; }
+    select.value = available.some(provider => provider.runtimeId === selectedProvider) ? selectedProvider : 'all';
+    select.dataset.key = key;
   }
+  syncProviderPicker();
+}
+function renderDashboard() {
+  if (showView()) return renderLimits();
+  const analytics = latest?.tokenAnalytics;
+  setProviderOptions(analytics?.periods.all?.providers || []);
+  if (!analytics) return;
   const full = analytics.periods[$('tokenPeriod').value];
   const filtered = $('usageProvider').value !== 'all';
   const period = filtered ? full.providers.find(provider => provider.runtimeId === $('usageProvider').value) || { calls: 0, days: [], models: [] } : full;

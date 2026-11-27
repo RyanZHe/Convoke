@@ -22,6 +22,7 @@ import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
+import { ANTIGRAVITY_CLI_USAGE_ID, readAntigravityCliUsage } from './antigravity-quota.js';
 import { createAntigravity, antigravityRoot } from './antigravity.js';
 import { ACP_TIMEOUT } from './acp.js';
 import { createProviderHub } from './provider-hub.js';
@@ -496,7 +497,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   migrateTokenUsage(storage.data);
   restoreDiscussionRooms(storage.data);
@@ -679,21 +680,33 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   let codexUsageSource, codexUsageGeneration = 0;
   function invalidateCodexUsage() { codexUsageGeneration++; codexUsage = null; codexUsageTask = null; codexUsageCheckedAt = 0; }
   const subscriptionUsage = new Map();
+  const blockedAntigravityUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
-    const name = id === 'claude' ? 'Claude' : 'Cursor';
+    const antigravityCli = id === ANTIGRAVITY_CLI_USAGE_ID;
+    const name = antigravityCli ? 'Antigravity' : id === 'claude' ? 'Claude' : 'Cursor';
     const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
+    if (antigravityCli && !runtime?.executablePath) {
+      subscriptionUsage.delete(id);
+      return unavailableUsage(id, 'Install the Antigravity CLI in Settings to check its quota.');
+    }
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
     if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
-    const identity = async () => JSON.stringify([runtime.transport, nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    if (antigravityCli && blockedAntigravityUsage.has(runtime.executablePath)) return blockedAntigravityUsage.get(runtime.executablePath);
+    const identity = async () => JSON.stringify([runtime.transport, antigravityCli ? runtime.executablePath : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
-      cached.task = Promise.resolve().then(() => reader({ env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
+      const reader = antigravityCli ? readAntigravityCliUsageImpl : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+      cached.task = Promise.resolve().then(() => reader({ runtime, env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
         cached.value = result;
       }).catch(cause => {
+        if (antigravityCli && cause.code === 'model_turn') {
+          cached.value = unavailableUsage(id, cause.message);
+          blockedAntigravityUsage.set(runtime.executablePath, cached.value);
+          return;
+        }
         // Retain measurements only for a temporary failure of the same credential/account.
         const retain = ['network', 'rate_limit', 'response'].includes(cause.code) && cause.accountKey && cause.accountKey === cached.value?.accountKey && cached.value?.windows?.length;
         const reason = ['credentials', 'auth', 'network', 'rate_limit', 'response'].includes(cause.code) ? cause.message : 'Could not check subscription usage. Try Refresh.';
@@ -877,13 +890,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'GET' && pathname === '/api/usage') {
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const refresh = url.searchParams.get('refresh') === '1';
-        // Antigravity quota checks are disabled for now because calling Google's internal quota endpoints can trigger account bans.
-        const [codex, claude, cursor] = await Promise.all([
+        const antigravityRuntime = runtimes.find(runtime => runtime.id === 'antigravity');
+        const agents = await Promise.all([
           getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
+          ...(antigravityRuntime ? [getSubscriptionUsage(antigravityRuntime, ANTIGRAVITY_CLI_USAGE_ID, refresh)] : []),
         ]);
-        return respond(res, 200, { agents: [codex, claude, cursor] });
+        return respond(res, 200, { agents });
       }
       if (req.method === 'GET' && pathname === '/api/pet') {
         return respond(res, 200, { settings: publicAvatarSettings(), activity: petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes }) });
