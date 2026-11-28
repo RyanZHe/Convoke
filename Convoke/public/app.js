@@ -2251,7 +2251,7 @@ function renderModes() {
   $('chatPage').classList.toggle('is-discuss', currentMode === 'discuss');
   syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Selected local CLI', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
+  const hints = { ask: 'Ask a question, use /goal <objective>, or /loop <task>', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
   $('draft').placeholder = currentMode === 'discuss' ? 'Message the group…' : 'Message your agent…';
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : worktreeMode() ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
@@ -3141,6 +3141,14 @@ $('composerForm').addEventListener('submit', async event => {
   const selected = room();
   if ((!body && !attachments) || !selected || selected.archivedAt || (currentMode === 'discuss' && discussionSaves.has(selected.id))) return;
   const replyToMessageId = currentMode === 'discuss' ? composerReplyTo.get(selected.id)?.id : undefined;
+  if (currentMode === 'ask' && !selected.draft && !attachments && /^\/goal(?:\s+(?:pause|resume|clear))?$/i.test(body)) {
+    try {
+      await request(`/api/conversations/${selected.id}/messages`, { method: 'POST', body: JSON.stringify({ mode: 'ask', body }) });
+      if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+      render();
+    } catch (error) { toast(error.message); }
+    return;
+  }
   if (roomBusy(selected.id) && canInterject(selected.id)) {
     $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(selected.id);
     try { await request(`/api/conversations/${selected.id}/messages`, { method: 'POST', body: JSON.stringify({ body, mode: 'discuss', attachments, ...(replyToMessageId ? { replyToMessageId } : {}) }) }); renderMessages(); }
