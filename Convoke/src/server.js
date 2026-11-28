@@ -222,7 +222,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       // Opus and Fable (Claude), Sol and Astra (Codex) may delegate to Gemini and Grok subagents in Ask.
       if (openSubagents && mode === 'ask' && phase === 'answer' && runtime.transport !== 'cli') {
         const leadModel = runtime.model || (runtime.id === 'claude' ? (await readClaudeDefaultModel({ env }))?.id : '');
-        if (canLeadSubagents(runtime.id, leadModel)) subagents = openSubagents({ runtimes, leadRuntimeId: runtime.id, turnId, operation, signal, webSearch: Boolean(runtime.webSearch),
+        if (canLeadSubagents(runtime.id, leadModel)) subagents = openSubagents({ runtimes, leadRuntimeId: runtime.id, turnId, operation, signal, webSearch: Boolean(runtime.webSearch), onOperationsChange,
           ...(approvals ? { approvals: { request: (subagent, request) => approvals.request(subagent, roomId, request, signal), cancel: subagent => approvals.cancel(subagent) } } : {}) });
       }
       // Web content is untrusted: say so alongside the permission to search.
@@ -613,7 +613,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     opsPushTimer = setTimeout(() => {
       opsPushTimer = null;
       emitSse('operations', { operations: [...operations.values()] });
-    }, 70);
+    }, 50);
     opsPushTimer.unref?.();
   };
   const pushState = () => {
@@ -893,6 +893,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       if (req.method === 'GET' && pathname === '/api/state') return respond(res, 200, getState());
       if (req.method === 'GET' && pathname === '/api/events') {
+        res.socket?.setNoDelay?.(true);
         res.writeHead(200, {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache, no-transform',

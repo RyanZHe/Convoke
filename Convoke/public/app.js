@@ -1809,21 +1809,50 @@ function activityList(parent, entries, { live = false, keyPrefix = '' } = {}) {
   });
   return list;
 }
+function cleanLiveText(text, isDiscussion = false) {
+  let out = String(text ?? '');
+  if (isDiscussion) {
+    out = out.replace(/^\s*<!--\s*new:[\s\S]*?(?:-->[ \t]*(?:\r?\n|$)|$)/i, '');
+    if (/^\s*<!--?\s*(?:n(?:ew?)?)?$/i.test(out)) return '';
+  }
+  return out.replace(/\s*<!--\s*(?:avatar\b|room-decision:)[\s\S]*$/i, '');
+}
 function typingCard(parent, agent, waiting = false) {
   const card = child(parent, 'article', 'message typing-message');
   card.append(createAvatar(`local:${agent.runtimeId}`));
   const inner = child(card, 'div', 'message-body');
-  child(inner, 'div', 'message-name', agentWorkName(agent));
+  const heading = child(inner, 'div', 'message-top');
+  if (agent.phase === 'comparison' && agent.runtimeId && agentCompany(agent.runtimeId)) {
+    const company = agentCompany(agent.runtimeId);
+    const badge = child(heading, 'img', 'company-icon comparison-agent-icon');
+    badge.alt = '';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.dataset.company = company;
+    badge.src = `/icons/${company}.svg`;
+  }
+  child(heading, 'span', 'message-name', agentWorkName(agent));
   child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
   thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
-  // In a discussion an agent may answer with the pass marker; that is not shown as a draft reply.
-  // The avatar line an agent may end with is removed from the saved reply; hide it while it streams too.
-  const entries = (agent.activity?.entries || []).map(entry => entry.kind === 'text' ? { ...entry, text: entry.text.replace(/\s*<!--\s*(?:avatar\b|room-decision:)[\s\S]*$/i, '') } : entry)
+  // In a discussion an agent may answer with the pass marker or novelty header; hide those while streaming.
+  // The avatar and room-decision lines an agent may end with are removed from the saved reply; hide them too.
+  const entries = (agent.activity?.entries || [])
+    .map(entry => entry.kind === 'text' ? { ...entry, text: cleanLiveText(entry.text, agent.phase === 'discussion') } : entry)
     .filter(entry => !(entry.kind === 'text' && !entry.text.trim()) && !(agent.phase === 'discussion' && entry.kind === 'text' && '[pass]'.startsWith(entry.text.trim().toLowerCase())));
-  if (entries.some(entry => entry.kind !== 'thinking')) activityList(inner, entries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}` });
+  const nonThinking = entries.filter(entry => entry.kind !== 'thinking');
+  // The trailing text entry is the live reply itself; earlier entries (tools, plans, pre-tool notes) stay in the activity list.
+  const streamingReply = !waiting && nonThinking.at(-1)?.kind === 'text' ? nonThinking.at(-1) : null;
+  const activityEntries = streamingReply ? nonThinking.slice(0, -1) : nonThinking;
+  if (activityEntries.length) activityList(inner, activityEntries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}` });
+  if (streamingReply) {
+    card.classList.add('is-streaming');
+    const bubble = child(inner, 'div', 'bubble streaming-bubble');
+    bubble.append(renderMarkdown(streamingReply.text, { conversationId: currentRoomId, project: room()?.project }));
+  }
   const asking = agent.approvals?.length > 0;
-  const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
-  if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
+  if (!streamingReply || asking) {
+    const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
+    if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
+  }
   return card;
 }
 // A subagent is named by the model family its lead asked for (Gemini, Grok), not by the runtime serving it.

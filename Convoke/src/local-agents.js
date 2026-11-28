@@ -219,7 +219,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
             if (event && typeof event === 'object') {
               const model = reportedModel([event]); if (model) onMetadata?.({ model });
               if (runtime.id === 'claude' && event.type === 'rate_limit_event') onMetadata?.({ rateLimitEvent: event });
-              tracker.push(event);
+              if (tracker.push(event)) onActivity?.(tracker.state);
               if (project && !neededForResult(runtime.id, event)) return;
             }
             retain(line);

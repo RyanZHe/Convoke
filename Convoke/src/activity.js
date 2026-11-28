@@ -124,7 +124,8 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
       let last = state.entries.at(-1);
       if (!(last?.kind === 'text' && last.streaming)) last = add({ kind: 'text', text: '', streaming: true });
       if (!last) return false;
-      if (last.text.length < MAX_TEXT) last.text += delta.text;
+      if (last.text.length >= MAX_TEXT) { state.truncated = true; return false; }
+      last.text = boundedText(last.text + delta.text);
       return true;
     }
     let updated = false;

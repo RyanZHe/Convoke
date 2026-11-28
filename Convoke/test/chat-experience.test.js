@@ -14,7 +14,8 @@ function createFixtureStore(conversations = [{ id: 'room-1', type: 'chat', title
 }
 
 test('GET /api/events streams live operations and state updates and closes cleanly', async () => {
-  let release;
+  let pushNext, release;
+  const stepOne = new Promise(resolve => { pushNext = resolve; });
   const held = new Promise(resolve => { release = resolve; });
   const store = createFixtureStore();
   const app = createApp({
@@ -22,7 +23,11 @@ test('GET /api/events streams live operations and state updates and closes clean
     env: {},
     detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, installed: true, executablePath: process.execPath }] }),
     runLocalAgentImpl: async options => {
-      options.onActivity?.({ entries: [{ kind: 'text', text: 'Working...' }], changedFiles: [], truncated: false });
+      const timeline = { entries: [], changedFiles: [], truncated: false };
+      options.onActivity?.(timeline);
+      await stepOne;
+      timeline.entries.push({ kind: 'text', text: 'Working...' });
+      options.onActivity?.(timeline);
       await held;
       return { content: 'Finished reply', runtimeId: 'codex', runtimeName: 'Codex' };
     },
@@ -52,7 +57,9 @@ test('GET /api/events streams live operations and state updates and closes clean
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ body: 'Hi', mode: 'ask', runtimeId: 'codex' }),
     });
-    await readUntil(text => text.includes('Working...') && text.includes('event: state'));
+    await readUntil(text => text.includes('event: state') && text.includes('"entries":[]'));
+    pushNext();
+    await readUntil(text => text.includes('Working...'));
     release();
     const res = await postPromise;
     assert.equal(res.status, 200);

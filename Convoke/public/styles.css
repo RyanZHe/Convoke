@@ -1112,23 +1112,36 @@ th[aria-sort=descending] .sort-indicator { opacity: 1; border-top-color: current
   border: 1px solid var(--theme-border);
   background: var(--theme-surface-card);
 }
+.typing-message.is-streaming,
 .comparison-column .typing-message { padding: 0; border: 0; background: transparent; }
 .typing-status { display: flex; gap: 8px; align-items: center; color: var(--theme-accent-text); font-size: 12px; line-height: 1.6; }
 .typing-dots { letter-spacing: 3px; animation: typing-pulse 1.2s ease-in-out infinite; }
 @keyframes typing-pulse { 50% { opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .typing-dots { animation: none; } }
+.streaming-bubble > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+.streaming-bubble > blockquote:last-child > p:last-child::after,
+.streaming-bubble > :is(ul, ol):last-child > li:last-child::after,
+.streaming-bubble > pre:last-child > code::after,
+.streaming-bubble:not(:has(> :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre):last-child))::after,
 .typing-message .activity-list > .activity-note:last-child::after {
   content: '';
   display: inline-block;
   width: 2px;
   height: 1em;
-  background: currentColor;
+  background: var(--theme-accent-solid);
   margin-left: 3px;
   vertical-align: text-bottom;
   animation: streaming-caret 1s steps(2, start) infinite;
 }
 @keyframes streaming-caret { to { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .typing-message .activity-list > .activity-note:last-child::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .streaming-bubble > :is(p, h1, h2, h3, h4, h5, h6):last-child::after,
+  .streaming-bubble > blockquote:last-child > p:last-child::after,
+  .streaming-bubble > :is(ul, ol):last-child > li:last-child::after,
+  .streaming-bubble > pre:last-child > code::after,
+  .streaming-bubble:not(:has(> :is(p, h1, h2, h3, h4, h5, h6, blockquote, ul, ol, pre):last-child))::after,
+  .typing-message .activity-list > .activity-note:last-child::after { animation: none; }
+}
 
 .thinking-trace { margin: 0 0 12px; border: 1px solid var(--theme-border); border-radius: 10px; background: var(--theme-surface); min-width: 0; }
 .thinking-trace > summary { cursor: pointer; padding: 8px 12px; font-size: 12px; font-weight: 500; color: var(--theme-text-secondary); }
