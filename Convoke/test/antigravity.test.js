@@ -250,7 +250,7 @@ test('ACP permission requests reach the user only for web tools, and only offere
     return {};
   }, async close() {} }) });
   const replies = ['yes', 'forged', 'yes'];
-  const result = await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onApproval: async request => { asked.push(request); return replies.shift(); } });
+  const snapshots = []; const result = await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onActivity: activity => snapshots.push(activity.entries.map(e => e.text || e.label)), onApproval: async request => { asked.push(request); return replies.shift(); } }); assert.ok(snapshots.some(entries => entries.includes('done')));
   assert.ok(result.activity.entries.some(entry => entry.label === 'Blocked: run_command' && entry.status === 'failed'), 'a refused request is recorded');
   assert.equal(asked.length, 3, 'non-web tools never reach the user');
   assert.equal(asked[2].kind, 'search', 'the current "Run search_web?" title is recognised as a web search');

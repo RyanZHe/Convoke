@@ -64,6 +64,7 @@ test('regular chats capture thinking from fragmented CLI output and a final line
       { type: 'assistant', message: { content: [{ type: 'thinking', thinking: 'Checking options.' }] } },
     ];
     let live;
+    let notifications = 0;
     const runner = createLocalRunner({ spawnImpl: () => {
       const child = new EventEmitter();
       child.stdout = new PassThrough(); child.stderr = new PassThrough(); child.stdin = new PassThrough();
@@ -75,9 +76,10 @@ test('regular chats capture thinking from fragmented CLI output and a final line
       });
       return child;
     } });
-    const result = await runner.run({ runtime: { id, name: id, executablePath: process.execPath }, env: { ANTHROPIC_MODEL: 'test' }, messages: [{ role: 'user', content: 'Hi' }], onActivity: state => { live = state; } });
+    const result = await runner.run({ runtime: { id, name: id, executablePath: process.execPath }, env: { ANTHROPIC_MODEL: 'test' }, messages: [{ role: 'user', content: 'Hi' }], onActivity: state => { live = state; notifications++; } });
     assert.equal(result.content, 'Answer');
     assert.equal(live.entries.at(-1).text, 'Checking options.');
+    assert.ok(notifications >= 2, `${id} runner must notify onActivity when events arrive`);
     assert.deepEqual(result.activity.entries.at(-1), { kind: 'thinking', text: 'Checking options.' });
   }
 });

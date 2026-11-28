@@ -123,7 +123,7 @@ test('Codex app-server starts or resumes with current permissions and requires t
   const options = { ...packet, runtime: { id: 'codex', executablePath: process.execPath, model: 'codex-model' }, env: { ELECTRON_RUN_AS_NODE: '1' }, cwd: root, profileDirectory: path.join(root, 'codex-home'), sessionId: undefined };
   try {
     let live;
-    const result = await provider.sendTurn({ ...options, onActivity: activity => { live = activity; } });
+    const snapshots = []; const result = await provider.sendTurn({ ...options, onActivity: activity => { live = activity; snapshots.push(activity.entries.map(e => e.text)); } }); assert.ok(snapshots.some(entries => entries.includes('Hello')));
     assert.equal(result.usage.totalTokens, 40); assert.equal(result.usage.inputTokens, 30);
     assert.deepEqual(result.context, { used: 20, size: 272000 });
     assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'codex-thread'); assert.equal(live.entries[0].text, 'Hello');
@@ -169,10 +169,10 @@ test('SDK worker handles fragmented streaming and cancellation without returning
   const provider = createSdkProvider({ spawnImpl: (file, args, options) => spawn(process.execPath, [fixture], options) });
   try {
     let live;
-    const options = { runtime: { id: 'cursor-agent' }, cwd: directory, env: process.env, prompt: 'literal', onActivity: activity => { live = activity; } };
+    const snapshots = []; const options = { runtime: { id: 'cursor-agent' }, cwd: directory, env: process.env, prompt: 'literal', onActivity: activity => { live = activity; snapshots.push(activity.entries.map(({ kind, text }) => [kind, text])); } };
     const result = await provider.sendTurn(options);
     assert.equal(result.content, 'Hello'); assert.equal(result.sessionId, 'worker-session');
-    assert.deepEqual(live.entries.map(({ kind, text }) => [kind, text]), [['thinking', 'I will answer briefly.'], ['text', 'Hello'], ['thinking', 'Then more.']]);
+    assert.deepEqual(live.entries.map(({ kind, text }) => [kind, text]), [['thinking', 'I will answer briefly.'], ['text', 'Hello'], ['thinking', 'Then more.']]); assert.ok(snapshots.some(entries => entries.some(([kind, text]) => kind === 'text' && text === 'Hel')));
     const controller = new AbortController();
     const pending = provider.sendTurn({ ...options, prompt: 'hang', signal: controller.signal });
     setTimeout(() => controller.abort(), 100);

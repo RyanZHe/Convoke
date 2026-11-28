@@ -296,6 +296,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         const step = tool.toolCallId && steps.get(tool.toolCallId);
         if (step) Object.assign(step, { label, status: 'failed', blocked: true });
         else activity.entries.push({ kind: 'step', action: 'tool', label, detail: '', status: 'failed' });
+        onActivity?.(activity);
       };
       const client = await connection(runtime, { signal, directory: cwd, onApproval, onBlocked, ...(turnTimeoutMs ? { deadline: turnTimeoutMs } : {}), webSearch: Boolean(runtime.webSearch), onUpdate: params => {
         if (params?.sessionId !== sessionId) return;
@@ -306,12 +307,19 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           const kind = update.sessionUpdate === 'agent_thought_chunk' ? 'thinking' : 'text';
           let entry = activity.entries.at(-1);
           if (entry?.kind !== kind && activity.entries.length < 300) { entry = { kind, text: '' }; activity.entries.push(entry); }
-          if (entry?.kind === kind) { const next = entry.text + text; if (next.length > 20000) activity.truncated = true; entry.text = next.slice(0, 20000); }
-          else activity.truncated = true;
+          if (entry?.kind === kind) {
+            const next = entry.text + text;
+            if (next.length > 20000) activity.truncated = true;
+            const clipped = next.slice(0, 20000);
+            if (clipped !== entry.text) { entry.text = clipped; onActivity?.(activity); }
+          } else activity.truncated = true;
         } else if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate)) {
           let step = steps.get(update.toolCallId);
           if (!step && activity.entries.length < 300) { step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running' }; steps.set(update.toolCallId, step); activity.entries.push(step); }
-          if (step && !step.blocked) Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
+          if (step && !step.blocked) {
+            Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
+            onActivity?.(activity);
+          }
         } else if (update?.sessionUpdate === 'usage_update') {
           usage = update;
           // ACP reports the session's context occupancy and window as `used` and `size`.

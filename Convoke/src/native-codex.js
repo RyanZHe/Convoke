@@ -92,18 +92,21 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
           const id = params.itemId; items.set(id, (items.get(id) || '') + (params.delta || ''));
           let entry = tracker.state.entries.find(item => item.providerItemId === id);
           if (!entry && tracker.state.entries.length < 300) { entry = { kind: 'text', text: '', providerItemId: id }; tracker.state.entries.push(entry); }
-          if (entry) entry.text = items.get(id).slice(0, 20000);
+          if (entry) {
+            const next = items.get(id).slice(0, 20000);
+            if (next !== entry.text) { entry.text = next; options.onActivity?.(tracker.state); }
+          }
         } else if (['item/reasoning/summaryTextDelta', 'item/reasoning/textDelta'].includes(method)) {
           const id = `thinking:${params.itemId}`;
           const text = (items.get(id) || '') + (params.delta || ''); items.set(id, text);
-          tracker.push({ type: 'item.updated', item: { id: params.itemId, type: 'reasoning', text } });
+          if (tracker.push({ type: 'item.updated', item: { id: params.itemId, type: 'reasoning', text } })) options.onActivity?.(tracker.state);
         } else if (method === 'item/started' || method === 'item/completed') {
           const item = params.item;
           if (item?.type === 'agentMessage' && method === 'item/completed') {
             content = item.text || items.get(item.id) || content;
             const entry = tracker.state.entries.find(entry => entry.providerItemId === item.id);
-            if (entry) { entry.text = content.slice(0, 20000); delete entry.providerItemId; }
-            else tracker.push({ type: 'item.completed', item: { ...item, type: 'agent_message' } });
+            if (entry) { entry.text = content.slice(0, 20000); delete entry.providerItemId; options.onActivity?.(tracker.state); }
+            else if (tracker.push({ type: 'item.completed', item: { ...item, type: 'agent_message' } })) options.onActivity?.(tracker.state);
           }
           else if (item?.type === 'dynamicToolCall' && projectTools.some(spec => spec.name === item.tool)) {
             const event = method === 'item/started' ? 'item.started' : 'item.completed';
@@ -112,11 +115,11 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             const step = item.tool === 'project_command' ? { type: 'command_execution', command: args.command } :
               item.tool === 'project_edit' ? { type: 'file_change', changes: [{ path: args.path, kind: args.before ? 'update' : 'add' }] } :
               { type: 'mcp_tool_call', tool: item.tool };
-            tracker.push({ type: event, item: { ...step, id: item.id, status } });
+            if (tracker.push({ type: event, item: { ...step, id: item.id, status } })) options.onActivity?.(tracker.state);
           }
           else if (item) {
             const type = { commandExecution: 'command_execution', fileChange: 'file_change', webSearch: 'web_search', reasoning: 'reasoning', mcpToolCall: 'mcp_tool_call', plan: 'plan' }[item.type];
-            if (type) tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: typeof item.text === 'string' ? item.text : [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode, plan: item.plan, steps: item.steps, items: item.items } });
+            if (type && tracker.push({ type: method === 'item/started' ? 'item.started' : 'item.completed', item: { ...item, type, text: typeof item.text === 'string' ? item.text : [...(item.summary || []), ...(item.content || [])].filter(value => typeof value === 'string').join('\n'), command: item.command, aggregated_output: item.aggregatedOutput, exit_code: item.exitCode, plan: item.plan, steps: item.steps, items: item.items } })) options.onActivity?.(tracker.state);
           }
         } else if (method === 'thread/tokenUsage/updated') {
           const report = params.tokenUsage;

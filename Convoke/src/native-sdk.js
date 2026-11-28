@@ -16,8 +16,10 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
     const cursorDeltaKinds = new Set();
     const cursorChunk = (thinking, text) => {
       if (typeof text !== 'string' || !text) return;
-      if (thinking && tracker.state.entries.at(-1)?.kind !== 'thinking') tracker.push({ type: 'stream_event', event: { type: 'message_start' } });
-      tracker.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: text } : { type: 'text_delta', text } } });
+      let changed = false;
+      if (thinking && tracker.state.entries.at(-1)?.kind !== 'thinking') changed = tracker.push({ type: 'stream_event', event: { type: 'message_start' } }) || changed;
+      changed = tracker.push({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: thinking ? { type: 'thinking_delta', thinking: text } : { type: 'text_delta', text } } }) || changed;
+      if (changed) options.onActivity?.(tracker.state);
     };
     return new Promise((resolve, reject) => {
       if (options.signal?.aborted) return reject(new Error('Provider request cancelled.'));
@@ -41,7 +43,7 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
         else if (value.type === 'metadata') options.onMetadata?.({ model: value.model });
         else if (value.type === 'login-url') options.onLoginUrl?.(value.url);
         else if (value.type === 'rate-limit') { rateLimitEvents.push(value.event); options.onMetadata?.({ rateLimitEvent: value.event }); }
-        else if (value.type === 'activity') tracker.push(value.event);
+        else if (value.type === 'activity') { if (tracker.push(value.event)) options.onActivity?.(tracker.state); }
         else if (value.type === 'cursor-delta') {
           cursorDeltaKinds.add(value.update.type);
           cursorChunk(value.update.type === 'thinking-delta', value.update.text);
