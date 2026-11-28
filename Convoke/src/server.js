@@ -1,3 +1,6 @@
+import { goalCommand, finishGoalStep } from './goals.js';
+import { configureLoopSchedule, dispatchDueLoops } from './loop-schedule.js';
+import { runChatLoop } from './chat-loop.js';
 import { createPricingRefresh } from './model-pricing.js';
 import { createBenchmarkRefresh, matchBenchmarks, benchmarkInfo, validateBenchmarkKey } from './model-benchmarks.js';
 import { contextUsage, migrateTokenUsage, recordTokenUsage, tokenAnalytics, validatePricing } from './token-usage.js';
@@ -228,7 +231,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         + (avatarExpressions ? avatarInstructions(CHAT_RUNTIME_IDS.filter(id => id !== runtime.id && runtimes.some(item => item.id === id && item.enabled))) : '');
       const prompt = extra && messages[0]?.role === 'system' ? [{ ...messages[0], content: messages[0].content + extra }, ...messages.slice(1)] : messages;
       // The runner grows this timeline in place, so every state poll sees the work so far.
-      const persistent = discussion ? providerCapabilities(runtime).persistentSessions : mode === 'ask' && !promptTurn.requestOptions?.reviewTree;
+      const persistent = discussion ? providerCapabilities(runtime).persistentSessions : phase === 'answer' && mode === 'ask' && !promptTurn.requestOptions?.reviewTree;
       const history = discussion?.history ?? store.data.messages.filter(message => message.conversationId === roomId);
       const raw = await runLocalAgent({ runtime, messages: prompt, env, signal, conversationId: roomId, turnId: replyToId, persistent, history,
         ...(discussion ? { discussion: { promptAfter: discussion.promptAfter, participantIds: discussion.participantIds, startIndex: discussion.startIndex } } : {}),
@@ -488,6 +491,41 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     } catch (error) { throw new Error(`The project folder for this conversation is unavailable: ${error.message}`); }
   }
   const context = conversationContext(store.data, roomId, 16);
+  if (promptTurn.goalId) {
+    const goal = room.goal;
+    if (goal?.id !== promptTurn.goalId || goal.status !== 'active') return;
+    const messages = project ? buildProjectMessages(context, project) : buildAgentMessages(context);
+    messages[0].content += '\nWork toward the saved objective in this conversation. Take the next feasible step. Report concrete progress, verification evidence, or the specific blocker and input needed. Mark complete only when evidence satisfies the entire objective. End with exactly one line GOAL_STATUS: complete, GOAL_STATUS: continue, or GOAL_STATUS: blocked.';
+    messages[1].content += '\nSaved objective: ' + goal.objective;
+    const result = await run(selectedRuntime, messages, project, 'goal');
+    signal.throwIfAborted();
+    if (room.goal !== goal || goal.status !== 'active') return;
+    const report = finishGoalStep(goal, result);
+    goal.inFlight = false;
+    saveModeReply(store, roomId, `local:${selectedRuntime.id}`, report, 'message', { ...metadata(result), goalId: goal.id, ...(project ? { project } : {}) });
+    return;
+  }
+  if (mode === 'ask' && /^\/loop(?:\s|$)/i.test(promptTurn.body)) {
+    const command = promptTurn.body.slice(5).trim();
+    const flag = /^--reviewer(?:\s+|=)(\S+)(?:\s+|$)/i.exec(command);
+    if (!flag && /^--reviewer(?:\s|=|$)/i.test(command)) throw new Error('Use /loop --reviewer <agent> <task>.');
+    const goal = command.slice(flag?.[0].length || 0).trim();
+    if (!goal) throw new Error('Follow /loop with a task and any acceptance criteria.');
+    let reviewer = selectedRuntime;
+    if (flag) {
+      const name = flag[1].toLowerCase();
+      const id = name === 'cursor' ? 'cursor-agent' : name;
+      if (!CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose codex, claude, cursor, or antigravity as the reviewer.');
+      if (id === selectedRuntime.id) throw new Error('Choose a different reviewer or omit --reviewer for same-agent review.');
+      reviewer = withWebSearch(selectChatRuntime(runtimes, id));
+    }
+    const result = await runChatLoop({ goal, context, project, signal,
+      generate: (phase, system, input) => run(phase === 'review' ? reviewer : selectedRuntime, [
+        { role: 'system', content: phase !== 'review' && project ? system + '\n' + buildProjectMessages('', project)[0].content : system }, { role: 'user', content: JSON.stringify(input) },
+      ], phase === 'review' ? null : project, phase) });
+    saveModeReply(store, roomId, `local:${selectedRuntime.id}`, result.content, 'message', { ...metadata(result), ...workRecord(project, result.activity) });
+    return;
+  }
   const senderId = `local:${selectedRuntime.id}`;
   try {
     const result = await run(selectedRuntime, project ? buildProjectMessages(context, project) : buildAgentMessages(context), project);
@@ -735,6 +773,93 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     }
     await codexUsageTask;
     return codexUsage || unavailableUsage('codex', 'Provider connection changed. Refresh usage.');
+  }
+  const goalTimers = new Map();
+  let closing = false;
+  function wakeGoal(room) {
+    if (closing || room.archivedAt || room.goal?.status !== 'active' || runningRooms.has(room.id) || goalTimers.has(room.id)) return;
+    // Allow foreground messages queued by the composer to claim the idle room first.
+    goalTimers.set(room.id, setTimeout(() => {
+      goalTimers.delete(room.id);
+      const goal = room.goal;
+      if (closing || !storage.data.conversations.includes(room) || room.archivedAt || goal?.status !== 'active' || runningRooms.has(room.id)) return;
+      if (reviewLocks.has(room.project?.path)) { wakeGoal(room); return; }
+      if ((room.project?.path ?? null) !== goal.projectPath) {
+        goal.status = 'blocked';
+        goal.note = 'Restore the original project folder or clear the goal to choose a new one.';
+        saveReply(storage, room.id, 'system', goal.note, 'info');
+        pushState();
+        return;
+      }
+      goal.turns++;
+      goal.inFlight = true;
+      const body = goal.turns === 1 ? goal.objective : 'Continue the active goal.';
+      const turn = addMessage(storage.data, room.id, 'system', body, 'info', { mode: 'ask', goalId: goal.id, requestOptions: { ...goal.options } });
+      storage.save();
+      void runTurn({ room, turn, requestOptions: turn.requestOptions, body });
+    }, 750));
+  }
+  function stopGoalTimers() {
+    closing = true;
+    for (const timer of goalTimers.values()) clearTimeout(timer);
+    goalTimers.clear();
+  }
+  async function runTurn({ room, turn, requestOptions, res, attachments = [], synthesisRetry, synthesizeCompare, multiAgent, body, compareRuntimeIds, compareModels, compareEfforts }) {
+    const { mode, runtimeId, model, effort, webSearch } = requestOptions;
+    const controller = new AbortController();
+    const cancel = () => { if (!res.writableEnded) controller.abort(); };
+    res?.once('close', cancel);
+    runningRooms.add(room.id);
+    runControllers.set(room.id, controller);
+    const operation = { conversationId: room.id, replyToId: turn.id, goalId: turn.goalId, mode, agents: [], ...(mode === 'discuss' ? { accepting: true, requestOptions } : {}) };
+    operations.set(room.id, operation);
+    pushState();
+    const refreshTitle = async () => {
+      if (turn.goalId || !room.autoTitle || synthesisRetry || synthesizeCompare) return;
+      try {
+        await generateConversationTitle({
+          store: storage,
+          roomId: room.id,
+          body: String(body || '').trim() || `Files: ${attachments.map(item => item.name).join(', ')}`,
+          runtimeId: multiAgent ? 'auto' : runtimeId,
+          detectRuntimesImpl,
+          runLocalAgent: trackedRun,
+          env,
+          signal: controller.signal,
+        });
+      } catch {
+        // Keep the provisional title from the first message.
+      }
+    };
+    try {
+      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, synthesizeCompare, openSubagents,
+        onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
+        onStateChange: pushState,
+        avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions,
+        onAgentDone: (agentId, outcome, expression) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id, ...(expression ? { expression } : {}) }; } });
+      operations.delete(room.id);
+      await refreshTitle();
+      pushState();
+      if (res) return respond(res, 200, { state: publicState() });
+    } catch (err) {
+      operations.delete(room.id);
+      if (turn.goalId && room.goal?.id === turn.goalId && room.goal.status === 'active') {
+        room.goal.status = controller.signal.aborted ? 'paused' : 'blocked';
+        room.goal.note = err.message;
+      }
+      saveReply(storage, room.id, 'system', `Operation not completed: ${err.message}`, 'error');
+      await refreshTitle();
+      pushState();
+      if (res) return respond(res, 424, { error: err.message, state: publicState() });
+    } finally {
+      runningRooms.delete(room.id);
+      runControllers.delete(room.id);
+      operations.delete(room.id);
+      pushOperationsNow();
+      if (turn.goalId && room.goal?.id === turn.goalId) { room.goal.inFlight = false; storage.save(); }
+      res?.removeListener('close', cancel);
+      wakeGoal(room);
+    }
   }
   const server = createServer(async (req, res) => {
     try {
@@ -1020,7 +1145,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             // A manual rename stops future automatic title updates.
             delete room.autoTitle;
           }
-          if (hasArchived) room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+          if (hasArchived) { room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null; wakeGoal(room); }
           if (hasPinned) {
             if (payload.pinned) room.pinnedAt = room.pinnedAt || new Date().toISOString();
             else delete room.pinnedAt;
@@ -1047,6 +1172,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (stopMatch && req.method === 'POST') {
         const room = getRoom(storage, stopMatch[1]);
         const controller = runControllers.get(room.id);
+        if (room.goal?.status === 'active') { room.goal.status = 'paused'; storage.save(); pushState(); }
         if (controller) controller.abort();
         pushOperationsNow();
         return respond(res, 200, { stopped: Boolean(controller), state: getState() });
@@ -1200,6 +1326,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, 424, { error: err.message, state: getState() });
         } finally {
           runningRooms.delete(room.id);
+          wakeGoal(room);
           runControllers.delete(room.id);
           operations.delete(room.id);
           pushOperationsNow();
@@ -1455,6 +1582,25 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const agentIds = compareRuntimeIds || (worktrees ? PROJECT_RUNTIME_IDS : CHAT_RUNTIME_IDS);
         const compareModels = multiAgent ? { ...agentSettings(discussion?.models, agentIds), ...validateCompareModels(requestedModels, agentIds) } : {};
         const compareEfforts = multiAgent ? { ...agentSettings(discussion?.efforts, agentIds), ...validateCompareEfforts(requestedEfforts, agentIds) } : {};
+        if (match && mode === 'ask' && typeof body === 'string' && /^\/goal(?:\s|$)/i.test(body.trim())) {
+          if (attachments.length || reviewTree) throw new Error('Goal commands take text in the main chat.');
+          const argument = body.trim().slice(5).trim();
+          const status = goalCommand(room, argument, { mode, runtimeId, model, effort, webSearch });
+          if (/^(pause|clear)$/i.test(argument) && operations.get(room.id)?.goalId) runControllers.get(room.id)?.abort();
+          addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+          saveReply(storage, room.id, 'system', status, 'info');
+          pushState();
+          wakeGoal(room);
+          return respond(res, 200, { state: publicState() });
+        }
+        if (match && mode === 'ask' && typeof body === 'string' && /^\/loop\s+--(?:every|schedule|unschedule)(?:\s|$)/i.test(body.trim())) {
+          if (attachments.length || reviewTree || body.trim().length > MAX_MESSAGE_CHARS) throw new Error('Schedule commands require a text task in the main chat.');
+          const status = configureLoopSchedule(room, body, { mode, runtimeId, model, effort, webSearch });
+          addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+          saveReply(storage, room.id, 'system', status, 'info');
+          pushState();
+          return respond(res, 200, { state: publicState() });
+        }
         if (runningRooms.has(room.id)) {
           // A message sent into a running discussion joins it: the agents read it on their next turn,
           // with the participants and models the discussion started with.
@@ -1483,68 +1629,53 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         // first message right away; the agent-generated title replaces it after the reply.
         if (!synthesisPrompt && room.autoTitle && room.title === 'New chat' && String(body || '').trim()) room.title = titleFromMessage(body);
         storage.save();
-        const controller = new AbortController();
-        const cancel = () => { if (!res.writableEnded) controller.abort(); };
-        res.once('close', cancel);
-        runningRooms.add(room.id);
-        runControllers.set(room.id, controller);
-        const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [], ...(mode === 'discuss' ? { accepting: true, requestOptions } : {}) };
-        operations.set(room.id, operation);
-        pushState();
-        const refreshTitle = async () => {
-          if (!room.autoTitle || synthesisRetry || synthesizeCompare) return;
-          try {
-            await generateConversationTitle({
-              store: storage,
-              roomId: room.id,
-              body: String(body || '').trim() || `Files: ${attachments.map(item => item.name).join(', ')}`,
-              runtimeId: multiAgent ? 'auto' : runtimeId,
-              detectRuntimesImpl,
-              runLocalAgent: trackedRun,
-              env,
-              signal: controller.signal,
-            });
-          } catch {
-            // Keep the provisional title from the first message.
-          }
-        };
-        try {
-          await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, synthesisRetry, synthesizeCompare, openSubagents,
-            onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
-            onStateChange: pushState,
-            avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions,
-            onAgentDone: (agentId, outcome, expression) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id, ...(expression ? { expression } : {}) }; } });
-          operations.delete(room.id);
-          await refreshTitle();
-          pushState();
-          return respond(res, 200, { state: publicState() });
-        } catch (err) {
-          operations.delete(room.id);
-          saveReply(storage, room.id, 'system', `Operation not completed: ${err.message}`, 'error');
-          await refreshTitle();
-          pushState();
-          return respond(res, 424, { error: err.message, state: publicState() });
-        } finally {
-          runningRooms.delete(room.id);
-          runControllers.delete(room.id);
-          operations.delete(room.id);
-          pushOperationsNow();
-          res.removeListener('close', cancel);
-        }
+        return await runTurn({ room, turn, requestOptions, res, attachments, synthesisRetry, synthesizeCompare, multiAgent, body, compareRuntimeIds, compareModels, compareEfforts });
+
       }
       return respond(res, 404, { error: 'Not found' });
     } catch (err) {
       respond(res, 400, { error: err.message || 'Unexpected error' });
     }
   });
+  let scheduleTimer;
+  server.once('listening', () => {
+    for (const room of storage.data.conversations) {
+      if (room.goal?.inFlight && room.goal.status === 'active') {
+        room.goal.inFlight = false;
+        room.goal.status = 'paused';
+        room.goal.note = 'Convoke restarted during a goal turn. Inspect its work and resume when ready.';
+        storage.save();
+      }
+      wakeGoal(room);
+    }
+    scheduleTimer = setInterval(() => dispatchDueLoops(storage.data.conversations, {
+      now: Date.now(), busy: room => runningRooms.has(room.id) || reviewLocks.has(room.project?.path),
+      save: () => storage.save(),
+      start(room, schedule) {
+        if ((room.project?.path || null) !== schedule.projectPath) {
+          delete room.loopSchedule;
+          saveReply(storage, room.id, 'system', 'Recurring loop disabled because its project folder changed.', 'info');
+          pushState();
+          return;
+        }
+        const { body, ...requestOptions } = schedule.options;
+        const turn = addMessage(storage.data, room.id, 'you', body, 'message', { mode: 'ask', requestOptions, scheduled: true });
+        storage.save();
+        void runTurn({ room, turn, body, requestOptions });
+      },
+    }), 1000);
+    scheduleTimer.unref();
+  });
   const originalClose = server.close.bind(server);
   server.close = callback => {
+    stopGoalTimers();
+    clearInterval(scheduleTimer);
     closeSseClients();
     clearAllUndo();
     return originalClose(callback);
   };
   server.avatars = avatars;
-  server.cancelRuns = () => { closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
+  server.cancelRuns = () => { stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
   server.once('close', () => { closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
