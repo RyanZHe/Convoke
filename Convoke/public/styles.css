@@ -907,6 +907,16 @@ th[aria-sort=descending] .sort-indicator { opacity: 1; border-top-color: current
 .visual-toolbar { display: flex; justify-content: flex-end; gap: 4px; margin-bottom: 6px; opacity: .75; transition: opacity .15s; }
 .inline-visual:hover .visual-toolbar, .visual-toolbar:focus-within { opacity: 1; }
 .visual-svg { cursor: zoom-in; }
+.inline-stats { padding: 14px 16px; }
+.stats-title { font-size: 13px; color: var(--theme-text-muted); margin-bottom: 10px; }
+.stats-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px 18px; }
+.stat-tile { min-width: 0; }
+.stat-label { font-size: 12.5px; color: var(--theme-text-muted); overflow-wrap: anywhere; }
+.stat-value { font-size: 26px; font-weight: 650; line-height: 1.2; margin-top: 4px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stat-delta { font-size: 12.5px; margin-top: 2px; color: var(--theme-text-muted); font-variant-numeric: tabular-nums; }
+.stat-delta.trend-up { color: var(--theme-success-text); }
+.stat-delta.trend-down { color: var(--theme-danger-text); }
+.stat-note { font-size: 12px; color: var(--theme-text-muted); margin-top: 4px; }
 .visual-lightbox {
   width: min(92vw, 1120px);
   max-height: 92vh;
@@ -1738,6 +1748,12 @@ details[open] > summary.activity-row::after { content: '▾'; }
   transition: border-color .15s, background .15s;
 }
 #jumpLatest:hover { background: var(--theme-surface-raised); border-color: var(--theme-accent-border); }
+/* While newer messages are below, fade the bottom of the thread so the button sits on a clear strip
+   instead of over a line of text. The button floats 14px above the thread's bottom edge. */
+.thread.has-more-below {
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 96px), transparent calc(100% - 48px));
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 96px), transparent calc(100% - 48px));
+}
 
 /* ─── Composer Model Picker Popover & Compare Chips ─── */
 .model-slider-popover {
@@ -3107,7 +3123,7 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
   body, .app, #chatPage, #messages { display: block !important; height: auto !important; overflow: visible !important; width: 100% !important; max-width: none !important; background: white !important; color: black !important; }
   body * { visibility: hidden; }
   #messages, #messages * { visibility: visible; }
-  #messages { position: absolute; inset: 0; padding: 16px; }
+  #messages { position: absolute; inset: 0; padding: 16px; -webkit-mask-image: none; mask-image: none; }
   #messages .prompt-actions, #messages button, #jumpLatest { display: none !important; }
   .message { break-inside: avoid; }
   .content-folded { max-height: none !important; overflow: visible !important; mask-image: none; }

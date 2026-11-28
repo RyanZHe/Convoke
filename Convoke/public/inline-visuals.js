@@ -85,6 +85,65 @@ export function parseChart(source) {
   };
 }
 
+const STATS_USAGE = 'Use {"items":[{"label":"Revenue","value":"$4.2M","delta":"+12%"}]} (1–8 items).';
+const TRENDS = ['up', 'down', 'flat'];
+
+// A row of headline figures: label, value, and an optional change with its direction.
+export function parseStats(source) {
+  const data = JSON.parse(source);
+  const items = Array.isArray(data) ? data : data?.items;
+  if (!Array.isArray(items) || !items.length || items.length > 8) throw new Error(STATS_USAGE);
+  const text = (value, max, name) => {
+    if (value === undefined || value === null || value === '') return '';
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    if (typeof value !== 'string' || value.trim().length > max) throw new Error(`${name} must be a string of up to ${max} characters.`);
+    return value.trim();
+  };
+  const title = Array.isArray(data) ? '' : text(data.title, 200, 'Stats title');
+  return {
+    title,
+    items: items.map(item => {
+      if (!item || typeof item !== 'object') throw new Error(STATS_USAGE);
+      const label = text(item.label, 60, 'label');
+      const value = text(item.value, 40, 'value');
+      if (!label || !value) throw new Error(STATS_USAGE);
+      const delta = text(item.delta, 40, 'delta');
+      const note = text(item.note, 120, 'note');
+      if (item.trend !== undefined && !TRENDS.includes(item.trend)) throw new Error('trend must be "up", "down" or "flat".');
+      // Without an explicit trend, the sign of the change decides the colour.
+      const trend = item.trend || (/^\s*[+▲↑]/.test(delta) ? 'up' : /^\s*[-−–▼↓]/.test(delta) ? 'down' : delta ? 'flat' : '');
+      return { label, value, delta, note, trend };
+    }),
+  };
+}
+
+function statsElement(data) {
+  const root = document.createElement('div');
+  root.className = 'stats-visual';
+  if (data.title) {
+    const heading = document.createElement('div'); heading.className = 'stats-title'; heading.textContent = data.title;
+    root.append(heading);
+  }
+  const grid = document.createElement('div'); grid.className = 'stats-grid';
+  for (const item of data.items) {
+    const tile = document.createElement('div'); tile.className = 'stat-tile';
+    const label = document.createElement('div'); label.className = 'stat-label'; label.textContent = item.label;
+    const value = document.createElement('div'); value.className = 'stat-value'; value.textContent = item.value;
+    tile.append(label, value);
+    if (item.delta) {
+      const delta = document.createElement('div'); delta.className = `stat-delta${item.trend ? ` trend-${item.trend}` : ''}`; delta.textContent = item.delta;
+      tile.append(delta);
+    }
+    if (item.note) {
+      const note = document.createElement('div'); note.className = 'stat-note'; note.textContent = item.note;
+      tile.append(note);
+    }
+    grid.append(tile);
+  }
+  root.append(grid);
+  return root;
+}
+
 function chartSvg(data) {
   const ns = 'http://www.w3.org/2000/svg';
   const make = (name, attrs, text) => {
@@ -236,13 +295,20 @@ function attachVisualControls(output, title = 'Visual') {
 }
 
 export function renderInlineVisual(block, language, source) {
-  if (!['mermaid', 'chart'].includes(language)) return;
+  if (!['mermaid', 'chart', 'stats'].includes(language)) return;
   const output = document.createElement('div'); output.className = 'inline-visual';
   const canvas = document.createElement('div'); canvas.className = 'visual-canvas'; canvas.textContent = 'Rendering…';
   output.append(canvas);
   const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'View source';
   block.replaceWith(output, details); details.append(summary, block);
   const fail = error => { canvas.textContent = `Unable to render ${language}: ${error.message || 'invalid source'}`; details.open = true; };
+  if (language === 'stats') {
+    try {
+      output.classList.add('inline-stats');
+      canvas.replaceChildren(statsElement(parseStats(source)));
+    } catch (error) { fail(error); }
+    return;
+  }
   if (language === 'chart') {
     try {
       const data = parseChart(source);
