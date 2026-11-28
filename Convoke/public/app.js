@@ -4198,6 +4198,7 @@ function updateJumpButton() {
   const thread = $('messages');
   const hidden = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 70;
   $('jumpLatest').hidden = hidden;
+  thread.classList.toggle('has-more-below', !hidden);
   if (!hidden) {
     const composeArea = document.querySelector('.compose-area');
     if (composeArea) $('jumpLatest').style.bottom = `${Math.max(96, composeArea.offsetHeight + 14)}px`;
