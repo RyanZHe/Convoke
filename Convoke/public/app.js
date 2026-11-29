@@ -13,7 +13,7 @@ import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSo
 import { filterConversations } from './conversation-search.js';
 import { installConversationDragDrop } from './conversation-drag.js';
 import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles, shouldAttachPastedText, pastedTextFileName } from './attachments.js';
-import { installMentionAutocomplete } from './mention-autocomplete.js';
+import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 
@@ -2044,6 +2044,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     const timeNode = child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     if (msg.createdAt) { timeNode.dateTime = msg.createdAt; timeNode.title = new Date(msg.createdAt).toLocaleString(); }
     if (['comparison', 'fusion', 'task', 'summary'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind === 'summary' ? 'Compacted summary' : msg.kind);
+    if (msg.scheduled) child(heading, 'span', 'kind-pill', 'Scheduled');
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
       const sessionLabel = msg.sessionMode === 'resumed' ? ' · Session resumed' : msg.sessionMode === 'started' ? ' · New session' : '';
@@ -2077,7 +2078,20 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
     if (msg.attachments?.length) renderMessageAttachments(inner, msg.attachments);
     const bubble = msg.body || !msg.attachments?.length ? child(inner, 'div', 'bubble') : null;
-    bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
+    const parsedCommand = bubble && msg.senderId === 'you' && (!msg.mode || msg.mode === 'ask') ? parseSlashCommand(msg.body || '') : null;
+    if (parsedCommand) {
+      const hasBody = Boolean(parsedCommand.body.trim());
+      bubble.classList.add('has-command');
+      if (!hasBody) bubble.classList.add('command-only');
+      const header = child(bubble, 'div', 'chat-command-header');
+      renderCommandTokens(child(header, 'div', 'chat-command cmd-tokens'), parsedCommand, { showIcons: true });
+      if (hasBody) {
+        const bodyEl = child(bubble, 'div', 'chat-command-body');
+        bodyEl.append(enhanceRichContent(renderMarkdown(parsedCommand.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
+      }
+    } else if (msg.body) {
+      bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
+    }
     if (msg.webSearch && bubble) decorateSources(bubble);
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
     if (hasBackup) {
@@ -2280,11 +2294,13 @@ function renderModes() {
   $('chatPage').classList.toggle('is-discuss', currentMode === 'discuss');
   syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
-  const hints = { ask: 'Ask a question, use /goal <objective>, or /loop <task>', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
+  const hints = { ask: 'Type / for commands', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
   $('draft').placeholder = currentMode === 'discuss' ? 'Message the group…' : 'Message your agent…';
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : worktreeMode() ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
-  if (currentMode !== 'discuss') mentionController?.close();
+  syncDraftCommand();
+  if (document.activeElement !== $('draft')) mentionController?.close();
+  else if (mentionController?.isOpen()) mentionController.refresh();
   renderCompareAgents();
   renderProject();
   renderRoomNotes();
@@ -2749,6 +2765,7 @@ function syncOperationState() {
 }
 const SEND_ICON = '<span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>';
 function syncSendButton() {
+  syncDraftCommand();
   const selected = room();
   const running = roomBusy(selected?.id);
   const interject = canInterject(selected?.id);
@@ -3444,6 +3461,19 @@ $('editPromptForm').addEventListener('submit', async event => {
 mentionController = installMentionAutocomplete({
   textarea: $('draft'),
   menu: $('mentionMenu'),
+  commandsEnabled: () => currentMode === 'ask',
+  getReviewerCandidates: () => {
+    const activeId = resolvedRuntime()?.id;
+    return chatRuntimes
+      .filter(r => r.enabled && r.id !== activeId)
+      .map(r => ({
+        alias: MENTION_ALIASES[r.id] || r.id,
+        label: chatRuntimeNames[r.id] || r.id,
+        company: agentCompany(r.id),
+        icon: `/icons/${agentCompany(r.id)}.svg`,
+        hint: `Review with ${chatRuntimeNames[r.id] || r.id}`,
+      }));
+  },
   getCandidates: () => {
     if (currentMode !== 'discuss') return [];
     const ids = compareAgentIds().filter(id => chatRuntimes.find(r => r.id === id)?.enabled);
@@ -4208,7 +4238,45 @@ function saveDraft() {
     else localStorage.removeItem(`convoke-quotes:${currentRoomId}`);
   } catch { /* storage may be full */ }
 }
+function syncDraftCommand() {
+  const input = $('draft');
+  const bar = $('commandDraftBar');
+  if (!input || !bar) return;
+  const composer = document.querySelector('.composer');
+  const parsed = currentMode === 'ask' ? parseSlashCommand(input.value) : null;
+  bar.hidden = !parsed;
+  composer?.classList.toggle('has-command', Boolean(parsed));
+  if (!parsed) {
+    bar.dataset.tokensSig = '';
+    return;
+  }
+  const sig = JSON.stringify(parsed.tokens);
+  if (sig !== bar.dataset.tokensSig) {
+    bar.dataset.tokensSig = sig;
+    renderCommandTokens($('commandDraftTokens'), parsed, { showIcons: true });
+  }
+  const hint = $('commandDraftHint');
+  hint.textContent = parsed.warning || parsed.summary || '';
+  hint.classList.toggle('is-warning', Boolean(parsed.warning));
+  const runBtn = $('commandDraftRun');
+  const selected = room();
+  const canRunNow = Boolean(parsed.instant && parsed.readyToRun && !parsed.warning && selected && !selected.archivedAt && (parsed.command === '/goal' || !roomBusy(selected.id)));
+  runBtn.hidden = !canRunNow;
+}
+$('commandDraftRun')?.addEventListener('click', () => {
+  mentionController?.close();
+  $('composerForm').requestSubmit();
+});
+$('commandDraftClear')?.addEventListener('click', () => {
+  const input = $('draft');
+  const parsed = parseSlashCommand(input.value);
+  input.value = parsed?.body ? parsed.body : '';
+  mentionController?.close();
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.focus();
+});
 function growComposer() {
+  syncDraftCommand();
   const input = $('draft'); input.style.height = 'auto'; input.style.height = `${Math.min(input.scrollHeight, 320)}px`;
 }
 function restoreDraft() {

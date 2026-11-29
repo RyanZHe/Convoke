@@ -3150,3 +3150,233 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .review-columns section { flex: 1 0 45%; min-width: 14rem; overflow: auto; }
 .diff-line button { font-size: .7rem; margin-left: .5rem; opacity: 0; }
 .diff-line:hover button, .diff-line:focus-within button { opacity: 1; }
+
+/* ─── Slash Commands (Transcript, Autocomplete Menu & Composer Bar) ─── */
+.cmd-tokens {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--font-mono);
+  line-height: 1.25;
+  white-space: normal;
+}
+.cmd-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
+  border-radius: 7px;
+  background: var(--theme-accent-surface);
+  border: 1px solid var(--theme-accent-border);
+  color: var(--theme-accent-text);
+  font-size: 12.5px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.cmd-pill svg { width: 13px; height: 13px; flex-shrink: 0; }
+.cmd-arg-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--theme-surface-card);
+  border: 1px solid var(--theme-border-strong);
+  color: var(--theme-text);
+  font-size: 12px;
+  font-weight: 550;
+}
+.cmd-arg-pill svg { width: 12px; height: 12px; flex-shrink: 0; opacity: .88; }
+.cmd-arg-pill[data-tone="info"] { background: var(--theme-info-surface); border-color: var(--theme-info-border); color: var(--theme-info-text); }
+.cmd-arg-pill[data-tone="warning"] { background: var(--theme-warning-surface); border-color: var(--theme-warning-border); color: var(--theme-warning-text); }
+.cmd-arg-pill[data-tone="success"] { background: var(--theme-success-surface); border-color: var(--theme-success-border); color: var(--theme-success-text); }
+.cmd-arg-pill[data-tone="danger"] { background: var(--theme-danger-surface); border-color: var(--theme-danger-border); color: var(--theme-danger-text); }
+
+.cmd-kv-pill {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--theme-border-strong);
+  background: var(--theme-surface-card);
+  font-size: 12px;
+}
+.cmd-kv-key {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 7px;
+  background: var(--theme-surface);
+  color: var(--theme-text-secondary);
+  border-right: 1px solid var(--theme-border);
+  font-weight: 500;
+}
+.cmd-kv-val {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  color: var(--theme-text);
+  font-weight: 600;
+}
+.cmd-kv-pill[data-tone="info"] { border-color: var(--theme-info-border); }
+.cmd-kv-pill[data-tone="info"] .cmd-kv-key { background: var(--theme-info-surface); color: var(--theme-info-text); border-right-color: var(--theme-info-border); }
+.cmd-kv-pill.is-invalid { border-color: var(--theme-danger-border); }
+.cmd-kv-pill.is-invalid .cmd-kv-key { background: var(--theme-danger-surface); color: var(--theme-danger-text); border-right-color: var(--theme-danger-border); }
+.cmd-kv-pill.is-invalid .cmd-kv-val { color: var(--theme-danger-text); }
+.cmd-kv-val.is-missing { color: var(--theme-text-muted); font-style: italic; font-weight: 400; }
+.cmd-placeholder { color: var(--theme-text-muted); font-family: var(--font-mono); font-size: 11.5px; font-weight: 400; }
+
+/* Sent slash command messages */
+.message.you .bubble.has-command {
+  padding: 0;
+  background: var(--theme-surface-card);
+  border: 1px solid var(--theme-border);
+  border-radius: 14px;
+  box-shadow: var(--theme-shadow-sm);
+  overflow: hidden;
+}
+.message.you .bubble.has-command.command-only { border-radius: 12px; }
+.chat-command-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--theme-surface);
+  border-bottom: 1px solid var(--theme-border-subtle);
+}
+.bubble.command-only .chat-command-header {
+  background: var(--theme-surface-card);
+  border-bottom: 0;
+  padding: 7px 10px;
+}
+.chat-command-body {
+  padding: 10px 15px 11px;
+  color: var(--theme-text);
+}
+.chat-command-body > :first-child { margin-top: 0; }
+.chat-command-body > :last-child { margin-bottom: 0; }
+
+/* Composer live command bar */
+.composer.has-command { border-color: color-mix(in srgb, var(--theme-accent-border) 65%, var(--theme-border)); }
+.composer.has-command textarea,
+.composer.has-command #draft { padding-top: 10px; min-height: 48px; }
+.command-draft-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 14px;
+  background: var(--theme-surface);
+  border-bottom: 1px solid var(--theme-border-subtle);
+}
+.command-draft-bar[hidden] { display: none; }
+.command-draft-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  color: var(--theme-text-secondary);
+}
+.command-draft-hint.is-warning { color: var(--theme-warning-text); font-weight: 500; }
+.command-draft-run {
+  flex-shrink: 0;
+  border: 1px solid var(--theme-border-strong);
+  border-radius: 6px;
+  background: var(--theme-surface-card);
+  color: var(--theme-text);
+  padding: 2px 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.command-draft-run:hover { background: var(--theme-accent-surface); border-color: var(--theme-accent-border); color: var(--theme-accent-text); }
+.command-draft-clear {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--theme-text-muted);
+  transition: background .12s, color .12s;
+}
+.command-draft-clear:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
+
+/* Slash command autocomplete menu */
+.mention-menu.is-command-menu { max-height: 280px; border-radius: 13px; }
+.command-menu-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px 6px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--theme-border-subtle);
+  font-size: 11px;
+  color: var(--theme-text-muted);
+}
+.command-menu-title { font-weight: 600; color: var(--theme-text-secondary); letter-spacing: .01em; }
+.command-menu-keys { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; white-space: nowrap; }
+.command-menu-keys kbd {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border);
+  color: var(--theme-text-secondary);
+}
+.mention-option.is-command { gap: 10px; padding: 7px 9px; border-radius: 9px; }
+.mention-option.is-command .cmd-tokens { flex-shrink: 0; }
+.mention-option.is-command .cmd-pill { padding: 2px 7px; font-size: 12px; }
+.mention-option.is-command .cmd-arg-pill,
+.mention-option.is-command .cmd-kv-pill { font-size: 11.5px; }
+.mention-option.is-command .cmd-arg-pill { padding: 2px 7px; }
+.mention-option.is-command .cmd-kv-key,
+.mention-option.is-command .cmd-kv-val { padding: 2px 6px; }
+.command-option-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border-subtle);
+  color: var(--theme-text-secondary);
+}
+.command-option-icon svg,
+.command-option-icon .company-icon { width: 14px; height: 14px; }
+.command-option-icon[data-tone="accent"] { background: var(--theme-accent-surface); border-color: var(--theme-accent-border); color: var(--theme-accent-text); }
+.command-option-icon[data-tone="info"] { background: var(--theme-info-surface); border-color: var(--theme-info-border); color: var(--theme-info-text); }
+.command-option-icon[data-tone="warning"] { background: var(--theme-warning-surface); border-color: var(--theme-warning-border); color: var(--theme-warning-text); }
+.command-option-icon[data-tone="success"] { background: var(--theme-success-surface); border-color: var(--theme-success-border); color: var(--theme-success-text); }
+.command-option-icon[data-tone="danger"] { background: var(--theme-danger-surface); border-color: var(--theme-danger-border); color: var(--theme-danger-text); }
+.mention-option.is-command.active .command-option-icon:not([data-tone]),
+.mention-option.is-command:hover .command-option-icon:not([data-tone]) {
+  background: var(--theme-surface-card);
+  border-color: var(--theme-border-strong);
+  color: var(--theme-text);
+}
+.mention-option.is-command .mention-hint {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  text-align: right;
+}
+.mention-option.is-command.active .mention-hint { color: var(--theme-text-secondary); }
+@media (max-width: 560px) {
+  .command-menu-keys { display: none; }
+  .mention-option.is-command { flex-wrap: wrap; row-gap: 4px; }
+  .mention-option.is-command .mention-hint { flex: 1 1 120px; }
+  .command-draft-bar { flex-wrap: wrap; row-gap: 5px; }
+  .command-draft-bar > .cmd-tokens { margin-right: auto; }
+  .command-draft-hint { flex-basis: 100%; order: 3; }
+}
