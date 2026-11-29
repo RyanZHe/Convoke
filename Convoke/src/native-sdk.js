@@ -44,6 +44,10 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
         else if (value.type === 'login-url') options.onLoginUrl?.(value.url);
         else if (value.type === 'rate-limit') { rateLimitEvents.push(value.event); options.onMetadata?.({ rateLimitEvent: value.event }); }
         else if (value.type === 'activity') { if (tracker.push(value.event)) options.onActivity?.(tracker.state); }
+        else if (value.type === 'project-change' && packet.project && typeof value.file === 'string' && tracker.state.changedFiles.length < 120 && !tracker.state.changedFiles.includes(value.file)) {
+          tracker.state.changedFiles.push(value.file);
+          options.onActivity?.(tracker.state);
+        }
         else if (value.type === 'cursor-delta') {
           cursorDeltaKinds.add(value.update.type);
           cursorChunk(value.update.type === 'thinking-delta', value.update.text);
@@ -80,7 +84,8 @@ export function createSdkProvider({ spawnImpl = spawn } = {}) {
     async sendTurn(options) {
       const model = options.runtime.id === 'claude' && !options.runtime.model ? await readClaudeDefaultModel({ env: options.env }) : null;
       const runtime = model ? { ...options.runtime, model: model.id } : options.runtime;
-      return execute({ ...options, runtime, action: 'run', env: undefined, signal: undefined, onActivity: undefined, onMetadata: undefined }, options);
+      const cwd = runtime.id === 'cursor-agent' && options.project ? options.stateDirectory : options.cwd;
+      return execute({ ...options, cwd, runtime, action: 'run', env: undefined, signal: undefined, onActivity: undefined, onMetadata: undefined }, options);
     },
     async listModels(options) { return (await execute({ ...options, action: 'models', env: undefined }, { ...options, timeoutMs: 30000 })).models; },
     execute,

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, readFile, realpath, rm, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
@@ -103,8 +103,37 @@ test('ACP authentication, account models, per-turn selection, streaming and clea
     assert.equal(launches[0].env.GEMINI_API_KEY, undefined);
     await assert.rejects(access(launches[0].cwd));
     await assert.rejects(service.run({ runtime: { ...runtime, model: 'missing' }, messages: [] }), /not available/);
-    await assert.rejects(service.run({ runtime, project: { access: 'edit' }, messages: [] }), /project-folder/);
     assert.ok(!calls.some(call => call.method === 'session/set_model'));
+  } finally { await service.close(); }
+}));
+
+test('Antigravity ACP connects to a temporary read-only project MCP server', async () => fixture(async ({ root, runtime }) => {
+  let endpoint;
+  const rpc = async (method, params) => (await fetch(endpoint, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
+  await writeFile(path.join(root, 'sample.txt'), 'project file');
+  const service = createAntigravity({ root, env: {}, openAcpImpl: input => ({ async request(method, params) {
+    if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
+    if (method === 'session/new') {
+      const [server] = params.mcpServers;
+      endpoint = server.url;
+      assert.notEqual(params.cwd, root);
+      const decision = await input.onPermission({ toolCall: { title: `Run mcp_${server.name}_project_read`, kind: 'other' }, options: [{ optionId: 'once', kind: 'allow_once' }] });
+      assert.equal(decision.outcome.optionId, 'once');
+      assert.deepEqual((await rpc('tools/list')).result.tools.map(tool => tool.name), ['project_list', 'project_read']);
+      return session;
+    }
+    if (method === 'session/prompt') {
+      assert.equal((await rpc('tools/call', { name: 'project_read', arguments: { path: 'sample.txt' } })).result.content[0].text, 'project file');
+      assert.equal((await rpc('tools/call', { name: 'project_edit', arguments: {} })).error.code, -32602);
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Read.' } } });
+      return { stopReason: 'end_turn' };
+    }
+    return {};
+  }, async close() {} }) });
+  try {
+    const result = await service.run({ runtime, project: { path: await realpath(root), access: 'read' }, messages: [{ role: 'user', content: 'Read the file' }] });
+    assert.equal(result.content, 'Read.');
+    await assert.rejects(fetch(endpoint));
   } finally { await service.close(); }
 }));
 

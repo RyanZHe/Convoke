@@ -29,7 +29,7 @@ export function routePreset(presets, text, route = routePrompt) {
 
 export function resolveModelPresets(runtimes, catalogs, { project = false, planUsage = null, now = Date.now() } = {}) {
   const enabled = runtimes.filter(runtime => runtime.enabled
-    && (!project || ['codex', 'claude'].includes(runtime.id))
+    && (!project || (runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)))
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0));
   const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
   const paceCache = hasUsage ? new Map() : null;
@@ -281,7 +281,7 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   const profile = WORK_CATEGORIES[category];
   const usable = RUNTIME_ORDER.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0)
-    && (!project || ['codex', 'claude'].includes(runtime.id))
+    && (!project || (runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)))
     && (!webSearch || !webSearchAgents || webSearchAgents.includes(runtime.id))
     && !exhausted.includes(runtime.id));
   const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;

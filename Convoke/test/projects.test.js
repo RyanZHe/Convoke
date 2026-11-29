@@ -13,7 +13,7 @@ import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
 const ROOT = 'C:\\work\\app';
-const runtime = id => ({ id, name: { claude: 'Claude', codex: 'Codex', 'cursor-agent': 'Cursor' }[id], enabled: true, installed: true, executablePath: process.execPath });
+const runtime = id => ({ id, name: { claude: 'Claude', codex: 'Codex', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' }[id], enabled: true, installed: true, executablePath: process.execPath });
 
 test('paths inside the project are shown relative to it and shell wrappers are removed', () => {
   assert.equal(displayPath('C:\\work\\app\\src\\a.js', ROOT), 'src/a.js');
@@ -216,10 +216,10 @@ test('runner works in the project folder, reports activity live, and never delet
   } finally { runner.cancelAll(); await rm(project, { recursive: true, force: true }); await rm(fixtures, { recursive: true, force: true }); }
 });
 
-async function withApi(run, { runner, pickFolderImpl } = {}) {
+async function withApi(run, { runner, pickFolderImpl, agents = ['codex', 'claude', 'cursor-agent'] } = {}) {
   const calls = [];
   const store = { data: seededData(), save() {} };
-  const server = createApp({ store, env: {}, pickFolderImpl, detectRuntimesImpl: async () => ({ runtimes: [runtime('codex'), runtime('claude'), runtime('cursor-agent')] }), runLocalAgentImpl: runner || (async options => {
+  const server = createApp({ store, env: {}, pickFolderImpl, detectRuntimesImpl: async () => ({ runtimes: agents.map(runtime) }), runLocalAgentImpl: runner || (async options => {
     calls.push(options);
     return { content: 'Local answer', runtimeId: options.runtime.id, runtimeName: options.runtime.name };
   }) });
@@ -255,18 +255,18 @@ test('a conversation stores its project folder, and only Ask runs inside it', as
       assert.equal(calls[1].project.access, 'edit');
       assert.match(calls[1].messages[0].content, /may create and edit files/);
 
-      // Cursor is refused outright, including when it is what Auto would not have picked.
-      const refused = await send({ body: 'fix', mode: 'ask', runtimeId: 'cursor-agent' });
-      assert.equal(refused.status, 424);
-      assert.match((await refused.json()).error, /cannot work in a project folder/);
-      assert.equal(calls.length, 2);
+      for (const id of ['cursor-agent', 'antigravity']) {
+        assert.equal((await send({ body: 'fix', mode: 'ask', runtimeId: id })).status, 200);
+        assert.equal(calls.at(-1).runtime.id, id);
+        assert.deepEqual(calls.at(-1).project, { path: dir, access: 'edit' });
+      }
 
       // Compare answers side by side and must not have several agents writing to one folder.
       assert.equal((await send({ body: 'compare', mode: 'compare', compareRuntimeIds: ['codex', 'claude'] })).status, 200);
-      assert.deepEqual(calls.slice(2).map(call => call.project), [undefined, undefined]);
+      assert.deepEqual(calls.slice(4).map(call => call.project), [undefined, undefined]);
 
       const state = await (await fetch(base + '/api/state')).json();
-      assert.deepEqual(state.capabilities.projectRuntimeIds, ['codex', 'claude']);
+      assert.deepEqual(state.capabilities.projectRuntimeIds, ['codex', 'claude', 'cursor-agent', 'antigravity']);
       assert.equal(state.capabilities.folderPicker, false);
       assert.equal((await json('/api/project/pick', 'POST', {})).status, 404);
 
@@ -275,14 +275,14 @@ test('a conversation stores its project folder, and only Ask runs inside it', as
       const missing = await send({ body: 'fix', mode: 'ask', runtimeId: 'claude' });
       assert.equal(missing.status, 424);
       assert.match((await missing.json()).error, /project folder for this conversation is unavailable/);
-      assert.equal(calls.length, 4);
+      assert.equal(calls.length, 6);
 
       assert.equal((await attach(null)).status, 200);
       assert.equal(room().project, undefined);
       assert.equal((await send({ body: 'just chat', mode: 'ask', runtimeId: 'claude' })).status, 200);
       assert.equal(calls.at(-1).project, undefined);
       assert.match(calls.at(-1).messages[0].content, /cannot execute tasks/);
-    });
+    }, { agents: ['codex', 'claude', 'cursor-agent', 'antigravity'] });
     await withApi(async ({ json }) => {
       const picked = await json('/api/project/pick', 'POST', {});
       assert.deepEqual([picked.status, await picked.json()], [200, { path: dir }]);

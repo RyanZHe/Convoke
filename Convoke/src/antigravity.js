@@ -6,6 +6,8 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ACP_TIMEOUT, openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
+import { createProjectFileTools, isProjectToolName, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
+import { openProjectMcp } from './project-mcp.js';
 import { installAntigravity, installedAntigravity, harnessFilename, nativeFilename, supportsNativeAcp } from './antigravity-install.js';
 
 const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
@@ -20,9 +22,8 @@ const webToolName = tool => String(tool.title || '').match(/^(?:Run\s+)?(search_
 const isWebTool = tool => !LOCAL_KINDS.includes(tool.kind) && Boolean(webToolName(tool));
 
 // Decides which agent permission requests reach the user: 'ask' shows an approval card, 'deny' cancels it and
-// records it in the reply's activity. Only web tools can do anything when approved: local tools are disabled for
-// the session and client file/terminal requests are refused in acp.js, so asking about them would be a dead end.
-// Web tools are disabled for the session when Web search is off, so a request for one then is also refused.
+// records it in the reply's activity. Project tools have their own policy in the project MCP server.
+// Native local tools stay disabled, and the web toggle controls whether web tools can reach the user.
 function permissionPolicy(tool, { webSearch }) {
   return webSearch && isWebTool(tool) ? 'ask' : 'deny';
 }
@@ -142,7 +143,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       await rm(cwd, { recursive: true, force: true }).catch(() => {});
     }
   }
-  async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, onBlocked, webSearch = false, deadline = timeoutMs, directory } = {}) {
+  async function connection(runtime, { signal, interactive = false, onUpdate, onApproval, onBlocked, webSearch = false, projectMcp, deadline = timeoutMs, directory } = {}) {
     await loaded;
     const installed = await resolveRuntime(runtime);
     const cwd = directory || await mkdtemp(path.join(os.tmpdir(), 'convoke-acp-'));
@@ -168,6 +169,14 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           const cancelled = { outcome: { outcome: 'cancelled' } };
           const tool = params?.toolCall && typeof params.toolCall === 'object' ? params.toolCall : {};
           const options = (Array.isArray(params?.options) ? params.options : []).filter(option => typeof option?.optionId === 'string' && option.optionId && option.optionId.length <= 150 && PERMISSION_KINDS.includes(option.kind)).slice(0, 6);
+          const title = String(tool.title || '').replace(/^Run\s+/i, '');
+          const server = projectMcp?.config.name;
+          const prefix = server && [`mcp_${server}_`, `mcp__${server}__`, `${server}: `].find(value => title.startsWith(value));
+          const name = prefix && title.slice(prefix.length).match(/^(project_\w+)(?:\?|:|$)/)?.[1];
+          if (name && isProjectToolName(name)) {
+            const once = options.find(option => option.kind === 'allow_once');
+            return once ? { outcome: { outcome: 'selected', optionId: once.optionId } } : cancelled;
+          }
           if (permissionPolicy(tool, { webSearch }) !== 'ask') { onBlocked?.(tool); return cancelled; }
           if (!onApproval || !options.length) return cancelled;
           const optionId = await onApproval(approvalRequest(tool, options));
@@ -189,13 +198,15 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       throw error;
     }
   }
-  async function session(client, webSearch = false, savedId, systemPrompt) {
+  async function session(client, webSearch = false, savedId, systemPrompt, projectMcp) {
     await client.rpc.request('authenticate', { methodId: auth.method });
     if (operation?.kind === 'connecting') {
       authorization = null;
       status = { ...status, phase: 'verifying', authorizationUrl: null, message: 'Checking Antigravity account access and models…' };
     }
-    const result = await client.rpc.request(savedId ? 'session/resume' : 'session/new', { ...(savedId ? { sessionId: savedId } : {}), cwd: client.cwd, mcpServers: [], _meta: { antigravity: { disabledTools: [...NO_LOCAL_TOOLS, ...(!webSearch ? WEB_TOOLS : [])], systemPrompt: { append: systemPrompt || 'You are answering a conversation in Convoke. Do not read or change local files, run commands, invoke subagents, or use MCP servers. Answer the supplied conversation only.' } } } });
+    const append = projectMcp ? `${PROJECT_TOOL_INSTRUCTIONS} Use the ${projectMcp.config.name} server.\n${systemPrompt || ''}`
+      : systemPrompt || 'You are answering a conversation in Convoke. Do not read or change local files, run commands, invoke subagents, or use MCP servers. Answer the supplied conversation only.';
+    const result = await client.rpc.request(savedId ? 'session/resume' : 'session/new', { ...(savedId ? { sessionId: savedId } : {}), cwd: client.cwd, mcpServers: projectMcp ? [projectMcp.config] : [], _meta: { antigravity: { disabledTools: [...NO_LOCAL_TOOLS, ...(!webSearch ? WEB_TOOLS : [])], systemPrompt: { append } } } });
     if (savedId && result.sessionId && result.sessionId !== savedId) throw new Error('Antigravity resumed an unexpected session. Reset agent memory.');
     return { ...result, sessionId: savedId || result.sessionId };
   }
@@ -281,8 +292,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       catch (error) { status = { ...status, phase: 'error', models: [], currentModel: null, authorizationUrl: null, message: safeError(error) }; throw new Error(safeError(error)); }
       finally { if (client) await client.close(); }
     },
-    async run({ runtime, messages, images, signal, onMetadata, onActivity, onApproval, project, cwd, sessionId: savedId, systemPrompt, timeoutMs: turnTimeoutMs }) {
-      if (project) throw new Error('Antigravity project-folder access is not supported yet. Detach the folder or choose Codex or Claude.');
+    async run({ runtime, messages, images, signal, onMetadata, onActivity, onApproval, project, cwd, stateDirectory, sessionId: savedId, systemPrompt, timeoutMs: turnTimeoutMs }) {
       if (operation) throw new Error('Finish Antigravity setup in Settings before chatting.');
       if ([...connections].length >= 4) throw new Error('Antigravity is busy. Wait for a running reply to finish.');
       let content = '', sessionId, usage = null, context = null, model = null;
@@ -298,7 +308,13 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         else activity.entries.push({ kind: 'step', action: 'tool', label, detail: '', status: 'failed' });
         onActivity?.(activity);
       };
-      const client = await connection(runtime, { signal, directory: cwd, onApproval, onBlocked, ...(turnTimeoutMs ? { deadline: turnTimeoutMs } : {}), webSearch: Boolean(runtime.webSearch), onUpdate: params => {
+      const controller = new AbortController();
+      const toolSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+      const projectMcp = project ? await openProjectMcp(createProjectFileTools(project, { signal: toolSignal, onApproval, onChange: file => {
+        if (activity.changedFiles.length < 120 && !activity.changedFiles.includes(file)) activity.changedFiles.push(file);
+        onActivity?.(activity);
+      } })) : null;
+      const client = await connection(runtime, { signal, directory: project ? stateDirectory : cwd, projectMcp, onApproval, onBlocked, deadline: turnTimeoutMs || (project ? 20 * 60000 : timeoutMs), webSearch: Boolean(runtime.webSearch), onUpdate: params => {
         if (params?.sessionId !== sessionId) return;
         const update = params.update;
         if (['agent_message_chunk', 'agent_thought_chunk'].includes(update?.sessionUpdate) && update.content?.type === 'text' && typeof update.content.text === 'string') {
@@ -325,9 +341,9 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
           // ACP reports the session's context occupancy and window as `used` and `size`.
           if (Number.isFinite(update.used)) context = { used: update.used, size: Number.isFinite(update.size) && update.size > 0 ? update.size : null };
         }
-      } });
+      } }).catch(error => { controller.abort(); projectMcp?.close(); throw error; });
       try {
-        const created = await session(client, Boolean(runtime.webSearch), savedId, systemPrompt); sessionId = created.sessionId;
+        const created = await session(client, Boolean(runtime.webSearch), savedId, systemPrompt, projectMcp); sessionId = created.sessionId;
         if (!sessionId) throw new Error('Antigravity did not create a session.');
         let catalog = accountModels(created); model = catalog.currentModel;
         if (runtime.model) {
@@ -351,7 +367,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         safe.activity = activity;
         throw safe;
       }
-      finally { await client.close(); }
+      finally { controller.abort(); projectMcp?.close(); await client.close(); }
     },
     async close() { if (operation) operation.controller.abort(); await Promise.all([...connections].map(client => client.close())); if (operation) await operation.promise; },
   };

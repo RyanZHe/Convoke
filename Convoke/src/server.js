@@ -151,7 +151,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const promptTurn = store.data.messages.find(message => message.id === turnId);
   const useTrees = promptTurn.requestOptions?.worktrees === true;
-  const participantIds = useTrees ? PROJECT_RUNTIME_IDS : CHAT_RUNTIME_IDS;
+  const participantIds = useTrees ? runtimes.filter(runtime => providerCapabilities(runtime)?.projectRead).map(runtime => runtime.id) : CHAT_RUNTIME_IDS;
   const source = useTrees ? validateProject(room.project) : null;
   if (useTrees) {
     if (!source || (promptTurn.worktreeSource && promptTurn.worktreeSource !== source.path)) throw new Error('Attach the original project to use its candidates.');
@@ -177,6 +177,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   const withWebSearch = runtime => webSearch && providerCapabilities(runtime)?.webSearch ? { ...runtime, webSearch: true } : runtime;
   const run = async (runtime, messages, project = null, phase = 'answer', discussion = null) => {
     if (useTrees) {
+      if (!providerCapabilities(runtime)?.projectRead) throw new Error(`${runtime.name} needs a project-capable connection to use worktrees.`);
       const label = phase === 'answer' ? 'synthesis' : runtime.id;
       const trees = room.worktrees ??= [];
       const group = promptTurn.worktreeGroup || turnId;
@@ -190,7 +191,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       await checkCandidate(tree, source);
       tree.runtimeId = runtime.id;
       project = { path: tree.path, access: source.access };
-      const instructions = buildProjectMessages('', project)[0].content;
+      const instructions = buildProjectMessages('', project, runtime.id)[0].content;
       let context = messages[1].content;
       if (phase === 'answer') {
         for (const candidate of trees.filter(item => item.turnId === turnId && item.label !== 'synthesis')) {
@@ -478,7 +479,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   }
   let project = null;
   if (room.project) {
-    if (!PROJECT_RUNTIME_IDS.includes(selectedRuntime.id)) throw new Error(`${selectedRuntime.name} cannot work in a project folder from Convoke. Choose Codex or Claude, or detach the folder.`);
+    if (!providerCapabilities(selectedRuntime)?.projectRead) throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. Switch to its native connection in Settings.`);
     // The folder may have been moved or deleted since it was attached.
     try {
       project = validateProject(room.project);
@@ -494,7 +495,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   if (promptTurn.goalId) {
     const goal = room.goal;
     if (goal?.id !== promptTurn.goalId || goal.status !== 'active') return;
-    const messages = project ? buildProjectMessages(context, project) : buildAgentMessages(context);
+    const messages = project ? buildProjectMessages(context, project, selectedRuntime.id) : buildAgentMessages(context);
     messages[0].content += '\nWork toward the saved objective in this conversation. Take the next feasible step. Report concrete progress, verification evidence, or the specific blocker and input needed. Mark complete only when evidence satisfies the entire objective. End with exactly one line GOAL_STATUS: complete, GOAL_STATUS: continue, or GOAL_STATUS: blocked.';
     messages[1].content += '\nSaved objective: ' + goal.objective;
     const result = await run(selectedRuntime, messages, project, 'goal');
@@ -521,14 +522,14 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     }
     const result = await runChatLoop({ goal, context, project, signal,
       generate: (phase, system, input) => run(phase === 'review' ? reviewer : selectedRuntime, [
-        { role: 'system', content: phase !== 'review' && project ? system + '\n' + buildProjectMessages('', project)[0].content : system }, { role: 'user', content: JSON.stringify(input) },
+        { role: 'system', content: phase !== 'review' && project ? system + '\n' + buildProjectMessages('', project, selectedRuntime.id)[0].content : system }, { role: 'user', content: JSON.stringify(input) },
       ], phase === 'review' ? null : project, phase) });
     saveModeReply(store, roomId, `local:${selectedRuntime.id}`, result.content, 'message', { ...metadata(result), ...workRecord(project, result.activity) });
     return;
   }
   const senderId = `local:${selectedRuntime.id}`;
   try {
-    const result = await run(selectedRuntime, project ? buildProjectMessages(context, project) : buildAgentMessages(context), project);
+    const result = await run(selectedRuntime, project ? buildProjectMessages(context, project, selectedRuntime.id) : buildAgentMessages(context), project);
     saveModeReply(store, roomId, senderId, result.content, 'message', { ...metadata(result), ...workRecord(project, result.activity) });
   } catch (error) {
     saveModeReply(store, roomId, senderId, `Could not respond: ${error.message}`, 'error', { runtimeId: selectedRuntime.id, runtimeName: selectedRuntime.name, replyToId: turnId, ...workRecord(project, error.activity) });
@@ -1579,7 +1580,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         // Compare and Discuss share the agent picker: a list of agents, each with its own model and thinking level.
         const multiAgent = mode === 'compare' || mode === 'discuss';
         if (multiAgent && compareRuntimeIds !== undefined && (!Array.isArray(compareRuntimeIds) || compareRuntimeIds.length < 2 || compareRuntimeIds.length > CHAT_RUNTIME_IDS.length || new Set(compareRuntimeIds).size !== compareRuntimeIds.length || compareRuntimeIds.some(id => !CHAT_RUNTIME_IDS.includes(id)))) throw new Error(`Choose at least two different supported agents for ${mode === 'discuss' ? 'Discuss' : 'Compare'}.`);
-        if (worktrees && (!room.project || mode === 'ask' || compareRuntimeIds?.some(id => !PROJECT_RUNTIME_IDS.includes(id)))) throw new Error('Choose Codex and Claude and attach a Git repository for a worktree run.');
+        if (worktrees && (!room.project || mode === 'ask' || compareRuntimeIds?.some(id => !PROJECT_RUNTIME_IDS.includes(id)))) throw new Error('Attach a Git repository and choose agents that support project folders for a worktree run.');
         const agentIds = compareRuntimeIds || (worktrees ? PROJECT_RUNTIME_IDS : CHAT_RUNTIME_IDS);
         const compareModels = multiAgent ? { ...agentSettings(discussion?.models, agentIds), ...validateCompareModels(requestedModels, agentIds) } : {};
         const compareEfforts = multiAgent ? { ...agentSettings(discussion?.efforts, agentIds), ...validateCompareEfforts(requestedEfforts, agentIds) } : {};
