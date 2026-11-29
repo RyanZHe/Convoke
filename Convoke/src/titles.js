@@ -31,7 +31,7 @@ export async function generateConversationTitle({ store, roomId, body, runtimeId
   return title;
 }
 
-async function titleRuntime({ store, runtimeId, detectRuntimesImpl, env }) {
+export async function titleRuntime({ store, runtimeId, detectRuntimesImpl, env }) {
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const selected = selectChatRuntime(runtimes, runtimeId);
   const levels = EFFORT_LEVELS[selected.id];

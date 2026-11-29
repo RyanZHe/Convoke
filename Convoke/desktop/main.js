@@ -11,6 +11,13 @@ import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { createDesktopAvatars } from './avatars.js';
 
+// A launcher can close its output pipes while Electron is still running.
+for (const stream of [process.stdout, process.stderr]) {
+  stream.on('error', error => {
+    if (error.code !== 'EPIPE') throw error;
+  });
+}
+
 app.setName('Convoke');
 const smokeTest = process.argv.includes('--smoke-test');
 app.setPath('userData', smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-profile-${process.pid}`) : desktopProfilePath(app.getPath('appData')));
@@ -427,6 +434,49 @@ Also \(x_i^2\) and \[y = x + 1\].
     }
     window.setSize(1440, 960);
     console.log('Markdown safety and chat scrolling checks passed at desktop and compact sizes');
+    await window.webContents.executeJavaScript(`(async () => {
+      const previous = localStorage.getItem('teammates-room');
+      const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      const created = await post('/api/conversations', { title: 'Live stream smoke test' });
+      if (!created.ok) throw new Error('Could not create the streaming test conversation');
+      const { room } = await created.json();
+      const thread = document.getElementById('messages');
+      const waitFor = async (check, description) => {
+        const deadline = Date.now() + 5000;
+        while (!check()) {
+          if (Date.now() > deadline) throw new Error(description);
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+        return check();
+      };
+      try {
+        const button = await waitFor(() => document.querySelector('[data-room-id="' + room.id + '"]'), 'Streaming test conversation missing');
+        button.click();
+        const response = post('/api/conversations/' + room.id + '/messages', { mode: 'ask', runtimeId: 'claude', body: 'Desktop streaming smoke request' });
+        const waitForStream = text => waitFor(() => {
+          const bubble = thread.querySelector('.streaming-bubble');
+          return bubble?.textContent.includes(text) && bubble;
+        }, 'Missing streamed response: ' + text);
+        const liveBubble = await waitForStream('First live update');
+        const liveCard = liveBubble.closest('.typing-message');
+        const firstParagraph = liveBubble.firstElementChild;
+        const toolOutput = liveCard.querySelector('details.activity-step');
+        toolOutput.open = false;
+        thread.style.maxHeight = '140px';
+        thread.scrollTop = thread.scrollHeight - thread.clientHeight - 35;
+        const readingPosition = thread.scrollTop;
+        if (readingPosition <= 0) throw new Error('Streaming fixture did not create a scrollable thread');
+        const nextBubble = await waitForStream('Second live update');
+        if (nextBubble !== liveBubble || nextBubble.firstElementChild !== firstParagraph || !liveCard.isConnected || liveCard.querySelector('details.activity-step') !== toolOutput || toolOutput.open) throw new Error('Streaming replaced the live reply or reset its tool output');
+        if (Math.abs(thread.scrollTop - readingPosition) > 1) throw new Error('Streaming moved the reader to the end of the conversation');
+        if (!(await response).ok) throw new Error('Streaming test turn did not finish');
+      } finally {
+        thread.style.removeProperty('max-height');
+        if (previous) document.querySelector('[data-room-id="' + previous + '"]')?.click();
+        await fetch('/api/conversations/' + room.id, { method: 'DELETE' });
+      }
+    })()`);
+    console.log('Live streaming preserved the reply, tool output, and scroll position');
     await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');
@@ -961,7 +1011,7 @@ if (!app.requestSingleInstanceLock()) {
         readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),
         discoverChatModelsImpl: async () => ({ codex: [{ id: 'test-codex-choice', label: 'Test Codex model' }], claude: [{ id: 'sonnet', label: 'Sonnet' }], 'cursor-agent': [{ id: 'test-cursor-choice', label: 'Test Cursor model' }] }),
         detectRuntimesImpl: async () => ({ platform: process.platform, scannedAt: new Date().toISOString(), runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), installed: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), selected: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), executablePath: ['codex', 'claude', 'cursor-agent'].includes(runtime.id) ? process.execPath : null, configuredPath: '' })) }),
-        runLocalAgentImpl: async ({ runtime, messages, onMetadata }) => {
+        runLocalAgentImpl: async ({ runtime, messages, history, onMetadata, onActivity }) => {
           // In a discussion the stub agents stay silent unless they are mentioned.
           if (messages[0].content.includes('group chat')) {
             await new Promise(resolve => setTimeout(resolve, 700));
@@ -969,6 +1019,13 @@ if (!app.requestSingleInstanceLock()) {
           }
           const model = runtime.model ? runtime.id === 'codex' ? null : runtime.model : `test-model-${runtime.id}`;
           if (model) onMetadata?.({ model });
+          if (history?.at(-1)?.body === 'Desktop streaming smoke request') {
+            const step = { kind: 'step', action: 'command', label: 'Command', status: 'done', output: 'Output from the test command' };
+            const firstUpdate = 'First live update\n\n' + 'A paragraph for the scrolling test.\n\n'.repeat(8);
+            onActivity?.({ entries: [step, { kind: 'text', text: firstUpdate }], changedFiles: [] });
+            await new Promise(resolve => setTimeout(resolve, 750));
+            onActivity?.({ entries: [step, { kind: 'text', text: firstUpdate + 'Second live update' }], changedFiles: [] });
+          }
           await new Promise(resolve => setTimeout(resolve, { codex: 1400, claude: 2400, 'cursor-agent': 3300 }[runtime.id]));
           return { content: `Desktop test reply from ${runtime.id}`, runtimeId: runtime.id, runtimeName: runtime.name, model, rateLimitEvents: runtime.id === 'claude' ? [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25, resetsAt: Math.floor(Date.now() / 1000) + 3600 } }] : [] };
         },

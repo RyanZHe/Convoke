@@ -244,6 +244,7 @@ html.desktop-frame .inspector-tabs { -webkit-app-region: no-drag; app-region: no
   transition: background .12s, color .12s;
 }
 .icon-button:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
+.reading-width-toggle[aria-pressed="true"] { background: var(--theme-accent-surface); color: var(--theme-accent-text); }
 
 .nav-list { display: flex; flex-direction: column; gap: 2px; }
 .nav-item {
@@ -3380,3 +3381,7 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
   .command-draft-bar > .cmd-tokens { margin-right: auto; }
   .command-draft-hint { flex-basis: 100%; order: 3; }
 }
+
+.suggest-tab-hint { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; color: var(--theme-text-secondary); font-size: 12px; white-space: nowrap; }
+.suggest-tab-hint kbd { padding: 1px 5px; border: 1px solid var(--theme-border-strong); border-radius: 4px; font: 600 10.5px/1.4 inherit; color: var(--theme-text); background: var(--theme-surface, transparent); }
+.composer.has-suggestion #draft::placeholder { font-style: italic; }

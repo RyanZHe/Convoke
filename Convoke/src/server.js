@@ -31,6 +31,7 @@ import { ACP_TIMEOUT } from './acp.js';
 import { createProviderHub } from './provider-hub.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 import { generateConversationTitle, regenerateConversationTitle } from './titles.js';
+import { suggestNextPrompt } from './prompt-suggestion.js';
 import { petSettings, validatePetSettings, petActivity } from './pet.js';
 import { avatarInstructions, readAvatarExpression } from './pet-expressions.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
@@ -579,6 +580,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const reviewLocks = new Set();
   const runningRooms = new Set();
   const titlingRooms = new Set();
+  const suggestingRooms = new Map();
   const operations = new Map();
   const runControllers = new Map();
   const sseClients = new Set();
@@ -1258,6 +1260,21 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         } finally {
           titlingRooms.delete(room.id);
         }
+      }
+      // A predicted next user message for the empty composer. Concurrent asks for one room share a run.
+      const suggestMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/suggest-prompt$/);
+      if (suggestMatch && req.method === 'POST') {
+        const room = getRoom(storage, suggestMatch[1]);
+        const { runtimeId = 'auto' } = await readBody(req);
+        if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
+        if (room.archivedAt || runningRooms.has(room.id)) return respond(res, 200, { suggestion: '', afterId: null });
+        let pending = suggestingRooms.get(room.id);
+        if (!pending) {
+          pending = suggestNextPrompt({ store: storage, roomId: room.id, runtimeId, detectRuntimesImpl, runLocalAgent: trackedRun, env, signal: AbortSignal.timeout(60000) })
+            .finally(() => suggestingRooms.delete(room.id));
+          suggestingRooms.set(room.id, pending);
+        }
+        return respond(res, 200, await pending);
       }
       const compactMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/compact$/);
       if (compactMatch && req.method === 'POST') {
