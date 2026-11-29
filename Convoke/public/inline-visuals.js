@@ -33,9 +33,49 @@ async function renderMermaidInto(output, source, fail) {
   const { svg } = await mermaid.render(`diagram-${crypto.randomUUID()}`, source);
   if (!output.isConnected) return;
   const host = output.querySelector('.visual-canvas') || output;
-  host.innerHTML = svg;
+  mountSvgMarkup(host, svg);
+  output.svgMarkup = svg;
   attachVisualControls(output, 'Diagram');
   if (fail) fail.open = false;
+}
+
+const svgSheets = new Map();
+
+// The app CSP (style-src 'self') blocks the <style> element and style="" attributes Mermaid
+// embeds in its SVG, leaving every shape filled black. CSSOM writes are allowed, so move the
+// embedded CSS into a constructed stylesheet and inline styles onto element.style.
+export function mountSvgMarkup(host, markup) {
+  const parsed = new DOMParser().parseFromString(`<body>${markup}</body>`, 'text/html');
+  const source = parsed.body.querySelector('svg');
+  if (!source) { host.textContent = 'Unable to display visual'; return null; }
+  const css = [...source.querySelectorAll('style')].map(style => { const text = style.textContent; style.remove(); return text; }).join('\n');
+  const inlineStyles = [];
+  for (const el of [source, ...source.querySelectorAll('[style]')]) {
+    if (!el.hasAttribute('style')) continue;
+    inlineStyles.push([el, el.getAttribute('style')]);
+    el.removeAttribute('style');
+  }
+  const svg = document.importNode(source, true);
+  const imported = [svg, ...svg.querySelectorAll('*')];
+  const originals = [source, ...source.querySelectorAll('*')];
+  for (const [el, cssText] of inlineStyles) {
+    const match = imported[originals.indexOf(el)];
+    if (match) match.style.cssText = cssText;
+  }
+  host.replaceChildren(svg);
+  if (css && svg.id && typeof CSSStyleSheet !== 'undefined' && 'adoptedStyleSheets' in document) {
+    for (const [id, sheet] of svgSheets) {
+      if (id !== svg.id && !document.getElementById(id)) { svgSheets.delete(id); document.adoptedStyleSheets = document.adoptedStyleSheets.filter(item => item !== sheet); }
+    }
+    let sheet = svgSheets.get(svg.id);
+    if (!sheet) {
+      sheet = new CSSStyleSheet();
+      svgSheets.set(svg.id, sheet);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }
+    try { sheet.replaceSync(css); } catch {}
+  }
+  return svg;
 }
 
 function installThemeObserver() {
@@ -253,7 +293,7 @@ function attachVisualControls(output, title = 'Visual') {
   svg.classList.add('visual-svg');
   svg.title = 'Click to zoom and inspect';
   svg.onclick = () => {
-    output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: svg.outerHTML, title } }));
+    output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: output.svgMarkup || svg.outerHTML, title } }));
   };
   if (output.querySelector('.visual-toolbar')) return;
   const toolbar = document.createElement('div');
@@ -269,13 +309,13 @@ function attachVisualControls(output, title = 'Visual') {
   };
   const zoomBtn = makeBtn('Zoom', () => {
     const current = canvas.querySelector('svg');
-    if (current) output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: current.outerHTML, title } }));
+    if (current) output.dispatchEvent(new CustomEvent('convoke-open-visual', { bubbles: true, detail: { svg: output.svgMarkup || current.outerHTML, title } }));
   });
   const copyBtn = makeBtn('Copy SVG', async () => {
     const current = canvas.querySelector('svg');
     if (!current) return;
     try {
-      await navigator.clipboard.writeText(current.outerHTML);
+      await navigator.clipboard.writeText(output.svgMarkup || current.outerHTML);
       copyBtn.textContent = 'Copied';
       setTimeout(() => { copyBtn.textContent = 'Copy SVG'; }, 1400);
     } catch {}
@@ -283,7 +323,7 @@ function attachVisualControls(output, title = 'Visual') {
   const downloadBtn = makeBtn('Save SVG', () => {
     const current = canvas.querySelector('svg');
     if (!current) return;
-    const url = URL.createObjectURL(new Blob([current.outerHTML], { type: 'image/svg+xml;charset=utf-8' }));
+    const url = URL.createObjectURL(new Blob([output.svgMarkup || current.outerHTML], { type: 'image/svg+xml;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'visual'}.svg`;

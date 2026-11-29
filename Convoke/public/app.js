@@ -8,6 +8,7 @@ import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopi
 import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
+import { mountSvgMarkup } from './inline-visuals.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
 import { CONVERSATION_SORT_MODES, conversationSortLabel, normalizeConversationSort, sortConversations } from './conversation-sort.js';
 import { filterConversations } from './conversation-search.js';
@@ -4515,7 +4516,7 @@ document.addEventListener('convoke-open-visual', event => {
   visualTitleText = title || 'Visual';
   visualZoom = 1;
   $('visualLightboxTitle').textContent = visualTitleText;
-  $('visualLightboxStage').innerHTML = visualSvgMarkup;
+  mountSvgMarkup($('visualLightboxStage'), visualSvgMarkup);
   applyVisualZoom();
   $('visualLightbox').showModal();
 });
@@ -4532,8 +4533,7 @@ $('copyVisualLightbox')?.addEventListener('click', async () => {
   const svg = $('visualLightboxStage')?.querySelector('svg');
   if (!svg) return;
   try {
-    const serialized = new XMLSerializer().serializeToString(svg);
-    const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+    const blob = new Blob([visualSvgMarkup], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const image = new Image();
     image.decoding = 'async';
