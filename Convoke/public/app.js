@@ -2647,7 +2647,8 @@ function render() {
   restoreChatRuntime(currentRoomId);
   if (currentRoomId) localStorage.setItem('teammates-room', currentRoomId);
   else localStorage.removeItem('teammates-room');
-  renderNavigation(); renderPage(); renderApprovals(); renderTokenUsage(state, currentRoomId);
+  renderApprovals(); syncOperationState();
+  renderNavigation(); renderPage(); renderTokenUsage(state, currentRoomId);
   $('roomActionsButton').hidden = !selected || selected.draft;
   $('roomActionsButton').disabled = conversationMutation;
   if (!selected || selected.draft || conversationMutation) $('roomActionsMenu').hidePopover();
@@ -2672,7 +2673,6 @@ function render() {
     const empty = child($('messages'), 'div', 'empty');
     child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren();
-    syncOperationState();
     renderQueueTray();
     renderReplyBanner();
     syncThreadFindVisibility();
@@ -2681,7 +2681,6 @@ function render() {
   }
   renderModes(); renderInspector(); renderMessages();
   terminalDrawer.sync();
-  syncOperationState();
   renderQueueTray();
   renderReplyBanner();
   syncSendButton();
@@ -2913,7 +2912,11 @@ function syncElapsedTicker() {
 }
 function formatOperationStatus(operation, fallbackLabel) {
   if (operation?.agents?.length) {
-    return operation.agents.map(agent => `${agentWorkName(agent)} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`).join(' · ');
+    return operation.agents.map(agent => {
+      const name = agentWorkName(agent);
+      if (agent.approvals?.length) return `${name} is waiting for your approval`;
+      return `${name} is ${agent.project ? `working in ${projectName(agent.project)}` : agentDoing(agent)}`;
+    }).join(' · ');
   }
   if (operation?.mode === 'discuss') return 'Waiting for the next agent…';
   return fallbackLabel || 'Preparing response…';
@@ -2995,7 +2998,11 @@ let sseRenderQueued = 0;
 let sseNeedFullRender = false;
 let sseDiscussionChanged = false;
 let fallbackPollTimer = null;
+let lastChatUpdateAt = 0;
+let chatEventRevision = 0;
+const CHAT_UPDATE_IDLE_MS = 5000;
 function refreshChatProgress() {
+  lastChatUpdateAt = Date.now();
   return chatPollTask ||= pollChatProgress().finally(() => { chatPollTask = null; });
 }
 function scheduleSseFrame(fullState = false) {
@@ -3008,29 +3015,34 @@ function scheduleSseFrame(fullState = false) {
     const discussionChanged = sseDiscussionChanged;
     sseDiscussionChanged = false;
     if (!state) return;
+    renderApprovals();
+    syncOperationState();
+    syncSendButton();
     if (full) {
       renderNavigation();
       renderMessages({ preserveScroll: true });
-      renderApprovals();
       if (discussionChanged && currentMode === 'discuss') { renderModes(); renderInspector(); }
       else { renderProject(); renderRoomNotes(); }
       renderTokenUsage(state, currentRoomId);
-      syncOperationState();
-      syncSendButton();
       syncDiff();
     } else {
       syncNavigationProgress();
       renderMessages({ preserveScroll: true });
-      renderApprovals();
-      syncOperationState();
-      syncSendButton();
     }
   });
 }
 function syncFallbackPoll() {
-  const needPoll = !sseConnected && anyRunning();
-  if (needPoll && !fallbackPollTimer) fallbackPollTimer = setInterval(refreshChatProgress, 600);
-  else if (!needPoll && fallbackPollTimer) { clearInterval(fallbackPollTimer); fallbackPollTimer = null; }
+  const running = anyRunning();
+  if (running && !fallbackPollTimer) {
+    lastChatUpdateAt = Date.now();
+    // An open event stream can outlive its last progress update.
+    fallbackPollTimer = setInterval(() => {
+      if (!sseConnected || Date.now() - lastChatUpdateAt >= CHAT_UPDATE_IDLE_MS) void refreshChatProgress();
+    }, 600);
+  } else if (!running && fallbackPollTimer) {
+    clearInterval(fallbackPollTimer);
+    fallbackPollTimer = null;
+  }
 }
 function connectEvents() {
   if (typeof EventSource !== 'function' || eventSource) return;
@@ -3049,6 +3061,8 @@ function connectEvents() {
       const data = JSON.parse(event.data);
       if (Array.isArray(data?.operations)) {
         state.operations = data.operations;
+        chatEventRevision++;
+        lastChatUpdateAt = Date.now();
         scheduleSseFrame(false);
         syncFallbackPoll();
       }
@@ -3060,6 +3074,8 @@ function connectEvents() {
       if (next && Array.isArray(next.conversations)) {
         const before = room().discussion;
         state = next;
+        chatEventRevision++;
+        lastChatUpdateAt = Date.now();
         const after = room().discussion;
         sseDiscussionChanged ||= ['runtimeIds', 'models', 'efforts', 'worktrees', 'webSearch'].some(key => JSON.stringify(before?.[key]) !== JSON.stringify(after?.[key]));
         scheduleSseFrame(true);
@@ -3101,12 +3117,18 @@ function renderApprovals() {
   }
 }
 async function pollChatProgress() {
+  const revision = chatEventRevision;
   try {
-    state = await request('/api/state');
-    syncNavigationProgress(); renderMessages({ preserveScroll: true }); renderApprovals();
-    renderRoomNotes();
+    const snapshot = await request('/api/state');
+    if (revision !== chatEventRevision) return;
+    state = snapshot;
+    syncFallbackPoll();
+    renderApprovals();
     syncOperationState();
     syncSendButton();
+    syncNavigationProgress();
+    renderMessages({ preserveScroll: true });
+    renderRoomNotes();
   } catch { /* The submit request reports connection errors. */ }
 }
 // Stopping aborts the client request and signals the server to end that conversation's run.
@@ -4404,8 +4426,8 @@ try {
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
-  render();
   connectEvents();
+  render();
   migrateLocalStars();
   loadChatRuntimes();
   loadChatModels();

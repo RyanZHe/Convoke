@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -68,9 +68,15 @@ async function openWindow() {
   const publishMaximized = () => { if (window && !window.isDestroyed()) window.webContents.send('desktop:maximized', window.isMaximized()); };
   window.on('maximize', publishMaximized);
   window.on('unmaximize', publishMaximized);
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  window.webContents.on('will-navigate', (event, url) => {
-    if (new URL(url).origin !== baseUrl) event.preventDefault();
+  window.webContents.setWindowOpenHandler(({ url, postBody }) => {
+    const destination = URL.parse(url);
+    if (!postBody && (destination?.protocol === 'https:' || destination?.protocol === 'http:') && destination.origin !== baseUrl) {
+      shell.openExternal(destination.href).catch(error => console.error('Could not open web link:', error));
+    }
+    return { action: 'deny' };
+  });
+  window.webContents.on('will-navigate', event => {
+    if (URL.parse(event.url)?.origin !== baseUrl) event.preventDefault();
   });
   window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
   window.once('ready-to-show', () => {
@@ -364,11 +370,37 @@ Also \(x_i^2\) and \[y = x + 1\].
       frame.remove();
       if (outcome.api !== 'blocked' || outcome.origin !== 'null') throw new Error('Preview frame is not isolated: ' + JSON.stringify(outcome));
     })()`);
+    const openedLinks = [];
+    let previousRoom;
+    const originalOpenExternal = shell.openExternal;
+    shell.openExternal = async url => { openedLinks.push(url); };
+    try {
+      previousRoom = await window.webContents.executeJavaScript(`(async () => {
+        const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const previous = localStorage.getItem('teammates-room');
+        document.querySelector('[data-room-id="smoke-artifacts"]').click();
+        await frame();
+        const link = document.querySelector('[data-message-id="smoke-artifact-reply"] a');
+        let leavingChat = false;
+        const onUnload = () => { leavingChat = true; };
+        addEventListener('beforeunload', onUnload);
+        link.click();
+        if (window.open('about:blank')) throw new Error('Electron allowed an in-app popup');
+        await frame();
+        removeEventListener('beforeunload', onUnload);
+        if (leavingChat) throw new Error('Clicking a chat link tried to unload the chat');
+        return previous;
+      })()`, true);
+      if (openedLinks.length !== 1 || openedLinks[0] !== 'https://example.com/convoke?from=chat#links') {
+        throw new Error('Chat web links were not sent to the browser: ' + JSON.stringify(openedLinks));
+      }
+    } finally {
+      shell.openExternal = originalOpenExternal;
+    }
+    console.log('Chat web links reached the browser handoff');
     await window.webContents.executeJavaScript(`(async () => {
       const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const previous = localStorage.getItem('teammates-room');
-      document.querySelector('[data-room-id="smoke-artifacts"]').click();
-      await frame();
+      const previous = ${JSON.stringify(previousRoom)};
       const reply = document.querySelector('[data-message-id="smoke-artifact-reply"]');
       const actions = [...reply.querySelectorAll('.reply-actions button')].map(button => button.getAttribute('aria-label') || button.textContent.trim());
       if (actions.join(',') !== 'Copy,Regenerate,Star') throw new Error('Unexpected reply actions: ' + actions);
@@ -471,14 +503,20 @@ Also \(x_i^2\) and \[y = x + 1\].
         const nextBubble = await waitForStream('Second live update');
         if (nextBubble !== liveBubble || nextBubble.firstElementChild !== firstParagraph || !liveCard.isConnected || liveCard.querySelector('details.activity-step') !== toolOutput || toolOutput.open) throw new Error('Streaming replaced the live reply or reset its tool output');
         if (Math.abs(thread.scrollTop - readingPosition) > 1) throw new Error('Streaming moved the reader to the end of the conversation');
+        const approval = await waitFor(() => document.querySelector('#approvals:not([hidden]) .approval-card'), 'Command approval did not appear while the reply was running');
+        if (!approval.textContent.includes('Run command') || !document.getElementById('operationText').textContent.includes('Claude is waiting for your approval')) {
+          throw new Error('Chat did not show that Claude was waiting for command approval');
+        }
+        approval.querySelector('.approval-deny').click();
         if (!(await response).ok) throw new Error('Streaming test turn did not finish');
+        await waitFor(() => document.getElementById('approvals').hidden, 'Resolved approval stayed open');
       } finally {
         thread.style.removeProperty('max-height');
         if (previous) document.querySelector('[data-room-id="' + previous + '"]')?.click();
         await fetch('/api/conversations/' + room.id, { method: 'DELETE' });
       }
     })()`);
-    console.log('Live streaming preserved the reply, tool output, and scroll position');
+    console.log('Live streaming preserved the reply, tool output, and scroll position and surfaced command approval');
     // The terminal drawer: only for Git projects, renders xterm under the CSP, and runs a real shell.
     const terminalRepo = mkdtempSync(path.join(app.getPath('temp'), 'convoke-smoke-terminal-'));
     execFileSync('git', ['init', '-q', terminalRepo], { windowsHide: true });
@@ -1039,7 +1077,7 @@ if (!app.requestSingleInstanceLock()) {
       ];
       fixture.data.messages = [
         { id: 'smoke-artifact-prompt', conversationId: 'smoke-artifacts', senderId: 'you', body: 'Make a page', mode: 'ask', createdAt: '2020-01-01T00:00:00.000Z' },
-        { id: 'smoke-artifact-reply', conversationId: 'smoke-artifacts', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'smoke-artifact-prompt', body: 'Here:\n\n```html\n<title>Smoke page</title><h1>Hello</h1>\n```', createdAt: '2020-01-01T00:00:01.000Z' },
+        { id: 'smoke-artifact-reply', conversationId: 'smoke-artifacts', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'smoke-artifact-prompt', body: 'Here:\n\n[Example](https://example.com/convoke?from=chat#links)\n\n```html\n<title>Smoke page</title><h1>Hello</h1>\n```', createdAt: '2020-01-01T00:00:01.000Z' },
       ];
       for (let day = 0; day < 30; day++) {
         if (![1, 2, 9, 10, 18, 24, 25, 27, 29].includes(day)) continue;
@@ -1065,7 +1103,7 @@ if (!app.requestSingleInstanceLock()) {
         readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),
         discoverChatModelsImpl: async () => ({ codex: [{ id: 'test-codex-choice', label: 'Test Codex model' }], claude: [{ id: 'sonnet', label: 'Sonnet' }], 'cursor-agent': [{ id: 'test-cursor-choice', label: 'Test Cursor model' }] }),
         detectRuntimesImpl: async () => ({ platform: process.platform, scannedAt: new Date().toISOString(), runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), installed: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), selected: ['codex', 'claude', 'cursor-agent'].includes(runtime.id), executablePath: ['codex', 'claude', 'cursor-agent'].includes(runtime.id) ? process.execPath : null, configuredPath: '' })) }),
-        runLocalAgentImpl: async ({ runtime, messages, history, onMetadata, onActivity }) => {
+        runLocalAgentImpl: async ({ runtime, messages, history, onMetadata, onActivity, onApproval }) => {
           // In a discussion the stub agents stay silent unless they are mentioned.
           if (messages[0].content.includes('group chat')) {
             await new Promise(resolve => setTimeout(resolve, 700));
@@ -1079,6 +1117,8 @@ if (!app.requestSingleInstanceLock()) {
             onActivity?.({ entries: [step, { kind: 'text', text: firstUpdate }], changedFiles: [] });
             await new Promise(resolve => setTimeout(resolve, 750));
             onActivity?.({ entries: [step, { kind: 'text', text: firstUpdate + 'Second live update' }], changedFiles: [] });
+            const decision = await onApproval({ kind: 'tool', title: 'Run command', detail: 'echo smoke test', options: [{ optionId: 'deny', kind: 'reject_once' }] });
+            if (decision !== 'deny') throw new Error('Streaming smoke test did not deny the command');
           }
           await new Promise(resolve => setTimeout(resolve, { codex: 1400, claude: 2400, 'cursor-agent': 3300 }[runtime.id]));
           return { content: `Desktop test reply from ${runtime.id}`, runtimeId: runtime.id, runtimeName: runtime.name, model, rateLimitEvents: runtime.id === 'claude' ? [{ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25, resetsAt: Math.floor(Date.now() / 1000) + 3600 } }] : [] };

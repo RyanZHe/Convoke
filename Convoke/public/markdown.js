@@ -29,6 +29,16 @@ export function renderMarkdown(source, options = {}) {
     SANITIZE_NAMED_PROPS: true,
     ADD_TAGS: ['span'],
   });
+  if (globalThis.convokeNavigation) {
+    // Electron hands new-window requests to the browser without unloading the chat.
+    for (const link of fragment.querySelectorAll('a[href]')) {
+      const destination = URL.parse(link.getAttribute('href'), location.href);
+      if ((destination?.protocol === 'http:' || destination?.protocol === 'https:') && destination.origin !== location.origin) {
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+      }
+    }
+  }
   const imageNodes = [...fragment.querySelectorAll('img')].map(element => ({ element, href: element.getAttribute('src'), text: element.getAttribute('alt'), title: element.getAttribute('title') }));
   for (const [index, token] of images.entries()) {
     const element = fragment.querySelector(`[data-convoke-image="${marker}-${index}"]`);
