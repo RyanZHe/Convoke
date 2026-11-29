@@ -245,6 +245,7 @@ html.desktop-frame .inspector-tabs { -webkit-app-region: no-drag; app-region: no
 }
 .icon-button:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
 .reading-width-toggle[aria-pressed="true"] { background: var(--theme-accent-surface); color: var(--theme-accent-text); }
+#toggleTerminal[aria-pressed="true"] { background: var(--theme-accent-surface); color: var(--theme-accent-text); }
 
 .nav-list { display: flex; flex-direction: column; gap: 2px; }
 .nav-item {
@@ -3385,3 +3386,97 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .suggest-tab-hint { display: inline-flex; align-items: center; gap: 5px; margin-right: 8px; color: var(--theme-text-secondary); font-size: 12px; white-space: nowrap; }
 .suggest-tab-hint kbd { padding: 1px 5px; border: 1px solid var(--theme-border-strong); border-radius: 4px; font: 600 10.5px/1.4 inherit; color: var(--theme-text); background: var(--theme-surface, transparent); }
 .composer.has-suggestion #draft::placeholder { font-style: italic; }
+
+/* ─── Terminal drawer (Ctrl/⌘+J) ─── */
+.terminal-drawer {
+  --terminal-height: 260px;
+  position: relative;
+  flex: 0 0 var(--terminal-height);
+  height: var(--terminal-height);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--theme-border);
+  background: var(--theme-surface);
+}
+.terminal-drawer[hidden] { display: none; }
+.chat-panel.terminal-open .compose-area { padding-bottom: 10px; }
+.chat-panel.terminal-open .footnote { display: none; }
+.terminal-resizer {
+  position: absolute;
+  top: -3px;
+  left: 0;
+  right: 0;
+  height: 6px;
+  cursor: row-resize;
+  z-index: 2;
+  touch-action: none;
+  transition: background .12s;
+}
+.terminal-resizer:hover, .terminal-resizer:focus-visible { background: color-mix(in srgb, var(--theme-accent-solid) 55%, transparent); outline: none; }
+html.resizing-terminal, html.resizing-terminal * { cursor: row-resize !important; user-select: none !important; }
+html.resizing-terminal .terminal-frame { pointer-events: none; }
+html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: no-drag; }
+.terminal-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 3px 8px 0 10px;
+  flex-shrink: 0;
+}
+.terminal-bar .icon-button { width: 26px; height: 26px; padding: 0; flex-shrink: 0; }
+.terminal-tabs { display: flex; align-items: center; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.terminal-tab {
+  display: flex;
+  align-items: center;
+  border-radius: 7px;
+  color: var(--theme-text-muted);
+  flex-shrink: 0;
+}
+.terminal-tab:hover { background: var(--theme-surface-raised); color: var(--theme-text-secondary); }
+.terminal-tab.active { background: var(--theme-surface-card); color: var(--theme-text); box-shadow: var(--theme-shadow-sm); }
+.terminal-tab.exited .terminal-tab-select { opacity: .6; font-style: italic; }
+.terminal-tab-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 4px 5px 9px;
+  white-space: nowrap;
+}
+.terminal-tab-close {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: inherit;
+  opacity: 0;
+}
+.terminal-tab:hover .terminal-tab-close, .terminal-tab.active .terminal-tab-close, .terminal-tab-close:focus-visible { opacity: .75; }
+.terminal-tab-close:hover { opacity: 1; background: var(--theme-surface-raised); }
+.terminal-cwd {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--theme-text-muted);
+}
+.terminal-body { position: relative; flex: 1; min-height: 0; background: var(--theme-surface); }
+.terminal-frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; color-scheme: normal; }
+.terminal-frame[hidden] { display: none; }
+@media print { .terminal-drawer { display: none !important; } }
