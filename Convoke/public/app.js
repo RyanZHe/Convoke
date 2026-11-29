@@ -46,7 +46,13 @@ function applyReadingPrefs() {
   document.documentElement.dataset.fontSize = readingPrefs.fontSize;
   if ($('readingWidthSelector')) $('readingWidthSelector').value = readingPrefs.width;
   if ($('fontSizeSelector')) $('fontSizeSelector').value = readingPrefs.fontSize;
-  if ($('toggleWideView')) $('toggleWideView').textContent = readingPrefs.width === 'wide' ? 'Standard reading width' : 'Wide reading width';
+  const wideToggle = $('toggleWideView');
+  if (wideToggle) {
+    const label = readingPrefs.width === 'wide' ? 'Standard reading width' : 'Wide reading width';
+    wideToggle.setAttribute('aria-pressed', String(readingPrefs.width === 'wide'));
+    wideToggle.setAttribute('aria-label', label);
+    wideToggle.title = label;
+  }
 }
 applyReadingPrefs();
 $('readingWidthSelector')?.addEventListener('change', () => {
@@ -63,8 +69,69 @@ $('toggleWideView')?.addEventListener('click', () => {
   readingPrefs = normalizeReadingPrefs({ ...readingPrefs, width: readingPrefs.width === 'wide' ? 'standard' : 'wide' });
   try { localStorage.setItem('convoke-reading-prefs', JSON.stringify(readingPrefs)); } catch {}
   applyReadingPrefs();
-  toast(readingPrefs.width === 'wide' ? 'Wide reading width enabled' : 'Standard reading width enabled');
 });
+// Suggest next prompt: after an agent replies, ask for the likely next user message and show it
+// as ghost text in the empty composer. Tab accepts it. Off by default since each one is a request.
+let suggestPromptOn = false;
+try { suggestPromptOn = localStorage.getItem('convoke-suggest-prompt') === '1'; } catch {}
+const promptSuggestions = new Map(); // roomId -> { afterId, text }
+const requestedSuggestions = new Set(); // `${roomId}:${afterId}` already asked for
+function syncSuggestPromptSetting() {
+  if ($('suggestPromptEnabled')) $('suggestPromptEnabled').checked = suggestPromptOn;
+  if ($('suggestPromptState')) $('suggestPromptState').textContent = suggestPromptOn ? 'On' : 'Off';
+}
+syncSuggestPromptSetting();
+$('suggestPromptEnabled')?.addEventListener('change', event => {
+  suggestPromptOn = event.target.checked;
+  try { localStorage.setItem('convoke-suggest-prompt', suggestPromptOn ? '1' : '0'); } catch {}
+  syncSuggestPromptSetting();
+  syncPromptSuggestion();
+});
+// The agent reply a suggestion would follow, or null when the composer should stay plain.
+function suggestionAnchor() {
+  const selected = room();
+  if (!suggestPromptOn || !state || !selected || selected.draft || selected.archivedAt || roomBusy(selected.id)) return null;
+  if ($('draft').value || composerQuotes.length) return null;
+  const last = state.messages.findLast(item => item.conversationId === selected.id && !['info', 'error'].includes(item.kind) && item.senderId !== 'system' && String(item.body || '').trim());
+  return last && last.senderId !== 'you' ? { roomId: selected.id, afterId: last.id } : null;
+}
+function currentSuggestion() {
+  const anchor = suggestionAnchor();
+  const cached = anchor && promptSuggestions.get(anchor.roomId);
+  return cached && cached.afterId === anchor.afterId ? cached.text : '';
+}
+function syncPromptSuggestion() {
+  const input = $('draft');
+  if (!input) return;
+  const anchor = suggestionAnchor();
+  const text = currentSuggestion();
+  const base = currentMode === 'discuss' ? 'Message the group…' : 'Message your agent…';
+  input.placeholder = text || base;
+  document.querySelector('.composer')?.classList.toggle('has-suggestion', Boolean(text));
+  if ($('suggestTabHint')) $('suggestTabHint').hidden = !text;
+  if (!anchor || text) return;
+  const key = `${anchor.roomId}:${anchor.afterId}`;
+  if (requestedSuggestions.has(key)) return;
+  requestedSuggestions.add(key);
+  const runtimeId = resolvedRuntime()?.id || 'auto';
+  fetch(`/api/conversations/${encodeURIComponent(anchor.roomId)}/suggest-prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimeId }) })
+    .then(res => res.ok ? res.json() : null)
+    .then(result => {
+      if (!result?.suggestion || result.afterId !== anchor.afterId) return;
+      promptSuggestions.set(anchor.roomId, { afterId: anchor.afterId, text: result.suggestion });
+      syncPromptSuggestion();
+    })
+    .catch(() => {}); // A missing suggestion just leaves the normal placeholder.
+}
+function acceptPromptSuggestion() {
+  const text = currentSuggestion();
+  if (!text) return false;
+  const input = $('draft');
+  input.value = text;
+  input.setSelectionRange(text.length, text.length);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+}
 let state = null;
 let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
@@ -1754,16 +1821,21 @@ const STEP_ICONS = {
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
 const thinkingTraceOpen = new Map();
 const activityStepOpen = new Map();
-function thinkingTrace(parent, activity, key, { live = false } = {}) {
+function thinkingTrace(parent, activity, key, { live = false, previous = null } = {}) {
   const entries = activity?.entries.filter(entry => entry.kind === 'thinking' && entry.text.trim()) || [];
   if (!entries.length) return;
-  const trace = child(parent, 'details', `thinking-trace${live ? ' is-live' : ''}`);
-  trace.dataset.thinkingKey = key;
-  trace.open = thinkingTraceOpen.get(key) ?? live;
-  child(trace, 'summary', '', 'Thinking trace');
-  const content = child(trace, 'div', 'thinking-trace-content');
+  const trace = previous || child(parent, 'details', `thinking-trace${live ? ' is-live' : ''}`);
+  if (!previous) {
+    trace.dataset.thinkingKey = key;
+    trace.open = thinkingTraceOpen.get(key) ?? live;
+    child(trace, 'summary', '', 'Thinking trace');
+  }
+  const content = elem('div', 'thinking-trace-content');
   for (const entry of entries) child(content, 'div', 'bubble thinking-note').append(renderMarkdown(entry.text));
   if (activity.truncated) child(content, 'p', 'thinking-trace-limit', 'Some earlier or longer activity was shortened.');
+  if (previous) trace.lastElementChild.replaceWith(content);
+  else trace.append(content);
+  return trace;
 }
 function renderPlanCard(parent, entry) {
   const details = child(parent, 'details', 'activity-plan');
@@ -1785,15 +1857,34 @@ function renderPlanCard(parent, entry) {
   }
 }
 // The work an agent did in a project folder, in order: what it said and each tool call.
-function activityList(parent, entries, { live = false, keyPrefix = '' } = {}) {
-  const list = child(parent, 'div', 'activity-list');
+function activityList(parent, entries, { live = false, keyPrefix = '', previous = null } = {}) {
+  const list = elem('div', 'activity-list');
+  const priorRows = previous ? [...previous.children] : [];
   const lastStep = entries.findLast(entry => entry.kind === 'step');
   entries.forEach((entry, index) => {
     if (entry.kind === 'thinking') return;
-    if (entry.kind === 'plan') { renderPlanCard(list, entry); return; }
-    if (entry.kind === 'text') { child(list, 'div', 'activity-note bubble').append(renderMarkdown(entry.text)); return; }
+    const signature = live ? JSON.stringify([entry, highlightRevision]) : null;
+    const prior = priorRows[index];
+    if (prior && prior.activitySignature === signature) {
+      child(list, 'span', '').reusedNode = prior;
+      return;
+    }
+    if (entry.kind === 'plan') {
+      renderPlanCard(list, entry);
+      const plan = list.lastElementChild;
+      plan.activitySignature = signature;
+      if (prior?.classList.contains('activity-plan')) plan.open = prior.open;
+      return;
+    }
+    if (entry.kind === 'text') {
+      const note = child(list, 'div', 'activity-note bubble');
+      note.activitySignature = signature;
+      note.append(renderMarkdown(entry.text));
+      return;
+    }
     const hasOutput = Boolean(entry.output);
     const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
+    step.activitySignature = signature;
     const row = child(step, hasOutput ? 'summary' : 'div', 'activity-row');
     const stepIcon = child(row, 'span', 'activity-icon');
     stepIcon.setAttribute('aria-hidden', 'true');
@@ -1804,10 +1895,16 @@ function activityList(parent, entries, { live = false, keyPrefix = '' } = {}) {
     if (hasOutput) {
       child(step, 'pre', 'activity-output', entry.output);
       const stepKey = `${keyPrefix}:${index}:${entry.label}:${entry.detail || ''}`;
-      step.open = activityStepOpen.has(stepKey) ? activityStepOpen.get(stepKey) : (live && entry === lastStep);
+      step.activityKey = stepKey;
+      step.open = prior?.activityKey === stepKey ? prior.open : (activityStepOpen.get(stepKey) ?? (live && entry === lastStep));
       step.addEventListener('toggle', () => activityStepOpen.set(stepKey, step.open));
     }
   });
+  if (previous) {
+    reconcileThread(previous, list);
+    return previous;
+  }
+  parent.append(list);
   return list;
 }
 function cleanLiveText(text, isDiscussion = false) {
@@ -1818,8 +1915,8 @@ function cleanLiveText(text, isDiscussion = false) {
   }
   return out.replace(/\s*<!--\s*(?:avatar\b|room-decision:)[\s\S]*$/i, '');
 }
-function typingCard(parent, agent, waiting = false) {
-  const card = child(parent, 'article', 'message typing-message');
+function createTypingCard(agent) {
+  const card = elem('article', 'message typing-message');
   card.append(createAvatar(`local:${agent.runtimeId}`));
   const inner = child(card, 'div', 'message-body');
   const heading = child(inner, 'div', 'message-top');
@@ -1832,8 +1929,24 @@ function typingCard(parent, agent, waiting = false) {
     badge.src = `/icons/${company}.svg`;
   }
   child(heading, 'span', 'message-name', agentWorkName(agent));
-  child(inner, 'div', 'model-label', (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : ''));
-  thinkingTrace(inner, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true });
+  return { card, inner, heading, model: child(inner, 'div', 'model-label'), parts: new Map() };
+}
+function updateTypingCard(view, agent, waiting) {
+  const { card, inner, heading, model, parts } = view;
+  const label = (agent.model || agent.requestedModel ? modelLabel(agent.model, agent.requestedModel) : 'Model: awaiting agent') + (agent.project ? ` · ${projectName(agent.project)} · ${accessLabel(agent.project)}` : '');
+  if (model.textContent !== label) model.textContent = label;
+  const content = elem('div', '');
+  child(content, 'span', '').reusedNode = heading;
+  child(content, 'span', '').reusedNode = model;
+  const part = (key, signature, draw) => {
+    const cached = parts.get(key);
+    const node = cached?.signature === signature ? cached.node : draw(cached?.node);
+    if (node && node.parentNode !== content) child(content, 'span', '').reusedNode = node;
+    if (cached?.signature !== signature) parts.set(key, { signature, node });
+  };
+  const thoughtEntries = (agent.activity?.entries || []).filter(entry => entry.kind === 'thinking' && entry.text.trim());
+  part('thinking', JSON.stringify([thoughtEntries.map(entry => entry.text), agent.activity?.truncated, highlightRevision]), previous =>
+    thinkingTrace(content, agent.activity, `${agent.replyToId}:${agent.runtimeId}:${agent.phase || 'answer'}`, { live: true, previous }));
   // In a discussion an agent may answer with the pass marker or novelty header; hide those while streaming.
   // The avatar and room-decision lines an agent may end with are removed from the saved reply; hide them too.
   const entries = (agent.activity?.entries || [])
@@ -1843,18 +1956,30 @@ function typingCard(parent, agent, waiting = false) {
   // The trailing text entry is the live reply itself; earlier entries (tools, plans, pre-tool notes) stay in the activity list.
   const streamingReply = !waiting && nonThinking.at(-1)?.kind === 'text' ? nonThinking.at(-1) : null;
   const activityEntries = streamingReply ? nonThinking.slice(0, -1) : nonThinking;
-  if (activityEntries.length) activityList(inner, activityEntries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}` });
-  if (streamingReply) {
-    card.classList.add('is-streaming');
-    const bubble = child(inner, 'div', 'bubble streaming-bubble');
-    bubble.append(renderMarkdown(streamingReply.text, { conversationId: currentRoomId, project: room()?.project }));
-  }
+  part('activity', JSON.stringify([activityEntries, highlightRevision]), previous => activityEntries.length
+    ? activityList(content, activityEntries, { live: true, keyPrefix: `live:${agent.replyToId}:${agent.runtimeId}`, previous })
+    : null);
+  card.classList.toggle('is-streaming', Boolean(streamingReply));
+  part('reply', JSON.stringify([streamingReply?.text, highlightRevision]), previous => {
+    if (!streamingReply) return null;
+    const bubble = previous || elem('div', 'bubble streaming-bubble');
+    const formatted = renderMarkdown(streamingReply.text, { conversationId: currentRoomId, project: room()?.project });
+    const currentBlocks = [...bubble.childNodes];
+    [...formatted.childNodes].forEach((block, index) => {
+      if (block.isEqualNode(currentBlocks[index])) block.reusedNode = currentBlocks[index];
+    });
+    reconcileThread(bubble, formatted);
+    return bubble;
+  });
   const asking = agent.approvals?.length > 0;
-  if (!streamingReply || asking) {
-    const status = child(inner, 'div', 'typing-status', waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`);
+  const statusText = streamingReply && !asking ? '' : waiting ? 'Waiting to respond…' : asking ? 'Waiting for your approval below' : `${agentWorkName(agent)} is ${agentDoing(agent)}`;
+  part('status', statusText, () => {
+    if (!statusText) return null;
+    const status = elem('div', 'typing-status', statusText);
     if (!waiting && !asking) child(status, 'span', 'typing-dots', '•••');
-  }
-  return card;
+    return status;
+  });
+  reconcileThread(inner, content);
 }
 // A subagent is named by the model family its lead asked for (Gemini, Grok), not by the runtime serving it.
 function agentWorkName(agent) {
@@ -1905,7 +2030,11 @@ function agentIcons(parent, ids) {
 }
 const scrollToPrompt = id => $('messages').querySelector(`[data-message-id="${id}"]`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 const switchTime = at => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+let renderedAgentSegments = '';
 function renderAgentSwitches(segments) {
+  const key = JSON.stringify(segments);
+  if (key === renderedAgentSegments) return;
+  renderedAgentSegments = key;
   const track = $('agentTrack'); track.replaceChildren();
   track.hidden = !segments.length;
   segments.forEach((segment, index) => {
@@ -1933,25 +2062,36 @@ function renderAgentSwitches(segments) {
   });
 }
 let messageCache = new Map();
+let liveCardViews = new Map();
+let threadDecorations = new Map();
 let renderedRoom = null;
 let highlightRevision = 0;
+const threadAtBottom = thread => thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 2;
 function reconcileThread(target, source) {
+  const desired = [...source.childNodes].map(candidate => candidate.reusedNode || candidate);
+  const retained = new Set(desired);
+  // Remove obsolete nodes first so they never force stable siblings to move.
+  for (const node of [...target.childNodes]) if (!retained.has(node)) node.remove();
   let cursor = target.firstChild;
-  for (const candidate of [...source.childNodes]) {
-    const node = candidate.reusedNode || candidate;
+  for (const node of desired) {
     if (node !== cursor) target.insertBefore(node, cursor);
     else cursor = cursor.nextSibling;
   }
-  while (cursor) { const next = cursor.nextSibling; cursor.remove(); cursor = next; }
 }
 function renderMessages({ preserveScroll = true } = {}) {
   const liveMessages = $('messages');
   const messages = document.createElement('div');
   const previousTop = liveMessages.scrollTop;
-  const atBottom = liveMessages.scrollHeight - liveMessages.clientHeight - previousTop < 70;
+  const atBottom = threadAtBottom(liveMessages);
   for (const trace of liveMessages.querySelectorAll('[data-thinking-key]')) thinkingTraceOpen.set(trace.dataset.thinkingKey, trace.open);
   const roomChanged = renderedRoom !== room()?.id;
-  if (roomChanged) { messageCache.clear(); liveMessages.replaceChildren(); renderedRoom = room()?.id; }
+  if (roomChanged) {
+    messageCache.clear();
+    liveCardViews.clear();
+    threadDecorations.clear();
+    liveMessages.replaceChildren();
+    renderedRoom = room()?.id;
+  }
   if (!room()) {
     updateScrollTimeline([], messageCache);
     return;
@@ -1959,6 +2099,24 @@ function renderMessages({ preserveScroll = true } = {}) {
   const currentRoom = room();
   const isBusy = roomBusy(currentRoom.id);
   const nextCache = new Map();
+  const nextLiveViews = new Map();
+  const nextDecorations = new Map();
+  const liveCardCounts = new Map();
+  function typingCard(parent, agent, waiting = false, slot = null) {
+    const identity = JSON.stringify([slot, waiting, agent.replyToId, agent.runtimeId, agent.runtimeName, agent.phase, agent.leadRuntimeId, agent.task]);
+    const occurrence = liveCardCounts.get(identity) || 0;
+    liveCardCounts.set(identity, occurrence + 1);
+    const key = `${identity}:${occurrence}`;
+    const view = liveCardViews.get(key) || createTypingCard(agent);
+    child(parent, 'span', '').reusedNode = view.card;
+    updateTypingCard(view, agent, waiting);
+    nextLiveViews.set(key, view);
+  }
+  function decorate(key, create) {
+    const node = threadDecorations.get(key) || create();
+    child(messages, 'span', '').reusedNode = node;
+    nextDecorations.set(key, node);
+  }
   const items = state.messages.filter(m => m.conversationId === currentRoom.id);
   const byId = new Map(items.map(item => [item.id, item]));
   const operation = state.operations?.find(item => item.conversationId === currentRoom.id);
@@ -1976,19 +2134,23 @@ function renderMessages({ preserveScroll = true } = {}) {
       const slots = new Map();
       for (const runtimeId of ids) {
         const slot = child(group, 'div', 'comparison-column'); slots.set(runtimeId, slot);
-        if (operation?.replyToId === id) typingCard(slot, active.find(a => a.runtimeId === runtimeId) || { runtimeId }, !active.some(a => a.runtimeId === runtimeId));
+        const agent = operation?.replyToId === id && active.find(a => a.runtimeId === runtimeId);
+        if (operation?.replyToId === id && agent?.phase !== 'comparison') typingCard(slot, agent || { runtimeId }, !agent, id);
       }
       comparisonGroups.set(id, { group, slots });
       const prompt = byId.get(id);
       const hasFusion = items.some(item => item.replyToId === id && item.senderId === 'fusion');
       const completedAnswers = items.filter(item => item.replyToId === id && item.kind === 'comparison');
       if (prompt?.mode === 'compare' && completedAnswers.length >= 1 && !hasFusion && operation?.replyToId !== id && !isBusy && !currentRoom.archivedAt) {
-        const footer = child(messages, 'div', 'comparison-footer');
-        const synth = iconButton('sparkle', 'Synthesize these answers', 'synthesize-compare-button');
-        synth.title = 'Combine these completed answers into one synthesized recommendation';
-        synth.onclick = () => synthesizeComparePrompt(prompt.id);
-        footer.append(synth);
-        comparisonFooters.set(id, footer);
+        decorate(`comparison:${id}`, () => {
+          const footer = elem('div', 'comparison-footer');
+          const synth = iconButton('sparkle', 'Synthesize these answers', 'synthesize-compare-button');
+          synth.title = 'Combine these completed answers into one synthesized recommendation';
+          synth.onclick = () => synthesizeComparePrompt(prompt.id);
+          footer.append(synth);
+          return footer;
+        });
+        comparisonFooters.set(id, nextDecorations.get(`comparison:${id}`));
       }
     }
     return comparisonGroups.get(id);
@@ -2010,12 +2172,21 @@ function renderMessages({ preserveScroll = true } = {}) {
       const dk = dayKey(msg.createdAt);
       if (dk && dk !== lastDayKey) {
         lastDayKey = dk;
-        const divider = child(messages, 'div', 'day-divider');
-        divider.setAttribute('role', 'separator');
-        child(divider, 'span', '', formatDayLabel(msg.createdAt));
+        const label = formatDayLabel(msg.createdAt);
+        decorate(JSON.stringify(['day', msg.id, label]), () => {
+          const divider = elem('div', 'day-divider');
+          divider.setAttribute('role', 'separator');
+          child(divider, 'span', '', label);
+          return divider;
+        });
       }
     }
-    if (switchBefore.get(msg.id)) child(messages, 'div', 'agent-switch', switchBefore.get(msg.id)).setAttribute('role', 'separator');
+    const switchText = switchBefore.get(msg.id);
+    if (switchText) decorate(JSON.stringify(['switch', msg.id, switchText]), () => {
+      const divider = elem('div', 'agent-switch', switchText);
+      divider.setAttribute('role', 'separator');
+      return divider;
+    });
     const isLastPaused = Boolean(msg.senderId === 'system' && msg.discussPaused && msg === lastItem && !isBusy && !currentRoom.archivedAt);
     const hasBackup = Boolean(msg.backupRoomId && state.conversations.some(c => c.id === msg.backupRoomId));
     const signature = JSON.stringify([msg, highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup]);
@@ -2203,7 +2374,7 @@ function renderMessages({ preserveScroll = true } = {}) {
   }
   for (const agent of active) {
     const grouped = comparisonGroups.get(operation.replyToId)?.slots.get(agent.runtimeId);
-    if (grouped && agent.phase === 'comparison') { grouped.replaceChildren(); typingCard(grouped, agent); }
+    if (grouped && agent.phase === 'comparison') { grouped.replaceChildren(); typingCard(grouped, agent, false, operation.replyToId); }
     else if (!grouped || operation.mode === 'fusion') typingCard(messages, agent);
   }
   // Comparison containers are stable too; reconcile their columns before the root.
@@ -2211,19 +2382,22 @@ function renderMessages({ preserveScroll = true } = {}) {
     const key = [...comparisonGroups].find(([, value]) => value.group === group)?.[0];
     group.dataset.comparisonKey = key;
     const old = [...liveMessages.children].find(node => node.dataset.comparisonKey === key);
-    if (old) {
-      [...group.children].forEach((column, index) => { if (old.children[index]) { reconcileThread(old.children[index], column); column.reusedNode = old.children[index]; } });
-      reconcileThread(old, group); group.reusedNode = old;
-    } else {
-      for (const placeholder of group.querySelectorAll('span')) if (placeholder.reusedNode) placeholder.replaceWith(placeholder.reusedNode);
-    }
+    [...group.children].forEach((column, index) => {
+      const currentColumn = old?.children[index];
+      reconcileThread(currentColumn || column, column);
+      if (currentColumn) column.reusedNode = currentColumn;
+    });
+    if (old) { reconcileThread(old, group); group.reusedNode = old; }
   }
   reconcileThread(liveMessages, messages);
   for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not(.copy-action):not(.reply-action):not(.react-action):not(.star-action)')) {
     button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
   }
   messageCache = nextCache;
-  liveMessages.scrollTop = preserveScroll && !atBottom && !roomChanged ? previousTop : liveMessages.scrollHeight;
+  liveCardViews = nextLiveViews;
+  threadDecorations = nextDecorations;
+  if (!preserveScroll || atBottom || roomChanged) liveMessages.scrollTop = liveMessages.scrollHeight;
+  else if (liveMessages.scrollTop !== previousTop) liveMessages.scrollTop = previousTop;
   updateScrollTimeline(items, nextCache);
   if (threadFindOpen) applyThreadFindHighlights({ scroll: false });
   syncThreadFindVisibility();
@@ -2296,7 +2470,7 @@ function renderModes() {
   syncChatPanelToggles();
   document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
   const hints = { ask: 'Type / for commands', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
-  $('draft').placeholder = currentMode === 'discuss' ? 'Message the group…' : 'Message your agent…';
+  syncPromptSuggestion();
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : worktreeMode() ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
   $('modeHint').textContent = hints[currentMode] + folder;
   syncDraftCommand();
@@ -3490,6 +3664,10 @@ mentionController = installMentionAutocomplete({
   },
 });
 $('draft').addEventListener('keydown', event => {
+  if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey && !$('draft').value && !mentionController?.isOpen() && acceptPromptSuggestion()) {
+    event.preventDefault();
+    return;
+  }
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
     if (mentionController?.isOpen()) return;
     event.preventDefault();
@@ -4287,14 +4465,15 @@ function restoreDraft() {
   composerQuotes = Array.isArray(quotes) ? quotes.filter(quote => typeof quote === 'string') : [];
   renderQuoteTray();
   syncSendButton();
+  syncPromptSuggestion();
 }
-$('draft').addEventListener('input', () => { saveDraft(); growComposer(); syncSendButton(); });
+$('draft').addEventListener('input', () => { saveDraft(); growComposer(); syncSendButton(); syncPromptSuggestion(); });
 $('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); syncSendButton(); }, 0));
 restoreDraft();
 window.addEventListener('beforeunload', () => { saveDraft(); eventSource?.close(); });
 function updateJumpButton() {
   const thread = $('messages');
-  const hidden = thread.scrollHeight - thread.clientHeight - thread.scrollTop < 70;
+  const hidden = threadAtBottom(thread);
   $('jumpLatest').hidden = hidden;
   thread.classList.toggle('has-more-below', !hidden);
   if (!hidden) {
@@ -4321,6 +4500,7 @@ function syncThreadFindVisibility() {
   const hasMessages = Boolean(selected && !selected.draft && state.messages.some(m => m.conversationId === selected.id));
   const toggle = $('threadFindToggle');
   toggle.hidden = !hasMessages || auxiliaryHash();
+  $('toggleWideView').hidden = toggle.hidden;
   toggle.setAttribute('aria-expanded', String(threadFindOpen));
   if (toggle.hidden && threadFindOpen) closeThreadFind({ restoreFocus: false });
 }
