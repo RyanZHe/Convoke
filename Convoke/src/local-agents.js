@@ -18,8 +18,7 @@ export function selectChatRuntime(runtimes, id = 'auto') {
   return runtime;
 }
 
-// Agents that can work inside a project folder. Cursor's only way to write files (--force) also
-// removes every limit on the commands it runs, so it stays conversational.
+// Providers that support project folders through at least one connection.
 export const PROJECT_RUNTIME_IDS = Object.freeze(CHAT_RUNTIME_IDS.filter(id => PROVIDER_CAPABILITIES[id].projectRead));
 
 // Arguments for a turn that runs inside a project folder (the process cwd).

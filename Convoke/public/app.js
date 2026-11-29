@@ -1142,7 +1142,7 @@ function renderSinglePicker() {
   pill.disabled = isBusy;
   pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
   $('chatRuntimeHint').textContent = projectBlocked()
-    ? `${chatRuntimeNames[id]} can't work in a project folder from Convoke. Choose Codex or Claude, or detach the folder.`
+    ? `${chatRuntimeNames[id]} needs a project-capable connection in Settings to work in this folder.`
     : runtime?.enabled
     ? `${autoRoute() || chatRuntimeId === 'auto' ? 'Auto → ' : ''}${chatRuntimeNames[id]} · ${model ? modelName(id, model) : defaultModelLabel(id)}${effort ? ` · ${THINKING_LABELS[effort]} thinking` : ''}${webSearchOn() && WEB_SEARCH_AGENTS.includes(id) ? ' · Web search' : ''}`
     : 'Agent unavailable · check Status / Settings';
@@ -1334,7 +1334,7 @@ function renderCompareAgents() {
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
   const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
-  $('compareAgentHint').textContent = worktreeMode() && ids.length < 2 ? 'Enable Codex and Claude in Settings to use worktrees.' : missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  $('compareAgentHint').textContent = worktreeMode() && ids.length < 2 ? 'Enable two agents with project-folder access in Settings to use worktrees.' : missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
   $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
   syncSendButton();
@@ -2359,7 +2359,7 @@ function renderProject() {
   const chip = $('projectChip');
   chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${projectMode(project)}` : ''}`;
-  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let Codex or Claude work inside a folder on this computer.';
+  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let an agent work inside a folder on this computer.';
   $('worktreeOption').hidden = !project || currentMode === 'ask';
   $('useWorktrees').checked = worktreeMode();
   $('useWorktrees').disabled = currentMode === 'discuss' && (isBusy || discussionSaves.has(selected.id));

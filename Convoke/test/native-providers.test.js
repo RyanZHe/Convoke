@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runClaudeSdk, claudeSdkOptions, runCursorSdk } from '../src/sdk-worker.js';
@@ -97,6 +97,33 @@ test('Cursor SDK restores web permissions on creation and resume and removes the
       assert.deepEqual(received.mcpServers, {});
     }
   }
+});
+
+test('Cursor SDK offers scoped project tools and requires approval for edits in Ask', async () => {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'convoke-cursor-project-')));
+  const file = path.join(root, 'sample.txt');
+  const events = [];
+  let allow = false;
+  const sdk = {
+    FileCredentialStore: class { async load() { return { apiKey: 'private-key' }; } },
+    JsonlLocalAgentStore: class {}, tempFs: () => ({ virtual: true }),
+    Agent: { async resume(_id, options) {
+      assert.deepEqual(options.tools, ['mcp']);
+      const tools = options.local.customTools;
+      assert.equal((await tools.project_read.execute({ path: 'sample.txt' })).content[0].text, 'before');
+      assert.equal((await tools.project_read.execute({ path: '../sample.txt' })).isError, true);
+      assert.equal((await tools.project_edit.execute({ path: 'sample.txt', before: 'before', after: 'after' })).isError, true);
+      allow = true;
+      assert.equal((await tools.project_edit.execute({ path: 'sample.txt', before: 'before', after: 'after' })).isError, undefined);
+      return { agentId: 'cursor-session', async send() { return { async *stream() {}, async wait() { return { status: 'finished', result: 'Answer' }; } }; }, close() {} };
+    } },
+  };
+  try {
+    await writeFile(file, 'before');
+    await runCursorSdk({ ...packet, runtime: { id: 'cursor-agent' }, project: { path: root, access: 'ask' } }, event => events.push(event), sdk, async () => allow);
+    assert.deepEqual(events, [{ type: 'project-change', file: 'sample.txt' }]);
+    assert.equal(await readFile(file, 'utf8'), 'after');
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test('Codex app-server starts or resumes with current permissions and requires turn completion', async () => {

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { readCursorSdkQuota } from './native-quota.js';
+import { createProjectFileTools, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
 import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subagents.js';
 const privateValues = new Set();
 let quotaRequest = false;
@@ -96,7 +97,7 @@ export async function runClaudeSdk(packet, emit, { query }, requestApproval) {
   } finally { release?.(); request.close(); }
 }
 
-export async function runCursorSdk(packet, emit, sdk) {
+export async function runCursorSdk(packet, emit, sdk, requestApproval) {
   const store = new sdk.FileCredentialStore(packet.authPath);
   const credential = await store.load();
   const apiKey = process.env.CURSOR_API_KEY || credential?.apiKey;
@@ -113,19 +114,26 @@ export async function runCursorSdk(packet, emit, sdk) {
     const models = await sdk.Cursor.models.list({ apiKey });
     return { models: models.map(model => ({ id: model.id, label: model.displayName || model.id, parameters: model.parameters, variants: model.variants })) };
   }
-  if (packet.project) throw new Error('Cursor project-folder access is not available in Convoke.');
   const model = { id: !packet.runtime.model || packet.runtime.model === 'auto' ? 'default' : packet.runtime.model };
   // Large web results spill into the SDK's virtual /tmp. Read and Grep can
   // inspect those results without exposing host files or enabling edits/shell.
   const tools = packet.runtime.webSearch ? ['webSearch', 'webFetch', 'read', 'grep'] : [];
-  const options = { apiKey, model, tools, mcpServers: {}, local: { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] } };
+  const local = { cwd: packet.cwd, store: new sdk.JsonlLocalAgentStore(path.join(packet.cwd, 'cursor-store')), fs: sdk.tempFs(), settingSources: [] };
+  if (packet.project) {
+    tools.push('mcp');
+    local.customTools = createProjectFileTools(packet.project, {
+      onApproval: async ({ title, detail }) => await requestApproval?.(title, detail) ? 'allow' : 'deny',
+      onChange: file => emit({ type: 'project-change', file }),
+    });
+  }
+  const options = { apiKey, model, tools, mcpServers: {}, local };
   const agent = packet.sessionId ? await sdk.Agent.resume(packet.sessionId, options) : await sdk.Agent.create(options);
   try {
     let reportedModel;
     // Billing may arrive later; attribute only new per-turn billing records.
     const before = await agent.getUsage?.().catch(() => null);
     const images = await readPacketImages(packet);
-    const text = `${packet.systemPrompt}\n\n${packet.prompt}`;
+    const text = [packet.project && PROJECT_TOOL_INSTRUCTIONS, packet.systemPrompt, packet.prompt].filter(Boolean).join('\n\n');
     const run = await agent.send(images.length ? { text, images: images.map(image => ({ data: image.data, mimeType: image.type })) } : text, { model, mcpServers: {}, onDelta: ({ update }) => { if (['text-delta', 'thinking-delta'].includes(update.type)) emit({ type: 'cursor-delta', update }); } });
     for await (const event of run.stream()) { if (event.type === 'system' && event.model?.id) reportedModel = event.model.id; emit({ type: 'cursor-activity', event }); }
     const result = await run.wait();
@@ -159,7 +167,7 @@ async function main() {
   });
   const result = packet.runtime.id === 'claude'
     ? await runClaudeSdk(packet, emit, await import('@anthropic-ai/claude-agent-sdk'), requestApproval)
-    : await runCursorSdk(packet, emit, await import('@cursor/sdk'));
+    : await runCursorSdk(packet, emit, await import('@cursor/sdk'), requestApproval);
   emit({ type: 'result', result });
   await new Promise(resolve => process.stdout.write('', resolve));
 }

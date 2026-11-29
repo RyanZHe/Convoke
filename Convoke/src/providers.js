@@ -15,9 +15,10 @@ export const RICH_FORMATTING = `Replies render as GitHub-flavored Markdown: use 
 - $…$ for inline math and $$…$$ for display math.
 Use a visual only when it makes the answer clearer than text, and keep the key facts in the text as well.`;
 
-export function buildProjectMessages(context, project) {
+export function buildProjectMessages(context, project, runtimeId) {
+  const shell = ['cursor-agent', 'antigravity'].includes(runtimeId) ? '' : ' and run commands in it';
   const access = canEditProject(project)
-    ? 'You may create and edit files inside this folder and run commands in it. Keep every change inside this folder. Make only the changes the request calls for, and do not commit, push, publish, or delete anything unless asked.'
+    ? `You may create and edit files inside this folder${shell}. Keep every change inside this folder. Make only the changes the request calls for, and do not commit, push, publish, or delete anything unless asked.`
     : 'Access is read-only: read and search files to answer, but do not create, change, or delete anything. If a change is needed, describe it and say that edit access must be turned on first.';
   const images = 'To show an image in chat, use Markdown image syntax: ![description](relative/path.png). Local images must be inside the attached project folder; PNG, JPEG, GIF, WebP, AVIF, BMP and ICO are supported. HTTPS image URLs also display inline.';
   return [
