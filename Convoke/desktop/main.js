@@ -1,5 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage } from 'electron';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
@@ -477,6 +479,58 @@ Also \(x_i^2\) and \[y = x + 1\].
       }
     })()`);
     console.log('Live streaming preserved the reply, tool output, and scroll position');
+    // The terminal drawer: only for Git projects, renders xterm under the CSP, and runs a real shell.
+    const terminalRepo = mkdtempSync(path.join(app.getPath('temp'), 'convoke-smoke-terminal-'));
+    execFileSync('git', ['init', '-q', terminalRepo], { windowsHide: true });
+    writeFileSync(path.join(terminalRepo, 'smoke-terminal-marker.txt'), 'x');
+    const terminalCheck = await window.webContents.executeJavaScript(`(async () => {
+      const byId = id => document.getElementById(id);
+      const previous = localStorage.getItem('teammates-room');
+      const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then(response => response.json());
+      const waitFor = async (read, message, ms = 15000) => {
+        const deadline = Date.now() + ms;
+        let result;
+        while (!(result = await read())) {
+          if (Date.now() > deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return result;
+      };
+      const plain = (await post('/api/conversations', { title: 'No project' })).room;
+      const { room } = await post('/api/conversations', { title: 'Terminal smoke', project: { path: ${JSON.stringify(terminalRepo)}, access: 'auto' } });
+      try {
+        (await waitFor(() => document.querySelector('[data-room-id="' + plain.id + '"]'), 'Plain chat missing')).click();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        if (!byId('toggleTerminal').hidden) throw new Error('Terminal offered for a chat without a Git project');
+        (await waitFor(() => document.querySelector('[data-room-id="' + room.id + '"]'), 'Project chat missing')).click();
+        await waitFor(() => !byId('toggleTerminal').hidden, 'Terminal button missing for a Git project chat');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true }));
+        await waitFor(() => !byId('terminalDrawer').hidden, 'Ctrl+J did not open the terminal drawer');
+        const frame = await waitFor(() => [...document.querySelectorAll('.terminal-frame')].find(item => !item.hidden), 'Terminal frame missing');
+        const screen = await waitFor(() => frame.contentDocument?.querySelector('.xterm-screen'), 'xterm did not render');
+        await waitFor(() => screen.getBoundingClientRect().width > 200 && frame.contentDocument.querySelector('.xterm-rows')?.textContent.trim(), 'Terminal has no size or prompt');
+        const id = frame.dataset.terminalId;
+        await post('/api/terminals/' + id + '/input', { data: (navigator.platform.startsWith('Win') ? 'Get-ChildItem -Name' : 'ls') + String.fromCharCode(13) });
+        await waitFor(() => frame.contentDocument.querySelector('.xterm-rows').textContent.includes('smoke-terminal-marker.txt'), 'Command output did not reach the terminal');
+        const rowHeight = frame.contentDocument.querySelector('.xterm-rows > div').getBoundingClientRect().height;
+        const drawer = byId('terminalDrawer').getBoundingClientRect(), composer = document.querySelector('.compose-area').getBoundingClientRect();
+        if (!(rowHeight > 8) || drawer.top < composer.bottom - 1 || drawer.bottom > innerHeight + 1) throw new Error('Terminal layout is wrong: ' + JSON.stringify({ rowHeight, drawer, composer }));
+        byId('newTerminal').click();
+        await waitFor(() => document.querySelectorAll('#terminalTabs .terminal-tab').length === 2, 'Second terminal tab did not open');
+        document.querySelector('#terminalTabs .terminal-tab.active .terminal-tab-close').click();
+        await waitFor(() => document.querySelectorAll('#terminalTabs .terminal-tab').length === 1, 'Closing a tab failed');
+        byId('hideTerminal').click();
+        if (!byId('terminalDrawer').hidden) throw new Error('Hide did not close the drawer');
+        return { ok: true };
+      } catch (error) {
+        return { error: error.message };
+      } finally {
+        (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
+        for (const id of [plain.id, room.id]) await fetch('/api/conversations/' + id, { method: 'DELETE' });
+      }
+    })()`);
+    if (!terminalCheck?.ok) throw new Error('Terminal drawer check failed: ' + (terminalCheck?.error || 'no result'));
+    console.log('Terminal drawer opened a shell in the Git project and rendered its output');
     await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');

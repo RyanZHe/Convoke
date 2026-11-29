@@ -20,6 +20,7 @@ import { projectBase, createCandidate, checkCandidate, candidatePatch, reviewAct
 import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
 import { createAttachmentStore, referencedAttachmentIds, MAX_ATTACHMENT_BYTES } from './attachments.js';
+import { createTerminalManager } from './terminals.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -79,6 +80,12 @@ allowedAssets.set('/pet.css', ['pet.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/pet.js', ['pet.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/pet-mood.js', ['pet-mood.js', 'text/javascript; charset=utf-8']);
 for (const id of CHAT_RUNTIME_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.webp`, 'image/webp']);
+// The bottom terminal drawer: each terminal runs in its own same-origin frame (see TERMINAL_FRAME_CSP).
+allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/xterm.js', ['../node_modules/@xterm/xterm/lib/xterm.mjs', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/xterm.css', ['../node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8']);
+allowedAssets.set('/vendor/xterm-fit.js', ['../node_modules/@xterm/addon-fit/lib/addon-fit.mjs', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/rich-content.js', ['rich-content.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/highlight.js', ['../node_modules/@highlightjs/cdn-assets/es/highlight.min.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', 'text/javascript; charset=utf-8']);
@@ -93,6 +100,10 @@ for (const font of readdirSync(path.join(__dirname, '../node_modules/katex/dist/
 // HTML and SVG previews run in an opaque-origin sandbox. The page arrives by postMessage from the app,
 // may load scripts, styles and data from HTTPS, and cannot reach this server or the app window.
 const ARTIFACT_FRAME_CSP = "sandbox allow-scripts allow-modals; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; media-src data: blob: https:; connect-src https:; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
+// xterm.js sizes and colours its grid with injected <style> elements and style attributes, which the
+// app CSP blocks. Only the terminal frame allows inline styles; scripts stay 'self'-only and it may
+// only be framed by the app itself.
+const TERMINAL_FRAME_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 const ARTIFACT_FRAME = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head><body><script>addEventListener("message",function(event){if(event.source!==parent||!event.data||typeof event.data.html!=="string")return;document.open();document.write(event.data.html);document.close();},{once:true});parent.postMessage({convokeArtifactReady:true},"*");</script></body></html>';
 
 function respond(res, code, data, headers = {}) {
@@ -537,8 +548,9 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
+  const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
   restoreDiscussionRooms(storage.data);
   storage.save();
@@ -888,6 +900,48 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': ARTIFACT_FRAME_CSP, 'Referrer-Policy': 'no-referrer' });
         return res.end(ARTIFACT_FRAME);
       }
+      if (req.method === 'GET' && pathname === '/terminal-frame') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': TERMINAL_FRAME_CSP });
+        return res.end(await readFile(path.join(publicDir, 'terminal.html')));
+      }
+      // Terminals: a shell per tab, started in the conversation's Git work tree.
+      const terminalsMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/terminals$/);
+      if (terminalsMatch && ['GET', 'POST'].includes(req.method)) {
+        const conversation = getRoom(storage, terminalsMatch[1]);
+        if (req.method === 'GET') return respond(res, 200, { terminals: terminals.list(conversation.id) });
+        const { cols, rows } = await readBody(req);
+        if (conversation.archivedAt) throw new Error('Restore this conversation before opening a terminal.');
+        if (!conversation.project?.path) throw new Error('Attach a Git project folder to open a terminal.');
+        const root = await gitWorkTreeRoot(conversation.project.path);
+        if (!root) throw new Error('The project folder is not a Git repository.');
+        return respond(res, 200, { terminal: terminals.create({ conversationId: conversation.id, cwd: path.resolve(root), cols, rows }) });
+      }
+      const terminalMatch = pathname.match(/^\/api\/terminals\/([\w-]+)(?:\/(stream|input|resize))?$/);
+      if (terminalMatch) {
+        const [, id, action] = terminalMatch;
+        try {
+          if (req.method === 'GET' && !action) return respond(res, 200, { terminal: terminals.get(id) });
+          if (req.method === 'DELETE' && !action) return respond(res, 200, { closed: terminals.close(id) });
+          if (req.method === 'POST' && action === 'input') { terminals.write(id, (await readBody(req)).data); return respond(res, 200, { ok: true }); }
+          if (req.method === 'POST' && action === 'resize') { const { cols, rows } = await readBody(req); terminals.resize(id, cols, rows); return respond(res, 200, { ok: true }); }
+          if (req.method === 'GET' && action === 'stream') {
+            terminals.get(id);
+            res.socket?.setNoDelay?.(true);
+            res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Content-Type-Options': 'nosniff' });
+            res.write(': connected\n\n');
+            const unsubscribe = terminals.subscribe(id, event => {
+              if (res.writableEnded) return;
+              res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
+              if (event.type === 'closed') res.end();
+            });
+            const heartbeat = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n'); }, 25000);
+            heartbeat.unref?.();
+            req.once('close', () => { clearInterval(heartbeat); unsubscribe(); });
+            return;
+          }
+        } catch (error) { return respond(res, error.status || 400, { error: error.message }); }
+        return respond(res, 404, { error: 'Not found' });
+      }
       if (req.method === 'GET' && allowedAssets.has(pathname)) {
         const [file, mime] = allowedAssets.get(pathname);
         res.writeHead(200, { 'Content-Type': mime, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -1158,6 +1212,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
           clearUndoForRoom(room.id);
+          terminals.closeConversation(room.id);
           await providers.reset(room.id);
           storage.data.conversations = storage.data.conversations.filter(c => c.id !== room.id);
           const removedFiles = storage.data.messages.filter(m => m.conversationId === room.id).flatMap(m => (m.attachments || []).map(item => item.id));
@@ -1691,11 +1746,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     clearInterval(scheduleTimer);
     closeSseClients();
     clearAllUndo();
+    terminals.closeAll();
     return originalClose(callback);
   };
   server.avatars = avatars;
-  server.cancelRuns = () => { stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
-  server.once('close', () => { closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.terminals = terminals;
+  server.cancelRuns = () => { terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
+  server.once('close', () => { terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

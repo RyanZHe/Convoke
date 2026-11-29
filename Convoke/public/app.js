@@ -16,6 +16,7 @@ import { installConversationDragDrop } from './conversation-drag.js';
 import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBytes, pastedFiles, shouldAttachPastedText, pastedTextFileName } from './attachments.js';
 import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
+import { installTerminalDrawer } from './terminal-drawer.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 
 const $ = id => document.getElementById(id);
@@ -37,6 +38,8 @@ function installWindowControls() {
   desktop.isMaximized().then(sync).catch(() => {});
 }
 installWindowControls();
+// Ctrl/⌘+J terminal drawer under the chat, for conversations attached to a Git project.
+const terminalDrawer = installTerminalDrawer({ getRoom: () => room(), request, toast, onHide: () => { if (!$('draft').disabled) $('draft').focus({ preventScroll: true }); } });
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
   readingPrefs = normalizeReadingPrefs(JSON.parse(localStorage.getItem('convoke-reading-prefs') || 'null'));
@@ -2673,9 +2676,11 @@ function render() {
     renderQueueTray();
     renderReplyBanner();
     syncThreadFindVisibility();
+    terminalDrawer.sync();
     return;
   }
   renderModes(); renderInspector(); renderMessages();
+  terminalDrawer.sync();
   syncOperationState();
   renderQueueTray();
   renderReplyBanner();
@@ -4596,6 +4601,10 @@ document.addEventListener('keydown', event => {
       else { if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click(); $('conversationSearch').focus(); $('conversationSearch').select(); }
       return;
     }
+  }
+  if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j') {
+    if (!openDialog && !auxiliaryHash() && terminalDrawer.toggle()) event.preventDefault();
+    return;
   }
   if ((event.ctrlKey || event.metaKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'm') {
     if (!openDialog && !auxiliaryHash() && currentMode === 'ask' && !$('modelPill').disabled) {
