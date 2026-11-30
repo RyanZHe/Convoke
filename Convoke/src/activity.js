@@ -66,6 +66,11 @@ function claudeTool(name, input, root) {
     case 'WebSearch': return { action: 'web', label: 'Web search', detail: input.query };
     case 'WebFetch': return { action: 'web', label: 'Fetch', detail: input.url };
     case 'mcp__convoke__spawn_subagent': return subagentStep(input);
+    case 'mcp__convoke_todos__todo_list':
+    case 'mcp__convoke_todos__todo_add':
+    case 'mcp__convoke_todos__todo_note':
+    case 'mcp__convoke_todos__todo_complete':
+      return todoStep(name.replace(/^mcp__convoke_todos__/, ''), input);
     default: return { action: 'tool', label: String(name || 'Tool'), detail: '' };
   }
 }
@@ -74,6 +79,14 @@ function claudeTool(name, input, root) {
 function subagentStep(input = {}) {
   const name = { gemini: 'Gemini', grok: 'Grok' }[input.provider] || 'Subagent';
   return { action: 'tool', label: `Subagent · ${name}${input.model ? ` (${String(input.model).slice(0, 60)})` : ''}`, detail: String(input.task || '').slice(0, 300) };
+}
+
+function todoStep(tool, input = {}) {
+  if (tool === 'todo_list') return { action: 'read', label: 'Read TODOs', detail: '' };
+  if (tool === 'todo_add') return { action: 'tool', label: 'Add TODO', detail: String(input.title || '').slice(0, 200) };
+  if (tool === 'todo_note') return { action: 'tool', label: 'Update TODO note', detail: String(input.note || '').slice(0, 200) };
+  if (tool === 'todo_complete') return { action: 'tool', label: 'Complete TODO', detail: String(input.task || input.reason || '').slice(0, 200) };
+  return { action: 'tool', label: 'TODO', detail: '' };
 }
 
 export function createActivityTracker(runtimeId, { root = '' } = {}) {
@@ -221,7 +234,11 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     } else if (item.type === 'web_search') {
       fields = { action: 'web', label: 'Web search', detail: clip(item.query, MAX_DETAIL) };
     } else if (item.type === 'mcp_tool_call') {
-      fields = item.server === 'convoke' && item.tool === 'spawn_subagent' ? subagentStep(item.arguments) : { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
+      fields = item.server === 'convoke' && item.tool === 'spawn_subagent'
+        ? subagentStep(item.arguments)
+        : item.server === 'convoke_todos'
+          ? todoStep(item.tool, item.arguments)
+          : { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
     } else if (item.type === 'error') {
       fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
       status = 'failed';

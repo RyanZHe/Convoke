@@ -19,6 +19,7 @@ import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from '.
 import { installTerminalDrawer } from './terminal-drawer.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
+import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -192,7 +193,7 @@ const leftCollapsed = () => inDraftView() ? !draftPanels.left : layoutPrefs.left
 const wideLayout = matchMedia('(min-width:1151px)');
 let layoutSave = Promise.resolve();
 function renderPanels() {
-  const auxiliary = ['#settings', '#status', '#usage'].includes(location.hash);
+  const auxiliary = auxiliaryHash();
   const rightVisible = !auxiliary && (inDraftView() ? draftPanels.right : !layoutPrefs.rightCollapsed && (wideLayout.matches || rightOverlayOpen));
   const shell = document.querySelector('.shell');
   shell.classList.toggle('left-collapsed', leftCollapsed());
@@ -312,8 +313,10 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
   layoutPrefs.leftCollapsed = !layoutPrefs.leftCollapsed; saveLayout();
 };
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
-// Right panel views: the workspace summary, or the project folder's uncommitted Git changes.
-let preferredInspectorTab = localStorage.getItem('convoke-inspector-tab') === 'diff' ? 'diff' : 'workspace';
+// Right panel views: workspace summary, project tasks, or the project folder's uncommitted Git changes.
+let preferredInspectorTab = ['workspace', 'tasks', 'diff'].includes(localStorage.getItem('convoke-inspector-tab'))
+  ? localStorage.getItem('convoke-inspector-tab')
+  : 'workspace';
 let inspectorTab = 'workspace';
 let diffProject = null;
 let diffKey = '';
@@ -321,13 +324,27 @@ let diffGeneration = 0;
 let diffPoll = null;
 const DIFF_POLL_MS = 5000;
 // The Preview tab exists only while an HTML or SVG code block is open in it.
-const INSPECTOR_TABS = { workspace: ['inspectorTabWorkspace', 'inspectorWorkspace'], diff: ['inspectorTabDiff', 'inspectorDiff'], preview: ['inspectorTabPreview', 'inspectorPreview'] };
+const INSPECTOR_TABS = {
+  workspace: ['inspectorTabWorkspace', 'inspectorWorkspace'],
+  tasks: ['inspectorTabTasks', 'inspectorTasks'],
+  diff: ['inspectorTabDiff', 'inspectorDiff'],
+  preview: ['inspectorTabPreview', 'inspectorPreview'],
+};
 const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
-function renderInspectorTabs(diffAvailable, expanded) {
+function renderInspectorTabs(diffAvailable, expanded, tasksAvailable = currentTasksAvailable()) {
   const diffTab = $('inspectorTabDiff');
-  const moveFocus = expanded && !diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement));
+  const tasksTab = $('inspectorTabTasks');
+  const moveFocus = expanded && (
+    (!diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement))) ||
+    (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement)))
+  );
   diffTab.hidden = !diffAvailable;
-  if (inspectorTab !== 'preview' || $('inspectorTabPreview').hidden) inspectorTab = diffAvailable ? preferredInspectorTab : 'workspace';
+  tasksTab.hidden = !tasksAvailable;
+  if (inspectorTab !== 'preview' || $('inspectorTabPreview').hidden) {
+    if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
+    else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
+    else inspectorTab = 'workspace';
+  }
   for (const [name, [id, view]] of Object.entries(INSPECTOR_TABS)) {
     const active = inspectorTab === name;
     $(id).setAttribute('aria-selected', String(active));
@@ -345,6 +362,7 @@ function setInspectorTab(tab) {
   }
   diffKey = '';
   syncDiff();
+  if (tab === 'tasks') renderTasksInspectorView();
 }
 for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
   $(id).onclick = () => setInspectorTab(name);
@@ -558,7 +576,19 @@ function renderDiff(result) {
       const response = await reviewRequest(action, file, message);
       if (action === 'pr' && /^https:\/\//.test(response.message || '')) {
         toast(response.message, { actionLabel: 'Copy PR link', onAction: () => navigator.clipboard.writeText(response.message).catch(() => toast(response.message)) });
-      } else toast(response.message || 'Git action completed.');
+      } else {
+        const linked = ['merge', 'commit', 'commit-push'].includes(action)
+          ? (state?.projectTasks || []).find(item => item.conversationId === id && item.status !== 'done')
+          : null;
+        if (linked) {
+          toast(response.message || 'Git action completed.', {
+            actionLabel: 'Mark TODO done',
+            onAction: () => toggleTaskDone(linked, effectiveTaskStatus(state, linked)),
+          });
+        } else {
+          toast(response.message || 'Git action completed.');
+        }
+      }
     } catch (error) { toast(error.message); }
     finally { if (room()?.id === id) await loadDiff(); }
   };
@@ -1446,7 +1476,12 @@ let draftProject = null;
 function draftRoom() {
   return { id: DRAFT_ID, draft: true, type: 'chat', title: 'New chat', project: draftProject };
 }
-function auxiliaryHash() { return ['#settings', '#status', '#usage'].includes(location.hash); }
+function tasksFolderHash() {
+  const match = /^#tasks\/(.+)$/.exec(location.hash);
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return null; }
+}
+function auxiliaryHash() { return ['#settings', '#status', '#usage'].includes(location.hash) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -1482,7 +1517,7 @@ function defaultMode() { return room().discussion ? 'discuss' : 'ask'; }
 function setRoom(id) {
   $('conversationContextMenu').hidePopover();
   $('roomActionsMenu').hidePopover();
-  if (['#settings', '#status', '#usage'].includes(location.hash)) location.hash = '#chat';
+  if (auxiliaryHash()) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   if (id !== currentRoomId && artifact) closeArtifact();
   if (id !== currentRoomId && threadFindOpen) closeThreadFind({ restoreFocus: false });
@@ -1624,6 +1659,11 @@ function navigationStructureKey(conversations = filterConversations(state.conver
   // Sorted ids are part of the key so Recent reorders when activity moves a chat.
   return JSON.stringify({
     folders: (state.folders || []).map(folder => [folder.id, folder.name]),
+    folderTasks: (state.folders || []).map(folder => {
+      const summary = folderTaskSummary(state, folder.id);
+      return [folder.id, summary.open, summary.needsYou, summary.running];
+    }),
+    tasksHash: tasksFolderHash() || '',
     rooms: active.map(c => [c.id, c.folderId || '', c.pinnedAt || '']),
     archived: archived.map(c => [c.id, c.pinnedAt || '']),
     sort: conversationSort,
@@ -1638,7 +1678,7 @@ function conversationNavNode(c) {
 }
 function syncConversationNavStatus(button, c, times) {
   const running = state.operations?.some(operation => operation.conversationId === c.id);
-  button.classList.toggle('active', c.id === currentRoomId);
+  button.classList.toggle('active', !auxiliaryHash() && c.id === currentRoomId);
   syncConversationNavPin(button, c);
   const time = button.querySelector('.nav-time');
   if (time) syncNavTime(time, c, running, times);
@@ -1775,6 +1815,22 @@ function renderNavigation() {
       openFolderChat(folder);
     };
     const nested = child(group, 'div', 'nav-folder-list');
+    if (!searching) {
+      const summary = folderTaskSummary(state, folder.id);
+      const activeTasks = tasksFolderHash() === folder.id;
+      const tasksBtn = child(nested, 'button', `nav-item nav-folder-tasks${activeTasks ? ' active' : ''}`);
+      tasksBtn.type = 'button';
+      tasksBtn.dataset.folderTasksId = folder.id;
+      tasksBtn.title = `Tasks & brief for ${folder.name}`;
+      if (activeTasks) tasksBtn.setAttribute('aria-current', 'page');
+      const tasksIcon = child(tasksBtn, 'span', 'nav-icon');
+      tasksIcon.setAttribute('aria-hidden', 'true');
+      tasksIcon.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8.5 12 2.5 2.5 4.5-5"/></svg>';
+      child(tasksBtn, 'span', 'item-name', 'Tasks');
+      if (summary.needsYou > 0) child(tasksBtn, 'span', 'nav-task-alert', `${summary.needsYou}!`);
+      if (summary.open > 0) child(tasksBtn, 'span', 'nav-task-count', String(summary.open));
+      tasksBtn.onclick = () => openFolderTasks(folder.id);
+    }
     if (!members.length) child(nested, 'p', 'nav-folder-empty', 'No conversations yet');
     for (const c of members) nested.append(conversationNavButton(c, times));
   }
@@ -2288,6 +2344,13 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
     if (msg.webSearch && bubble) decorateSources(bubble);
     if (msg.readBy?.length) child(inner, 'div', 'read-by', `Seen by ${msg.readBy.map(id => chatRuntimeNames[id] || id).join(', ')}`).title = 'These agents read this message and chose not to reply.';
+    if (msg.todoUpdates?.length) {
+      renderMessageTodoUpdates(inner, msg, {
+        disabled: Boolean(currentRoom.archivedAt),
+        onDecision: decideMessageTodoUpdate,
+        onOpenFolder: folderId => openFolderTasks(folderId),
+      });
+    }
     if (hasBackup) {
       const row = child(inner, 'div', 'prompt-actions');
       const openBackup = child(row, 'button', 'prompt-action content-action', 'View full backup');
@@ -2406,6 +2469,11 @@ function renderMessages({ preserveScroll = true } = {}) {
     }
     enhanceMessage(wrap, original, {
       quote: quoteToComposer,
+      addTodo: addSelectionToTodo,
+      canTodo: () => {
+        const current = room();
+        return Boolean(current && !current.draft && !current.archivedAt && current.folderId && state?.folders?.some(f => f.id === current.folderId));
+      },
       setStarred,
       onReply: setReplyTarget,
       onReact: toggleReaction,
@@ -2462,6 +2530,7 @@ function renderInspector() {
     child(info, 'span', 'role', agent.enabled ? currentMode === 'fusion' ? 'Best available model (automatic)' : modelName(id, comparing ? compareModel(id) : chatModel(id)) || defaultModelLabel(id) : 'Unavailable');
   }
   renderSessionInspector();
+  renderTasksInspectorView();
 }
 function renderSessionInspector() {
   const section = $('sessionSection');
@@ -2523,6 +2592,7 @@ function renderModes() {
   renderCompareAgents();
   renderProject();
   renderRoomNotes();
+  renderLinkedTaskBanner();
 }
 function renderRoomNotes() {
   const selected = room();
@@ -2714,13 +2784,14 @@ function render() {
     const empty = child($('messages'), 'div', 'empty');
     child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren();
+    $('linkedTaskBanner').hidden = true;
     renderQueueTray();
     renderReplyBanner();
     syncThreadFindVisibility();
     terminalDrawer.sync();
     return;
   }
-  renderModes(); renderInspector(); renderMessages();
+  renderModes(); renderInspector(); renderMessages(); renderLinkedTaskBanner();
   terminalDrawer.sync();
   renderQueueTray();
   renderReplyBanner();
@@ -3063,12 +3134,17 @@ function scheduleSseFrame(fullState = false) {
       renderNavigation();
       renderMessages({ preserveScroll: true });
       if (discussionChanged && currentMode === 'discuss') { renderModes(); renderInspector(); }
-      else { renderProject(); renderRoomNotes(); }
+      else { renderProject(); renderRoomNotes(); renderLinkedTaskBanner(); renderTasksInspectorView(); }
       renderTokenUsage(state, currentRoomId);
+      if (tasksFolderHash()) renderTasksPage();
+      syncTaskAgentPolicyUI();
       syncDiff();
     } else {
       syncNavigationProgress();
       renderMessages({ preserveScroll: true });
+      renderLinkedTaskBanner();
+      if (tasksFolderHash()) renderTasksPage();
+      if (inspectorTab === 'tasks' && inspectorOpen()) renderTasksInspectorView();
     }
   });
 }
@@ -3899,7 +3975,9 @@ $('renameFolderForm').onsubmit = async event => {
 function openDeleteFolder(folder) {
   if (conversationMutation) return;
   pendingDeleteFolderId = folder.id;
-  $('deleteFolderDescription').textContent = 'Delete “' + folder.name + '”? Conversations inside it stay in the sidebar.';
+  const openCount = folderTaskSummary(state, folder.id).total;
+  const taskNote = openCount ? ` Its ${openCount} project task${openCount === 1 ? '' : 's'} will be removed.` : '';
+  $('deleteFolderDescription').textContent = `Delete “${folder.name}”? Conversations inside it stay in the sidebar.${taskNote}`;
   $('deleteFolderDialog').showModal();
   $('cancelDeleteFolder').focus();
 }
@@ -3988,8 +4066,16 @@ function renderPage() {
   const settings = location.hash === '#settings';
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
+  const tasksFolderId = tasksFolderHash();
+  const tasksFolder = tasksFolderId ? (state?.folders || []).find(f => f.id === tasksFolderId) : null;
+  if (tasksFolderId && !tasksFolder) {
+    $('tasksPage').hidden = true;
+    location.hash = '#chat';
+    return;
+  }
   $('usagePage').hidden = !usage;
-  const auxiliary = settings || status || usage;
+  $('tasksPage').hidden = !tasksFolder;
+  const auxiliary = settings || status || usage || Boolean(tasksFolder);
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
@@ -4003,6 +4089,13 @@ function renderPage() {
     else $(id).removeAttribute('aria-current');
   }
   if (auxiliary) document.querySelectorAll('#agentList .active, #roomList .active').forEach(node => node.classList.remove('active'));
+  for (const node of document.querySelectorAll('#roomList .nav-folder-tasks')) {
+    const activeTaskNav = Boolean(tasksFolder && node.dataset.folderTasksId === tasksFolder.id);
+    node.classList.toggle('active', activeTaskNav);
+    if (activeTaskNav) node.setAttribute('aria-current', 'page');
+    else node.removeAttribute('aria-current');
+  }
+  if (tasksFolder) renderTasksPage(tasksFolder);
   renderPanels();
 }
 let statusLoading = false;
@@ -4481,8 +4574,67 @@ $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: e
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
 window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { loadAvatarSettings(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+
+// Project Tasks state (must initialize before the top-level await & initial render below)
+let selectedProjectTaskId = null;
+let editingProjectBrief = false;
+let lastTasksFolderId = null;
+let tasksViewMode = 'list';
+try { tasksViewMode = localStorage.getItem('convoke-tasks-view') === 'board' ? 'board' : 'list'; } catch {}
+let tasksPageKey = '';
+let tasksInspectorKey = '';
+
+function syncTasksViewToggle() {
+  $('tasksPage')?.classList.toggle('is-board', tasksViewMode === 'board');
+  $('tasksViewList')?.setAttribute('aria-pressed', String(tasksViewMode === 'list'));
+  $('tasksViewBoard')?.setAttribute('aria-pressed', String(tasksViewMode === 'board'));
+}
+
+$('tasksViewToggle')?.addEventListener('click', event => {
+  const btn = event.target.closest('[data-tasks-view]');
+  if (!btn) return;
+  const next = btn.dataset.tasksView === 'board' ? 'board' : 'list';
+  if (next === tasksViewMode) return;
+  tasksViewMode = next;
+  try { localStorage.setItem('convoke-tasks-view', next); } catch {}
+  syncTasksViewToggle();
+  tasksPageKey = '';
+  renderTasksPage();
+});
+syncTasksViewToggle();
+
+function syncTaskAgentPolicyUI() {
+  const select = $('taskAgentPolicySelector');
+  if (select && state?.taskAgentPolicy) select.value = state.taskAgentPolicy;
+}
+$('taskAgentPolicySelector')?.addEventListener('change', async event => {
+  const policy = event.target.value;
+  try {
+    await request('/api/settings/task-agent-policy', { method: 'PUT', body: JSON.stringify({ policy }) });
+    syncTaskAgentPolicyUI();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+    syncTaskAgentPolicyUI();
+  }
+});
+
+async function decideMessageTodoUpdate(message, updateId, decision) {
+  try {
+    await request(`/api/conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/todo-updates`, {
+      method: 'POST',
+      body: JSON.stringify({ updateId, decision }),
+    });
+    tasksPageKey = '';
+    tasksInspectorKey = '';
+    render();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
+}
+
 try {
   state = await request('/api/state');
+  syncTaskAgentPolicyUI();
   layoutPrefs = { ...layoutPrefs, ...state.uiSettings };
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
@@ -4879,4 +5031,411 @@ function renderCurrentStars() {
   const versions = responseVersions(history);
   const items = activeMessages(history, { versions }).map(message => versions.get(message.responseVersionOf)?.[0] || message);
   renderStarred(items, { senderName, renderMarkdown, jump: jumpToMessage });
+}
+
+// ─── Project Tasks (Workbench A+D, Inspector B, Selection Capture) ───
+function currentTasksFolder() {
+  const selected = room();
+  if (!selected || selected.draft || !selected.folderId) return null;
+  return (state?.folders || []).find(folder => folder.id === selected.folderId) || null;
+}
+
+function currentTasksAvailable() {
+  return Boolean(currentTasksFolder());
+}
+
+function openFolderTasks(folderId) {
+  if (!folderId) return;
+  if (lastTasksFolderId !== folderId) {
+    selectedProjectTaskId = null;
+    editingProjectBrief = false;
+    tasksPageKey = '';
+    lastTasksFolderId = folderId;
+  }
+  folderOpenState[folderId] = true;
+  localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+  const targetHash = `#tasks/${encodeURIComponent(folderId)}`;
+  if (location.hash === targetHash) render();
+  else location.hash = targetHash;
+}
+
+function openLinkedTaskChat(conversationId, { openDiff = false } = {}) {
+  if (openDiff) {
+    preferredInspectorTab = 'diff';
+    localStorage.setItem('convoke-inspector-tab', 'diff');
+    if (layoutPrefs.rightCollapsed) {
+      layoutPrefs.rightCollapsed = false;
+      rightOverlayOpen = true;
+      saveLayout();
+    } else {
+      rightOverlayOpen = true;
+    }
+  }
+  setRoom(conversationId);
+  if (openDiff) {
+    syncDiff();
+    setInspectorTab('diff');
+  }
+}
+
+function taskCallbacks(folderId) {
+  return {
+    toggleEditBrief: editing => {
+      editingProjectBrief = Boolean(editing);
+      tasksPageKey = '';
+      renderTasksPage();
+    },
+    saveBrief: brief => saveFolderBrief(folderId, brief),
+    createTask: payload => createTaskInFolder(folderId, payload),
+    selectTask: id => {
+      selectedProjectTaskId = id || null;
+      tasksPageKey = '';
+      renderTasksPage();
+    },
+    toggleDone: (task, status) => toggleTaskDone(task, status),
+    updateTask: (taskId, patch) => updateTaskItem(taskId, patch, { closeEditor: true }),
+    saveAndDispatch: async (taskId, patch) => {
+      const updated = await updateTaskItem(taskId, patch, { closeEditor: true });
+      if (updated) await dispatchProjectTask(updated);
+    },
+    deleteTask: taskId => deleteTaskItem(taskId),
+    dispatchTask: task => dispatchProjectTask(task),
+    openChat: (conversationId, opts) => openLinkedTaskChat(conversationId, opts),
+    openWorkbench: targetFolderId => openFolderTasks(targetFolderId),
+    insertToComposer: task => insertTaskToComposer(task),
+  };
+}
+
+function renderTasksPage(explicitFolder = null) {
+  const folderId = explicitFolder?.id || tasksFolderHash();
+  const folder = explicitFolder || (folderId ? (state?.folders || []).find(f => f.id === folderId) : null);
+  if (!folder || !state) return;
+
+  if (lastTasksFolderId !== folder.id) {
+    selectedProjectTaskId = null;
+    editingProjectBrief = false;
+    lastTasksFolderId = folder.id;
+    tasksPageKey = '';
+  }
+
+  syncTasksViewToggle();
+
+  const badge = $('tasksFolderBadge');
+  badge.textContent = folderAbbreviation(folder.name);
+  badge.style.setProperty('--folder-hue', folderBadgeHue(folder.name));
+  $('tasksPageTitle').textContent = `${folder.name} — Tasks`;
+
+  const list = folderTasks(state, folder.id);
+  const summary = folderTaskSummary(state, folder.id);
+  const latestProject = (state.conversations || [])
+    .filter(chat => chat.folderId === folder.id && chat.project?.path)
+    .reduce((best, chat) => (!best || String(chat.createdAt || '') > String(best.createdAt || '') ? chat : best), null);
+  const subtitleParts = [];
+  if (latestProject?.project?.path) subtitleParts.push(latestProject.project.path);
+  subtitleParts.push(`${summary.open} open`);
+  if (summary.running) subtitleParts.push(`${summary.running} running`);
+  if (summary.needsYou) subtitleParts.push(`${summary.needsYou} needs you`);
+  $('tasksPageSubtitle').textContent = subtitleParts.join(' · ');
+  $('tasksNewChat').onclick = () => openFolderChat(folder);
+
+  const key = JSON.stringify({
+    folderId: folder.id,
+    brief: folder.brief || '',
+    selectedProjectTaskId,
+    editingProjectBrief,
+    tasksViewMode,
+    tasks: list.map(t => {
+      const att = taskAttention(state, t);
+      return [t.id, att.status, att.kind, att.label, t.title, t.notes, JSON.stringify(t.recipe), t.blockedBy || [], t.conversationId || '', t.updatedAt];
+    }),
+    rooms: (state.conversations || []).filter(c => c.folderId === folder.id).map(c => [c.id, c.title]),
+  });
+  const body = $('tasksPageBody');
+  if (key === tasksPageKey && body.childElementCount > 0) return;
+  tasksPageKey = key;
+
+  const availableAgents = chatRuntimes.filter(r => r.enabled).map(r => r.id);
+  renderTasksWorkbench(body, {
+    state,
+    folder,
+    selectedTaskId: selectedProjectTaskId,
+    editingBrief: editingProjectBrief,
+    viewMode: tasksViewMode,
+    availableAgents,
+    callbacks: taskCallbacks(folder.id),
+  });
+}
+
+function renderTasksInspectorView() {
+  const folder = currentTasksFolder();
+  const tab = $('inspectorTabTasks');
+  const container = $('inspectorTasks');
+  if (!tab || !container) return;
+
+  if (!folder) {
+    tab.textContent = 'Tasks';
+    tasksInspectorKey = '';
+    container.replaceChildren();
+    return;
+  }
+
+  const summary = folderTaskSummary(state, folder.id);
+  tab.textContent = summary.open ? `Tasks (${summary.open})` : 'Tasks';
+
+  const selected = room();
+  const list = folderTasks(state, folder.id);
+  const key = JSON.stringify({
+    folderId: folder.id,
+    roomId: selected?.id || null,
+    tasks: list.map(t => {
+      const att = taskAttention(state, t);
+      return [t.id, att.status, att.kind, att.label, t.title, JSON.stringify(t.recipe), t.blockedBy || [], t.conversationId || '', t.updatedAt];
+    }),
+    rooms: (state.conversations || []).filter(c => c.folderId === folder.id).map(c => [c.id, c.title]),
+  });
+  if (key === tasksInspectorKey && container.childElementCount > 0) return;
+  tasksInspectorKey = key;
+
+  renderTasksInspector(container, {
+    state,
+    room: selected,
+    folder,
+    callbacks: taskCallbacks(folder.id),
+  });
+}
+
+function renderLinkedTaskBanner() {
+  const banner = $('linkedTaskBanner');
+  if (!banner) return;
+  const selected = room();
+  const linked = selected && !selected.draft && state
+    ? (state.projectTasks || []).find(task => task.conversationId === selected.id)
+    : null;
+  if (!linked) {
+    banner.hidden = true;
+    return;
+  }
+  const attention = taskAttention(state, linked);
+  const status = attention.status;
+  const statusLabels = { queued: 'Queued', running: 'Running', needs_you: 'Needs you', done: 'Done' };
+  banner.hidden = false;
+  $('linkedTaskTitle').textContent = linked.title;
+  const pill = $('linkedTaskStatus');
+  pill.textContent = status === 'needs_you' || status === 'running' ? attention.label : (statusLabels[status] || 'Queued');
+  pill.className = `task-pill${status === 'needs_you' ? ' is-warn' : status === 'running' ? ' is-info' : status === 'done' ? ' is-ok' : ''}`;
+  const toggleBtn = $('linkedTaskToggleDone');
+  toggleBtn.textContent = status === 'done' ? 'Reopen' : 'Mark done';
+  toggleBtn.onclick = () => toggleTaskDone(linked, status);
+  $('linkedTaskOpenWorkbench').onclick = () => openFolderTasks(linked.folderId);
+}
+
+async function saveFolderBrief(folderId, brief) {
+  try {
+    await request(`/api/folders/${encodeURIComponent(folderId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ brief }),
+    });
+    editingProjectBrief = false;
+    tasksPageKey = '';
+    toast(brief.trim() ? 'Project brief saved' : 'Project brief cleared');
+    render();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
+}
+
+async function createTaskInFolder(folderId, { title, notes = '', recipe = { mode: 'ask' }, sourceMessageId = null }) {
+  try {
+    const result = await request(`/api/folders/${encodeURIComponent(folderId)}/tasks`, {
+      method: 'POST',
+      body: JSON.stringify({ title, notes, recipe, sourceMessageId }),
+    });
+    tasksPageKey = '';
+    tasksInspectorKey = '';
+    render();
+    return result.task;
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+    return null;
+  }
+}
+
+async function updateTaskItem(taskId, patch, { closeEditor = false } = {}) {
+  try {
+    const result = await request(`/api/tasks/${encodeURIComponent(taskId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    if (closeEditor && selectedProjectTaskId === taskId) selectedProjectTaskId = null;
+    tasksPageKey = '';
+    tasksInspectorKey = '';
+    render();
+    return result.task;
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+    return null;
+  }
+}
+
+async function toggleTaskDone(task, currentStatus) {
+  const nextStatus = currentStatus === 'done' ? 'queued' : 'done';
+  await updateTaskItem(task.id, { status: nextStatus });
+}
+
+async function deleteTaskItem(taskId) {
+  try {
+    await request(`/api/tasks/${encodeURIComponent(taskId)}`, { method: 'DELETE' });
+    if (selectedProjectTaskId === taskId) selectedProjectTaskId = null;
+    tasksPageKey = '';
+    tasksInspectorKey = '';
+    toast('Task deleted');
+    render();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
+}
+
+function insertTaskToComposer(task) {
+  const input = $('draft');
+  if (!input || input.disabled) return;
+  const snippet = task.notes ? `${task.title}\n\n${task.notes}` : task.title;
+  const current = input.value.trim();
+  const next = current ? `${current}\n\n${snippet}` : snippet;
+  if (next.length > input.maxLength) {
+    toast('The task exceeds the composer limit');
+    return;
+  }
+  input.value = next;
+  saveDraft();
+  growComposer();
+  syncSendButton();
+  input.focus();
+}
+
+async function addSelectionToTodo(text, messageId) {
+  const folder = currentTasksFolder();
+  if (!folder) {
+    toast('Move this conversation into a folder to save project TODOs.');
+    return;
+  }
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  const lines = clean.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const firstLine = lines[0] || clean;
+  const clippedTitle = firstLine.length > 180 ? `${firstLine.slice(0, 177).trimEnd()}…` : firstLine;
+  const notes = lines.length > 1 || firstLine.length > 180 ? clean : '';
+  const created = await createTaskInFolder(folder.id, {
+    title: clippedTitle,
+    notes,
+    recipe: { mode: 'ask' },
+    sourceMessageId: messageId || null,
+  });
+  if (!created) return;
+  toast(`Added to ${folder.name} TODOs`, {
+    actionLabel: 'View',
+    onAction: () => {
+      if (layoutPrefs.rightCollapsed) {
+        layoutPrefs.rightCollapsed = false;
+        rightOverlayOpen = true;
+        saveLayout();
+      } else {
+        rightOverlayOpen = true;
+        renderPanels();
+      }
+      setInspectorTab('tasks');
+    },
+  });
+}
+
+async function dispatchProjectTask(task) {
+  try {
+    const result = await request(`/api/tasks/${encodeURIComponent(task.id)}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    tasksPageKey = '';
+    tasksInspectorKey = '';
+    setRoom(result.room.id);
+
+    const { mode, body, worktrees, runtimeId = 'auto', agents = [] } = result.dispatch;
+    currentMode = mode;
+    renderModes();
+    renderInspector();
+
+    if (task.recipe?.mode === 'goal') {
+      try {
+        await request(`/api/conversations/${encodeURIComponent(result.room.id)}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'ask', body, runtimeId }),
+        });
+        render();
+      } catch (error) {
+        await updateTaskItem(task.id, { status: 'queued' });
+        toast(error.message, { tone: 'error' });
+      }
+      return;
+    }
+
+    const settleStuckDispatch = async () => {
+      const latestRoom = (state?.conversations || []).find(item => item.id === result.room.id);
+      const currentTask = (state?.projectTasks || []).find(item => item.id === task.id);
+      if (currentTask?.status === 'running' && !roomBusy(result.room.id) && latestRoom?.goal?.status !== 'active') {
+        const hasMessages = (state?.messages || []).some(item => item.conversationId === result.room.id);
+        await updateTaskItem(task.id, { status: hasMessages ? 'needs_you' : 'queued' });
+      }
+    };
+
+    if (mode === 'compare' || mode === 'discuss') {
+      const eligible = chatRuntimes
+        .filter(r => r.enabled && (!worktrees || PROJECT_AGENTS.includes(r.id)))
+        .map(r => r.id);
+      const chosen = agents.length >= 2 && agents.every(id => eligible.includes(id)) ? agents : eligible;
+      if (chosen.length < 2) {
+        await updateTaskItem(task.id, { status: 'queued' });
+        $('draft').value = body;
+        saveDraft();
+        growComposer();
+        syncSendButton();
+        toast(
+          worktrees
+            ? 'Enable two agents with project-folder access in Settings to run with worktrees.'
+            : 'Enable at least two agents in Settings to run this task.',
+          { tone: 'error' }
+        );
+        return;
+      }
+      const compareModels = mode === 'compare'
+        ? Object.fromEntries(chosen.map(id => [id, chatRuntimes.find(r => r.id === id)?.model ?? '']))
+        : undefined;
+      const compareEfforts = mode === 'compare'
+        ? Object.fromEntries(chosen.filter(id => THINKING_LEVELS[id]).map(id => [id, chatEffort(id, result.room.id)]))
+        : undefined;
+      const payload = {
+        ...(worktrees || mode === 'discuss' ? { worktrees } : {}),
+        body,
+        mode,
+        runtimeId: 'auto',
+        compareRuntimeIds: chosen,
+        compareModels,
+        compareEfforts,
+      };
+      const working = Boolean(worktrees && result.room.project);
+      await runPromptRequest(result.room.id, `/api/conversations/${result.room.id}/messages`, payload, {
+        working,
+        label: runLabelFor(mode, working, result.room, 'auto'),
+      });
+      await settleStuckDispatch();
+      return;
+    }
+
+    const working = mode === 'ask' && Boolean(result.room.project);
+    const payload = { ...(worktrees ? { worktrees } : {}), body, mode, runtimeId };
+    await runPromptRequest(result.room.id, `/api/conversations/${result.room.id}/messages`, payload, {
+      working,
+      label: runLabelFor(mode, working, result.room, runtimeId),
+    });
+    await settleStuckDispatch();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
 }
