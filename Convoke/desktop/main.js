@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, safeStorage, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -43,6 +43,21 @@ ipcMain.on('desktop:toggle-maximize', event => {
 });
 ipcMain.on('desktop:close', event => desktopWindow(event)?.close());
 ipcMain.handle('desktop:is-maximized', event => desktopWindow(event)?.isMaximized() ?? false);
+ipcMain.handle('desktop:notify', (_event, payload) => {
+  if (smokeTest || !Notification.isSupported() || !payload || typeof payload !== 'object') return false;
+  const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 120) : '';
+  const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 240) : '';
+  const conversationId = typeof payload.conversationId === 'string' && /^[\w-]{1,120}$/.test(payload.conversationId) ? payload.conversationId : null;
+  if (!title) return false;
+  const notification = new Notification({
+    title,
+    body,
+    icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
+  });
+  notification.on('click', () => showMain(conversationId));
+  notification.show();
+  return true;
+});
 
 // Brings the main window forward, optionally on one conversation. Avatars and a second launch use it.
 function showMain(conversationId) {

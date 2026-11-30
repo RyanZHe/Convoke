@@ -1,0 +1,404 @@
+import { activeMessages } from './response-versions.js';
+
+const AGENT_NAMES = {
+  codex: 'Codex',
+  claude: 'Claude',
+  'cursor-agent': 'Cursor',
+  antigravity: 'Antigravity',
+};
+
+const APPROVAL_ACTION_TEXT = {
+  search: 'search the web',
+  fetch: 'open a web page',
+};
+
+export const ATTENTION_PRIORITY = Object.freeze({
+  approval: 100,
+  error: 85,
+  goal_blocked: 78,
+  goal_budget: 76,
+  goal_paused: 74,
+  discuss_paused: 70,
+  worktrees_ready: 60,
+  goal_complete: 55,
+  finished: 40,
+});
+
+export const ATTENTION_FILTER_GROUP = Object.freeze({
+  approval: 'approval',
+  error: 'issue',
+  goal_blocked: 'issue',
+  goal_budget: 'issue',
+  goal_paused: 'issue',
+  discuss_paused: 'issue',
+  worktrees_ready: 'finished',
+  goal_complete: 'finished',
+  finished: 'finished',
+});
+
+export function defaultNotificationPrefs({ isDesktop = false } = {}) {
+  return {
+    enabled: Boolean(isDesktop),
+    onlyWhenUnfocused: true,
+    approvals: true,
+    finished: true,
+    errors: true,
+    paused: true,
+  };
+}
+
+export function normalizeNotificationPrefs(raw, { isDesktop = false } = {}) {
+  const base = defaultNotificationPrefs({ isDesktop });
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    onlyWhenUnfocused: typeof raw.onlyWhenUnfocused === 'boolean' ? raw.onlyWhenUnfocused : base.onlyWhenUnfocused,
+    approvals: typeof raw.approvals === 'boolean' ? raw.approvals : base.approvals,
+    finished: typeof raw.finished === 'boolean' ? raw.finished : base.finished,
+    errors: typeof raw.errors === 'boolean' ? raw.errors : base.errors,
+    paused: typeof raw.paused === 'boolean' ? raw.paused : base.paused,
+  };
+}
+
+function clip(text, max = 120) {
+  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trimEnd()}…` : clean;
+}
+
+function agentDisplayName(agent) {
+  if (!agent) return 'Agent';
+  if (agent.subagent) return agent.runtimeName || AGENT_NAMES[agent.runtimeId] || 'Subagent';
+  return agent.runtimeName || AGENT_NAMES[agent.runtimeId] || agent.runtimeId || 'Agent';
+}
+
+function messageAgentName(msg) {
+  if (!msg) return '';
+  if (msg.senderId === 'fusion') return 'Synthesize';
+  if (msg.runtimeId) return AGENT_NAMES[msg.runtimeId] || msg.runtimeId;
+  if (typeof msg.senderId === 'string' && msg.senderId.startsWith('local:')) {
+    const id = msg.senderId.slice(6);
+    return AGENT_NAMES[id] || id;
+  }
+  return '';
+}
+
+function timestampOf(value, fallback = 0) {
+  const parsed = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function toSet(keys) {
+  if (!keys) return new Set();
+  return keys instanceof Set ? keys : new Set(keys);
+}
+
+function toMap(entries) {
+  if (!entries) return new Map();
+  if (entries instanceof Map) return entries;
+  return new Map(Object.entries(entries));
+}
+
+/**
+ * Derives a prioritized list of "needs you" items across all non-archived conversations
+ * and live operations.
+ */
+export function deriveAttentionItems({ state, dismissedKeys = null, finishedRooms = null, now = Date.now() } = {}) {
+  const conversations = (state?.conversations || []).filter(room => room && !room.archivedAt);
+  const roomsById = new Map(conversations.map(room => [room.id, room]));
+  const operations = Array.isArray(state?.operations) ? state.operations : [];
+  const runningRoomIds = new Set(operations.map(op => op.conversationId));
+  const dismissed = toSet(dismissedKeys);
+  const finished = toMap(finishedRooms);
+
+  const visibleMessages = activeMessages(state?.messages || []);
+  const messagesByRoom = new Map();
+  for (const msg of visibleMessages) {
+    if (!roomsById.has(msg.conversationId)) continue;
+    let bucket = messagesByRoom.get(msg.conversationId);
+    if (!bucket) { bucket = []; messagesByRoom.set(msg.conversationId, bucket); }
+    bucket.push(msg);
+  }
+
+  const items = [];
+
+  // 1. Live pending approvals (highest urgency, cannot be dismissed without answering).
+  for (const op of operations) {
+    const room = roomsById.get(op.conversationId);
+    if (!room) continue;
+    for (const agent of op.agents || []) {
+      for (const approval of agent.approvals || []) {
+        const name = agentDisplayName(agent);
+        const action = APPROVAL_ACTION_TEXT[approval.kind] || 'use a tool';
+        items.push({
+          key: `approval:${approval.id}`,
+          kind: 'approval',
+          group: 'approval',
+          priority: ATTENTION_PRIORITY.approval,
+          urgency: 'urgent',
+          conversationId: room.id,
+          roomTitle: room.title || 'Chat',
+          agentName: name,
+          runtimeId: agent.runtimeId || null,
+          label: 'Approval needed',
+          summary: `${name} wants to ${action}`,
+          detail: clip(approval.detail || approval.title || '', 140),
+          approvalId: approval.id,
+          approvalTitle: approval.title || '',
+          approvalKind: approval.kind || 'tool',
+          options: Array.isArray(approval.options) ? approval.options : [],
+          timestamp: timestampOf(approval.createdAt, now),
+          dismissible: false,
+        });
+      }
+    }
+  }
+
+  // 2. Per-conversation idle attention states.
+  for (const room of conversations) {
+    if (runningRoomIds.has(room.id)) continue;
+    const msgs = messagesByRoom.get(room.id) || [];
+    const lastMsg = msgs.at(-1) || null;
+    const latestTs = timestampOf(lastMsg?.createdAt, timestampOf(room.updatedAt, timestampOf(room.createdAt, 0)));
+    let hasHigherSignal = false;
+
+    // 2a. Latest turn ended with an error (or partial comparison/synthesis failure on latest prompt).
+    const lastPrompt = msgs.findLast(m => m.senderId === 'you');
+    const latestErrors = lastPrompt
+      ? msgs.filter(m => m.replyToId === lastPrompt.id && m.kind === 'error')
+      : lastMsg?.kind === 'error' ? [lastMsg] : [];
+    const trailingError = lastMsg?.kind === 'error' ? lastMsg : latestErrors.at(-1) || null;
+
+    if (trailingError) {
+      const key = `error:${room.id}:${trailingError.id}`;
+      if (!dismissed.has(key)) {
+        const who = messageAgentName(trailingError);
+        items.push({
+          key,
+          kind: 'error',
+          group: 'issue',
+          priority: ATTENTION_PRIORITY.error,
+          urgency: 'error',
+          conversationId: room.id,
+          roomTitle: room.title || 'Chat',
+          agentName: who || 'Agent',
+          runtimeId: trailingError.runtimeId || null,
+          label: latestErrors.length > 1 ? `${latestErrors.length} errors` : 'Turn failed',
+          summary: who ? `${who} failed` : 'Reply failed',
+          detail: clip(trailingError.body || 'The last run ended with an error.', 140),
+          messageId: trailingError.id,
+          timestamp: timestampOf(trailingError.createdAt, latestTs),
+          dismissible: true,
+        });
+        hasHigherSignal = true;
+      }
+    }
+
+    // 2b. Active goal states needing user attention.
+    const goalStatus = room.goal?.status;
+    if (goalStatus && ['blocked', 'budget-limited', 'paused', 'complete'].includes(goalStatus)) {
+      const kind = goalStatus === 'budget-limited' ? 'goal_budget' : `goal_${goalStatus}`;
+      const key = `goal:${room.id}:${room.goal.id || 'g'}:${goalStatus}`;
+      if (!dismissed.has(key)) {
+        const labels = {
+          goal_blocked: 'Goal blocked',
+          goal_budget: 'Budget reached',
+          goal_paused: 'Goal paused',
+          goal_complete: 'Goal complete',
+        };
+        items.push({
+          key,
+          kind,
+          group: ATTENTION_FILTER_GROUP[kind],
+          priority: ATTENTION_PRIORITY[kind],
+          urgency: goalStatus === 'complete' ? 'success' : 'warning',
+          conversationId: room.id,
+          roomTitle: room.title || 'Chat',
+          agentName: 'Goal',
+          runtimeId: null,
+          label: labels[kind],
+          summary: labels[kind],
+          detail: clip(room.goal.note || room.goal.objective || '', 140),
+          timestamp: latestTs,
+          dismissible: true,
+        });
+        hasHigherSignal = true;
+      }
+    }
+
+    // 2c. Paused Discuss room (hit the 8-message agent pause limit).
+    if (lastMsg?.senderId === 'system' && lastMsg.discussPaused) {
+      const key = `discuss_paused:${room.id}:${lastMsg.id}`;
+      if (!dismissed.has(key)) {
+        items.push({
+          key,
+          kind: 'discuss_paused',
+          group: 'issue',
+          priority: ATTENTION_PRIORITY.discuss_paused,
+          urgency: 'info',
+          conversationId: room.id,
+          roomTitle: room.title || 'Discussion',
+          agentName: 'Discuss',
+          runtimeId: null,
+          label: 'Discussion paused',
+          summary: 'Agents paused after 8 messages',
+          detail: clip(lastMsg.body || 'Continue the discussion or send a new message.', 140),
+          messageId: lastMsg.id,
+          canContinue: true,
+          timestamp: timestampOf(lastMsg.createdAt, latestTs),
+          dismissible: true,
+        });
+        hasHigherSignal = true;
+      }
+    }
+
+    // 2d. Unmerged candidate worktrees ready to inspect/merge.
+    const trees = (room.worktrees || []).filter(tree => tree?.source && tree.source === room.project?.path);
+    if (trees.length > 0) {
+      const treeSig = trees.map(t => t.id || t.branch || t.runtimeId).sort().join(',');
+      const key = `worktrees:${room.id}:${treeSig}`;
+      if (!dismissed.has(key)) {
+        const names = trees.map(t => AGENT_NAMES[t.runtimeId] || t.runtimeId).filter(Boolean);
+        items.push({
+          key,
+          kind: 'worktrees_ready',
+          group: 'finished',
+          priority: ATTENTION_PRIORITY.worktrees_ready,
+          urgency: 'info',
+          conversationId: room.id,
+          roomTitle: room.title || 'Chat',
+          agentName: names.join(', ') || 'Worktrees',
+          runtimeId: trees[0]?.runtimeId || null,
+          label: `${trees.length} worktree${trees.length === 1 ? '' : 's'} ready`,
+          summary: `${trees.length} candidate diff${trees.length === 1 ? '' : 's'} ready to review`,
+          detail: names.length ? `Compare and merge changes from ${names.join(' & ')}` : 'Compare diffs and merge a candidate',
+          openDiff: true,
+          timestamp: latestTs,
+          dismissible: true,
+        });
+        hasHigherSignal = true;
+      }
+    }
+
+    // 2e. Finished background run (unread). Suppressed if the same conversation already surfaced an error/pause/goal/worktree item.
+    const finishedEntry = finished.get(room.id);
+    if (finishedEntry && !hasHigherSignal) {
+      const msgId = finishedEntry.messageId || lastMsg?.id || String(finishedEntry.finishedAt || '');
+      const key = `finished:${room.id}:${msgId}`;
+      if (!dismissed.has(key)) {
+        const who = finishedEntry.agentName || messageAgentName(lastMsg) || 'Agent';
+        const modeLabel = finishedEntry.mode === 'fusion'
+          ? 'Synthesize finished'
+          : finishedEntry.mode === 'compare'
+            ? 'Compare finished'
+            : finishedEntry.mode === 'discuss'
+              ? 'Discussion reply'
+              : `${who} finished`;
+        items.push({
+          key,
+          kind: 'finished',
+          group: 'finished',
+          priority: ATTENTION_PRIORITY.finished,
+          urgency: 'success',
+          conversationId: room.id,
+          roomTitle: room.title || 'Chat',
+          agentName: who,
+          runtimeId: finishedEntry.runtimeId || lastMsg?.runtimeId || null,
+          label: 'Finished',
+          summary: modeLabel,
+          detail: clip(finishedEntry.snippet || lastMsg?.body || 'Ready to read', 140),
+          messageId: msgId,
+          timestamp: timestampOf(finishedEntry.finishedAt, latestTs),
+          dismissible: true,
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) => (b.priority - a.priority) || (b.timestamp - a.timestamp));
+
+  const counts = { total: items.length, approval: 0, issue: 0, finished: 0 };
+  const byRoom = {};
+  for (const item of items) {
+    if (item.group === 'approval') counts.approval++;
+    else if (item.group === 'issue') counts.issue++;
+    else counts.finished++;
+    if (!byRoom[item.conversationId]) byRoom[item.conversationId] = item;
+  }
+
+  return {
+    items,
+    runningCount: runningRoomIds.size,
+    counts,
+    byRoom,
+  };
+}
+
+/**
+ * Detects conversations whose live operation just finished between two snapshots.
+ */
+export function detectCompletedRuns(prevOperations = [], nextState = null, now = Date.now()) {
+  if (!Array.isArray(prevOperations) || !prevOperations.length || !nextState) return [];
+  const activeIds = new Set((nextState.operations || []).map(op => op.conversationId));
+  const rooms = new Map((nextState.conversations || []).filter(r => r && !r.archivedAt).map(r => [r.id, r]));
+  const visible = activeMessages(nextState.messages || []);
+  const completed = [];
+
+  for (const prev of prevOperations) {
+    if (!prev?.conversationId || activeIds.has(prev.conversationId)) continue;
+    if (!rooms.has(prev.conversationId)) continue;
+    const roomMsgs = visible.filter(m => m.conversationId === prev.conversationId);
+    const turnReplies = prev.replyToId ? roomMsgs.filter(m => m.replyToId === prev.replyToId) : [];
+    const latest = turnReplies.at(-1) || roomMsgs.at(-1) || null;
+    if (!latest || latest.senderId === 'you') continue;
+    const failed = latest.kind === 'error';
+    const discussPaused = Boolean(latest.senderId === 'system' && latest.discussPaused);
+    const substantive = turnReplies.findLast(m => m.senderId !== 'you' && !['info', 'error'].includes(m.kind)) || latest;
+    const agentName = messageAgentName(substantive)
+      || prev.agents?.map(agentDisplayName).filter(Boolean).join(', ')
+      || 'Agent';
+    completed.push({
+      conversationId: prev.conversationId,
+      mode: prev.mode || 'ask',
+      messageId: latest.id,
+      runtimeId: substantive?.runtimeId || prev.agents?.[0]?.runtimeId || null,
+      agentName,
+      failed,
+      discussPaused,
+      snippet: clip(substantive?.body || latest.body || '', 140),
+      finishedAt: timestampOf(latest.createdAt, now),
+    });
+  }
+  return completed;
+}
+
+export function notificationCategoryFor(kind) {
+  if (kind === 'approval') return 'approvals';
+  if (kind === 'error') return 'errors';
+  if (['discuss_paused', 'goal_blocked', 'goal_budget', 'goal_paused'].includes(kind)) return 'paused';
+  return 'finished';
+}
+
+export function shouldSendDesktopNotification(item, prefs, { windowFocused = true, activeRoomId = null, notifiedKeys = null } = {}) {
+  if (!item || !prefs?.enabled) return false;
+  const seen = toSet(notifiedKeys);
+  if (seen.has(item.key)) return false;
+  const category = notificationCategoryFor(item.kind);
+  if (!prefs[category]) return false;
+  if (prefs.onlyWhenUnfocused) {
+    return !windowFocused;
+  }
+  return !windowFocused || activeRoomId !== item.conversationId;
+}
+
+export function formatDesktopNotification(item) {
+  const room = item?.roomTitle || 'Convoke';
+  const title = item?.label ? `${item.label} · ${room}` : room;
+  const parts = [item?.summary, item?.detail].filter(Boolean);
+  const body = clip(parts.join(' — ') || 'Needs your attention in Convoke.', 180);
+  return {
+    title: clip(title, 100),
+    body,
+    tag: item?.key || 'convoke-attention',
+    conversationId: item?.conversationId || null,
+  };
+}

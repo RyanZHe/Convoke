@@ -20,6 +20,8 @@ import { installTerminalDrawer } from './terminal-drawer.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
+import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
+import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification } from './attention-inbox.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -147,6 +149,23 @@ const MENTION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cur
 const activeRuns = new Map();
 const messageQueues = new Map();
 const composerReplyTo = new Map();
+// Attention inbox & desktop notification state (initialized before top-level bootstrap).
+const isDesktopApp = Boolean(globalThis.convokeNotifications?.supported);
+let notificationPrefs = normalizeNotificationPrefs(null, { isDesktop: isDesktopApp });
+try {
+  notificationPrefs = normalizeNotificationPrefs(JSON.parse(localStorage.getItem('convoke-notification-prefs') || 'null'), { isDesktop: isDesktopApp });
+} catch {}
+const dismissedAttention = new Set();
+try {
+  const savedDismissed = JSON.parse(localStorage.getItem('convoke-attention-dismissed') || '[]');
+  if (Array.isArray(savedDismissed)) for (const key of savedDismissed.slice(-200)) if (typeof key === 'string') dismissedAttention.add(key);
+} catch {}
+const finishedRooms = new Map();
+const notifiedAttentionKeys = new Set();
+let attentionSeeded = false;
+let prevOperationsSnapshot = [];
+let inboxFilter = 'all';
+let latestAttention = { items: [], runningCount: 0, counts: { total: 0, approval: 0, issue: 0, finished: 0 }, byRoom: {} };
 let mentionController = null;
 let threadFindOpen = false;
 let threadFindQuery = '';
@@ -817,7 +836,7 @@ function renderPlanUsage() {
     card.onclick = showDetails; card.onfocus = showDetails;
     if ($('planUsageDetail').dataset.agent === agent.runtimeId) showDetails();
   }
-
+  renderUsageForecast();
 }
 function loadPlanUsage(refresh = false) {
   if (usageTask) { usageRefreshPending ||= refresh; return usageTask; }
@@ -1441,6 +1460,211 @@ function renderCompareAgents() {
   syncSendButton();
   renderPlanUsage();
 }
+// ─── Parallel Usage Forecasts ───
+let quotaCalibration = {};
+try {
+  const saved = JSON.parse(localStorage.getItem('convoke-quota-calibration') || '{}');
+  if (saved && typeof saved === 'object' && !Array.isArray(saved)) quotaCalibration = saved;
+} catch {}
+let currentUsageForecast = null;
+
+function saveQuotaCalibration() {
+  try { localStorage.setItem('convoke-quota-calibration', JSON.stringify(quotaCalibration)); } catch {}
+}
+
+function currentHistoryChars() {
+  const selected = room();
+  if (!selected || selected.draft) return 0;
+  return threadMessages(selected.id).reduce((sum, msg) => sum + String(msg.body || '').length, 0);
+}
+
+function forecastParticipantsForCurrentMode() {
+  if (currentMode === 'fusion') {
+    return selectSynthesisForecastParticipants(chatRuntimes, chatModels, {
+      worktrees: worktreeMode(),
+      projectAgents: PROJECT_AGENTS,
+    });
+  }
+  if (currentMode === 'compare' || currentMode === 'discuss') {
+    const ids = compareAgentIds().filter(id => chatRuntimes.find(r => r.id === id)?.enabled);
+    const participants = ids.map(id => {
+      const runtime = chatRuntimes.find(r => r.id === id);
+      const selectedModel = currentMode === 'discuss'
+        ? (discussionSettings().models?.[id] ?? runtime?.model ?? '')
+        : (compareModel(id) || runtime?.model || '');
+      const effort = currentMode === 'discuss'
+        ? (discussionSettings().efforts?.[id] ?? '')
+        : (THINKING_LEVELS[id] ? chatEffort(id) : '');
+      return {
+        runtimeId: id,
+        name: chatRuntimeNames[id] || id,
+        model: selectedModel,
+        modelLabel: selectedModel ? modelName(id, selectedModel) : defaultModelLabel(id),
+        effort,
+      };
+    });
+    return { participants, synthesizerId: null };
+  }
+  return { participants: [], synthesizerId: null };
+}
+
+function computeCurrentForecast() {
+  const selected = room();
+  if (!state || !selected || selected.archivedAt || currentMode === 'ask') return null;
+  const { participants, synthesizerId } = forecastParticipantsForCurrentMode();
+  if (participants.length < 2) return null;
+  return estimateParallelUsage({
+    mode: currentMode,
+    participants,
+    synthesizerId,
+    planUsage,
+    tokenAnalytics: state.tokenAnalytics,
+    draftText: $('draft')?.value || '',
+    attachmentCount: composerFiles.filter(file => file.status === 'ready').length,
+    historyChars: currentHistoryChars(),
+    worktrees: worktreeMode(),
+    webSearch: webSearchOn(),
+    calibration: quotaCalibration,
+  });
+}
+
+function positionUsageForecastPopover() {
+  const popover = $('usageForecastPopover');
+  const trigger = $('usageForecastTrigger');
+  if (!popover || !trigger || !popover.matches(':popover-open')) return;
+  const rect = trigger.getBoundingClientRect();
+  popover.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - popover.offsetWidth - 12))}px`;
+  popover.style.top = `${Math.max(12, Math.min(rect.top - popover.offsetHeight - 8, innerHeight - popover.offsetHeight - 12))}px`;
+}
+
+function formatForecastUsd(amount) {
+  if (!Number.isFinite(amount) || amount <= 0) return '';
+  if (amount < 0.01) return '<$0.01';
+  return `~$${amount.toFixed(2)}`;
+}
+
+function renderUsageForecastDetail() {
+  const detail = $('usageForecastDetail');
+  const badge = $('usageForecastBadge');
+  const note = $('usageForecastNote');
+  if (!detail) return;
+  detail.replaceChildren();
+  const forecast = currentUsageForecast;
+  if (!forecast) {
+    badge.textContent = '';
+    note.textContent = 'Select at least two agents in Compare, Synthesize, or Discuss to estimate quota impact.';
+    return;
+  }
+  const modeNames = { compare: 'Compare', fusion: 'Synthesize', discuss: 'Discuss' };
+  const callsLabel = forecast.mode === 'discuss'
+    ? `1–${forecast.maxCalls} replies`
+    : `${forecast.totalCalls} call${forecast.totalCalls === 1 ? '' : 's'}`;
+  badge.textContent = `${modeNames[forecast.mode] || forecast.mode} · ${callsLabel}`;
+
+  for (const item of forecast.items) {
+    const row = child(detail, 'div', `forecast-agent-row forecast-level-${item.level}`);
+    const head = child(row, 'div', 'forecast-agent-head');
+    const ident = child(head, 'div', 'forecast-agent-ident');
+    const company = agentCompany(item.runtimeId);
+    if (company) {
+      const icon = child(ident, 'img', 'company-icon');
+      icon.src = `/icons/${company}.svg`; icon.alt = '';
+    }
+    child(ident, 'strong', '', item.name);
+    const metaParts = [item.modelLabel];
+    if (item.effort) metaParts.push(`${item.effort} thinking`);
+    if (item.roleNote) metaParts.push(item.roleNote);
+    child(ident, 'span', 'forecast-agent-meta', metaParts.join(' · '));
+    const badges = child(head, 'div', 'forecast-agent-badges');
+    if (item.calls >= 2 && forecast.mode === 'fusion') child(badges, 'span', 'forecast-pill', '2× calls');
+    if (item.reason) child(badges, 'span', `forecast-pill is-${item.level}`, item.reason);
+
+    if (item.windows.length) {
+      for (const win of item.windows.slice(0, 2)) {
+        const winRow = child(row, 'div', 'forecast-window-row');
+        const labelRow = child(winRow, 'div', 'usage-bar-heading');
+        const deltaText = forecast.mode === 'discuss'
+          ? formatForecastRange(win.estimatedMinPercent, win.estimatedMaxPercent)
+          : formatForecastPercent(win.estimatedPercent);
+        child(labelRow, 'span', 'usage-bar-label', `${win.title}${win.stale ? ' (stale)' : ''}`);
+        const valueText = win.currentPercent !== null
+          ? `${deltaText} (${Math.round(win.currentPercent)}% → ${Math.round(win.projectedPercent)}%)`
+          : `${deltaText} est.`;
+        child(labelRow, 'strong', 'usage-bar-value', valueText);
+
+        const bar = child(winRow, 'div', `usage-bar forecast-bar${win.currentPercent === null ? ' usage-bar-unknown' : ''}`);
+        bar.setAttribute('role', 'progressbar');
+        bar.setAttribute('aria-label', `${item.name} ${win.title} projected usage`);
+        bar.setAttribute('aria-valuemin', '0');
+        bar.setAttribute('aria-valuemax', '100');
+        if (win.currentPercent !== null) {
+          bar.setAttribute('aria-valuenow', String(Math.round(win.projectedPercent)));
+          const currentFill = child(bar, 'span', `usage-bar-fill${win.currentPercent >= 90 ? ' usage-high' : ''}`);
+          currentFill.style.width = `${win.currentPercent}%`;
+          const deltaWidth = Math.max(0, Math.min(100 - win.currentPercent, win.estimatedPercent));
+          if (deltaWidth > 0) {
+            const deltaFill = child(bar, 'span', `forecast-bar-delta is-${win.level}`);
+            deltaFill.style.left = `${win.currentPercent}%`;
+            deltaFill.style.width = `${deltaWidth}%`;
+          }
+        }
+        if (win.pace) {
+          const tick = child(bar, 'span', `usage-bar-pace${win.pace.difference >= 1 ? ' usage-pace-ahead' : ''}`);
+          tick.style.left = `${win.pace.elapsedPercent}%`;
+          tick.title = win.pace.status;
+        }
+        if (win.resetIn) {
+          child(winRow, 'small', 'usage-bar-reset', win.resetIn === 'resets now' ? 'Window resetting now' : `Resets in ${win.resetIn}`);
+        }
+      }
+    } else {
+      child(row, 'small', 'usage-bar-status', 'Plan quota unavailable for this agent.');
+    }
+    if (item.quotaSourceNote) child(row, 'small', 'usage-bar-reset', item.quotaSourceNote);
+    if (item.estimatedCostUsd !== null) {
+      child(row, 'small', 'usage-bar-reset', `API-equivalent avg: ${formatForecastUsd(item.estimatedCostUsd)}`);
+    }
+  }
+
+  const notes = ['Estimates use model tier, thinking level, prompt/context size, and current quota windows.'];
+  if (worktreeMode()) notes.push('Worktrees include extra headroom for multi-step file & tool turns.');
+  if (forecast.calibratedCount > 0) notes.push(`Calibrated from ${forecast.calibratedCount} recent quota reading${forecast.calibratedCount === 1 ? '' : 's'}.`);
+  if (forecast.totalEstimatedCostUsd !== null) notes.push(`Combined API-equivalent estimate: ${formatForecastUsd(forecast.totalEstimatedCostUsd)}.`);
+  note.textContent = notes.join(' ');
+}
+
+function renderUsageForecast() {
+  const bar = $('usageForecast');
+  if (!bar) return;
+  currentUsageForecast = computeCurrentForecast();
+  if (!currentUsageForecast) {
+    bar.hidden = true;
+    bar.classList.remove('is-caution', 'is-danger');
+    try { $('usageForecastPopover')?.hidePopover(); } catch {}
+    return;
+  }
+  bar.hidden = false;
+  bar.classList.toggle('is-caution', currentUsageForecast.level === 'caution');
+  bar.classList.toggle('is-danger', currentUsageForecast.level === 'danger');
+  $('usageForecastText').textContent = currentUsageForecast.summaryText;
+  const costBadge = $('usageForecastCost');
+  const costText = currentUsageForecast.totalEstimatedCostUsd !== null ? `${formatForecastUsd(currentUsageForecast.totalEstimatedCostUsd)} eq.` : '';
+  costBadge.textContent = costText;
+  costBadge.hidden = !costText;
+  if ($('usageForecastPopover')?.matches(':popover-open')) {
+    renderUsageForecastDetail();
+    positionUsageForecastPopover();
+  }
+}
+
+$('usageForecastPopover')?.addEventListener('beforetoggle', event => {
+  $('usageForecastTrigger')?.setAttribute('aria-expanded', String(event.newState === 'open'));
+  if (event.newState === 'open') renderUsageForecastDetail();
+});
+$('usageForecastPopover')?.addEventListener('toggle', event => {
+  if (event.newState === 'open') positionUsageForecastPopover();
+});
+window.addEventListener('resize', positionUsageForecastPopover);
 $('compareAddAgent').onchange = () => { const id = $('compareAddAgent').value; if (id && !roomBusy()) changeCompareAgents([...compareAgentIds(), id]); };
 function elem(tag, cls, text) { const node = document.createElement(tag); if (cls) node.className = cls; if (text !== undefined) node.textContent = String(text); return node; }
 function child(parent, tag, cls, text) { const node = elem(tag, cls, text); parent.append(node); return node; }
@@ -1530,10 +1754,12 @@ function setRoom(id) {
     renderAttachmentTray();
   }
   currentRoomId = id;
+  if (id && id !== DRAFT_ID) finishedRooms.delete(id);
   restoreDraft();
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
   render();
+  syncAttention({ notify: false });
 }
 async function request(url, opts = {}) {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
@@ -1590,14 +1816,23 @@ function timeAgo(timestamp, now = Date.now()) {
   if (days < 365) return `${Math.floor(days / 30)}mo`;
   return `${Math.floor(days / 365)}y`;
 }
-// Running conversations show a pulsing dot where the relative time otherwise sits.
+// Running conversations show a pulsing dot; conversations needing attention show a status marker.
 function syncNavTime(node, c, running, times) {
   const timestamp = times.get(c.id) || Date.parse(c.createdAt);
-  const text = running ? '●' : timeAgo(timestamp);
-  const className = 'nav-time' + (running ? ' running' : '');
+  const attention = !running ? latestAttention?.byRoom?.[c.id] || null : null;
+  const text = running ? '●' : attention ? '●' : timeAgo(timestamp);
+  const className = running
+    ? 'nav-time running'
+    : attention
+      ? `nav-time needs-attention urgency-${attention.urgency}`
+      : 'nav-time';
   if (node.className !== className) node.className = className;
   if (node.textContent !== text) node.textContent = text;
-  node.title = running ? 'Running' : Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : '';
+  node.title = running
+    ? 'Running'
+    : attention
+      ? `${attention.label}${attention.summary ? ` · ${attention.summary}` : ''}`
+      : Number.isFinite(timestamp) ? new Date(timestamp).toLocaleString() : '';
 }
 function navPinMark() {
   const mark = elem('span', 'nav-pin');
@@ -2217,7 +2452,22 @@ function renderMessages({ preserveScroll = true } = {}) {
         decorate(`comparison:${id}`, () => {
           const footer = elem('div', 'comparison-footer');
           const synth = iconButton('sparkle', 'Synthesize these answers', 'synthesize-compare-button');
-          synth.title = 'Combine these completed answers into one synthesized recommendation';
+          const { participants: synthPool, synthesizerId } = selectSynthesisForecastParticipants(chatRuntimes, chatModels);
+          const synthTarget = synthPool.find(p => p.runtimeId === synthesizerId) || synthPool[0];
+          const synthForecast = synthTarget ? estimateParallelUsage({
+            mode: 'synthesize_compare',
+            participants: [{ ...synthTarget, peerCount: completedAnswers.length }],
+            synthesizerId: synthTarget.runtimeId,
+            planUsage,
+            tokenAnalytics: state?.tokenAnalytics,
+            historyChars: completedAnswers.reduce((sum, ans) => sum + String(ans.body || '').length, 0),
+            calibration: quotaCalibration,
+          }) : null;
+          const synthWin = synthForecast?.items?.[0]?.primaryWindow;
+          const synthEst = synthWin
+            ? ` (est. ${formatForecastPercent(synthWin.estimatedPercent)} of ${synthTarget.name}'s ${synthWin.shortLabel})`
+            : '';
+          synth.title = `Combine these completed answers into one synthesized recommendation${synthEst}`;
           synth.onclick = () => synthesizeComparePrompt(prompt.id);
           footer.append(synth);
           return footer;
@@ -2593,6 +2843,7 @@ function renderModes() {
   renderProject();
   renderRoomNotes();
   renderLinkedTaskBanner();
+  renderUsageForecast();
 }
 function renderRoomNotes() {
   const selected = room();
@@ -3127,6 +3378,7 @@ function scheduleSseFrame(fullState = false) {
     const discussionChanged = sseDiscussionChanged;
     sseDiscussionChanged = false;
     if (!state) return;
+    syncAttention({ notify: true });
     renderApprovals();
     syncOperationState();
     syncSendButton();
@@ -3233,6 +3485,393 @@ function renderApprovals() {
     const cancel = child(actions, 'button', 'approval-cancel', 'Cancel'); cancel.type = 'button'; cancel.onclick = () => answer(null);
   }
 }
+
+// ─── Attention Inbox & Desktop Notifications ───
+function saveDismissedAttention() {
+  try {
+    const entries = [...dismissedAttention].slice(-200);
+    localStorage.setItem('convoke-attention-dismissed', JSON.stringify(entries));
+  } catch {}
+}
+
+function saveNotificationPrefs() {
+  try { localStorage.setItem('convoke-notification-prefs', JSON.stringify(notificationPrefs)); } catch {}
+}
+
+function webNotificationPermission() {
+  if (isDesktopApp) return 'granted';
+  if (typeof globalThis.Notification !== 'function') return 'unsupported';
+  return globalThis.Notification.permission || 'default';
+}
+
+function syncNotificationSettingsUI() {
+  const perm = webNotificationPermission();
+  const effectiveEnabled = notificationPrefs.enabled && (isDesktopApp || perm === 'granted');
+  if ($('notificationsEnabled')) $('notificationsEnabled').checked = effectiveEnabled;
+  if ($('notificationsEnabledState')) $('notificationsEnabledState').textContent = effectiveEnabled ? 'On' : 'Off';
+  if ($('notificationOptions')) $('notificationOptions').hidden = !effectiveEnabled;
+  const fields = [
+    ['notifyApprovals', 'approvals'],
+    ['notifyFinished', 'finished'],
+    ['notifyErrors', 'errors'],
+    ['notifyPaused', 'paused'],
+    ['notifyOnlyUnfocused', 'onlyWhenUnfocused'],
+  ];
+  for (const [id, key] of fields) {
+    const input = $(id);
+    if (!input) continue;
+    input.checked = Boolean(notificationPrefs[key]);
+    input.disabled = !effectiveEnabled;
+  }
+  const note = $('notificationPermissionNote');
+  if (note) {
+    if (!isDesktopApp && perm === 'unsupported') {
+      note.textContent = 'This browser does not support desktop notifications.';
+      note.hidden = false;
+    } else if (!isDesktopApp && perm === 'denied') {
+      note.textContent = 'Notifications are blocked in your browser settings. Allow notifications for this site to turn them on.';
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
+  }
+  const quickToggle = $('inboxNotifyToggle');
+  if (quickToggle) {
+    quickToggle.setAttribute('aria-pressed', String(effectiveEnabled));
+    quickToggle.classList.toggle('is-active', effectiveEnabled);
+    quickToggle.title = effectiveEnabled ? 'Desktop notifications are on (click to mute)' : 'Desktop notifications are off (click to enable)';
+  }
+}
+
+async function setNotificationsEnabled(wantEnabled) {
+  if (wantEnabled && !isDesktopApp) {
+    const perm = webNotificationPermission();
+    if (perm === 'unsupported') {
+      toast('Desktop notifications are not supported in this browser.', { tone: 'error' });
+      syncNotificationSettingsUI();
+      return;
+    }
+    if (perm === 'default') {
+      try {
+        const result = await globalThis.Notification.requestPermission();
+        if (result !== 'granted') {
+          notificationPrefs = { ...notificationPrefs, enabled: false };
+          saveNotificationPrefs();
+          syncNotificationSettingsUI();
+          toast('Allow browser notifications to receive desktop alerts.');
+          return;
+        }
+      } catch {
+        syncNotificationSettingsUI();
+        return;
+      }
+    } else if (perm === 'denied') {
+      notificationPrefs = { ...notificationPrefs, enabled: false };
+      saveNotificationPrefs();
+      syncNotificationSettingsUI();
+      toast('Browser notifications are blocked in site settings.', { tone: 'error' });
+      return;
+    }
+  }
+  notificationPrefs = { ...notificationPrefs, enabled: Boolean(wantEnabled) };
+  saveNotificationPrefs();
+  syncNotificationSettingsUI();
+}
+
+function sendDesktopNotification(item) {
+  const payload = formatDesktopNotification(item);
+  if (globalThis.convokeNotifications?.notify) {
+    void globalThis.convokeNotifications.notify(payload).catch(() => {});
+    return;
+  }
+  if (typeof globalThis.Notification === 'function' && globalThis.Notification.permission === 'granted') {
+    try {
+      const note = new globalThis.Notification(payload.title, {
+        body: payload.body,
+        tag: payload.tag,
+        icon: '/icons/convoke.png',
+      });
+      note.onclick = () => {
+        window.focus();
+        if (payload.conversationId && state?.conversations?.some(c => c.id === payload.conversationId)) {
+          setRoom(payload.conversationId);
+        }
+        note.close();
+      };
+    } catch { /* ignore notification host errors */ }
+  }
+}
+
+function dismissAttentionKey(key) {
+  if (!key) return;
+  dismissedAttention.add(key);
+  saveDismissedAttention();
+  syncAttention({ notify: false });
+}
+
+function dismissAllAttention() {
+  for (const item of latestAttention.items) {
+    if (!item.dismissible) continue;
+    dismissedAttention.add(item.key);
+    if (item.kind === 'finished') finishedRooms.delete(item.conversationId);
+  }
+  saveDismissedAttention();
+  syncAttention({ notify: false });
+}
+
+function openConversationFromInbox(item, { openDiff = false, continueDiscuss = false } = {}) {
+  try { $('attentionInbox')?.hidePopover(); } catch {}
+  if (!item?.conversationId || !state?.conversations?.some(c => c.id === item.conversationId)) return;
+  setRoom(item.conversationId);
+  if (openDiff) {
+    if (rightCollapsed()) document.getElementById('toggleInfo')?.click();
+    setInspectorTab('diff');
+  } else if (continueDiscuss) {
+    void continueDiscussion();
+  }
+}
+
+function renderAttentionInboxList() {
+  const list = $('attentionInboxList');
+  if (!list) return;
+  const counts = latestAttention.counts;
+  const countPill = $('attentionInboxCount');
+  if (countPill) {
+    countPill.textContent = String(counts.total);
+    countPill.hidden = counts.total === 0;
+  }
+  const dismissAll = $('inboxDismissAll');
+  if (dismissAll) {
+    dismissAll.hidden = !latestAttention.items.some(item => item.dismissible);
+  }
+  const filterTabs = $('attentionInboxFilters');
+  if (filterTabs) {
+    const labelMap = {
+      all: counts.total ? `All (${counts.total})` : 'All',
+      approval: counts.approval ? `Approvals (${counts.approval})` : 'Approvals',
+      issue: counts.issue ? `Issues (${counts.issue})` : 'Issues',
+      finished: counts.finished ? `Finished (${counts.finished})` : 'Finished',
+    };
+    for (const tab of filterTabs.querySelectorAll('[data-inbox-filter]')) {
+      const key = tab.dataset.inboxFilter;
+      tab.textContent = labelMap[key] || key;
+      tab.setAttribute('aria-selected', String(key === inboxFilter));
+    }
+  }
+  const visible = inboxFilter === 'all'
+    ? latestAttention.items
+    : latestAttention.items.filter(item => item.group === inboxFilter);
+
+  list.replaceChildren();
+  if (!visible.length) {
+    const empty = child(list, 'div', 'attention-empty');
+    child(empty, 'p', 'attention-empty-title', inboxFilter === 'all' ? 'All caught up' : 'Nothing in this view');
+    child(empty, 'p', 'attention-empty-sub', inboxFilter === 'all'
+      ? 'Approvals, finished background runs, paused discussions, and errors will appear here.'
+      : 'Switch to All to see other items waiting on you.');
+  } else {
+    for (const item of visible) {
+      const card = child(list, 'article', `attention-item urgency-${item.urgency}`);
+      card.dataset.attentionKey = item.key;
+
+      const top = child(card, 'div', 'attention-item-head');
+      const titleBtn = child(top, 'button', 'attention-item-room', item.roomTitle);
+      titleBtn.type = 'button';
+      titleBtn.title = `Open ${item.roomTitle}`;
+      titleBtn.onclick = () => openConversationFromInbox(item, { openDiff: Boolean(item.openDiff) });
+      child(top, 'span', `attention-item-badge urgency-${item.urgency}`, item.label);
+      if (item.timestamp) child(top, 'span', 'attention-item-time', timeAgo(item.timestamp));
+
+      child(card, 'div', 'attention-item-summary', item.summary);
+      if (item.detail) child(card, 'div', 'attention-item-detail', item.detail);
+
+      const actions = child(card, 'div', 'attention-item-actions');
+      if (item.kind === 'approval') {
+        const answer = async optionId => {
+          for (const btn of actions.querySelectorAll('button')) btn.disabled = true;
+          try {
+            await request(`/api/conversations/${encodeURIComponent(item.conversationId)}/approvals/${encodeURIComponent(item.approvalId)}`, {
+              method: 'POST',
+              body: JSON.stringify({ optionId }),
+            });
+          } catch (error) { toast(error.message, { tone: 'error' }); }
+          approvalsKey = '';
+          await refreshChatProgress();
+        };
+        for (const option of item.options) {
+          const cls = option.kind.startsWith('allow') ? 'approval-allow' : 'approval-deny';
+          const btn = child(actions, 'button', cls, option.name || APPROVAL_OPTION_LABELS[option.kind] || option.kind);
+          btn.type = 'button';
+          btn.onclick = () => answer(option.optionId);
+        }
+        const openBtn = child(actions, 'button', 'secondary-button attention-open-btn', 'Open');
+        openBtn.type = 'button';
+        openBtn.onclick = () => openConversationFromInbox(item);
+      } else {
+        if (item.canContinue) {
+          const contBtn = child(actions, 'button', 'approval-allow', 'Continue');
+          contBtn.type = 'button';
+          contBtn.onclick = () => openConversationFromInbox(item, { continueDiscuss: true });
+        }
+        if (item.openDiff) {
+          const diffBtn = child(actions, 'button', 'approval-allow', 'Review diff');
+          diffBtn.type = 'button';
+          diffBtn.onclick = () => openConversationFromInbox(item, { openDiff: true });
+        }
+        const openBtn = child(actions, 'button', 'secondary-button attention-open-btn', 'Open');
+        openBtn.type = 'button';
+        openBtn.onclick = () => openConversationFromInbox(item);
+        if (item.dismissible) {
+          const dismissBtn = child(actions, 'button', 'icon-button attention-dismiss-btn', '×');
+          dismissBtn.type = 'button';
+          dismissBtn.title = 'Dismiss';
+          dismissBtn.setAttribute('aria-label', `Dismiss ${item.roomTitle}`);
+          dismissBtn.onclick = () => {
+            if (item.kind === 'finished') finishedRooms.delete(item.conversationId);
+            dismissAttentionKey(item.key);
+          };
+        }
+      }
+    }
+  }
+
+  const runningSummary = $('attentionRunningSummary');
+  if (runningSummary) {
+    const n = latestAttention.runningCount;
+    runningSummary.textContent = n > 0
+      ? `${n} chat${n === 1 ? '' : 's'} running in the background`
+      : 'No active background runs';
+  }
+}
+
+function syncAttention({ notify = true } = {}) {
+  if (!state) return;
+  const focused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  const activeRoom = auxiliaryHash() ? null : room()?.id || null;
+
+  // Detect any operations that finished since the last snapshot.
+  const completed = detectCompletedRuns(prevOperationsSnapshot, state);
+  for (const done of completed) {
+    if (!done.failed && !done.discussPaused && (!focused || activeRoom !== done.conversationId)) {
+      finishedRooms.set(done.conversationId, done);
+    }
+  }
+  prevOperationsSnapshot = (state.operations || []).map(op => ({
+    conversationId: op.conversationId,
+    mode: op.mode,
+    replyToId: op.replyToId,
+    agents: (op.agents || []).map(a => ({ runtimeId: a.runtimeId, runtimeName: a.runtimeName, subagent: a.subagent })),
+  }));
+
+  // Prune finished markers for rooms that are deleted, archived, currently running, or actively viewed while focused.
+  const activeRoomIds = new Set((state.conversations || []).filter(c => !c.archivedAt).map(c => c.id));
+  const runningIds = new Set((state.operations || []).map(op => op.conversationId));
+  for (const id of [...finishedRooms.keys()]) {
+    if (!activeRoomIds.has(id) || runningIds.has(id) || (focused && activeRoom === id)) {
+      finishedRooms.delete(id);
+    }
+  }
+
+  latestAttention = deriveAttentionItems({ state, dismissedKeys: dismissedAttention, finishedRooms });
+
+  if (!attentionSeeded) {
+    for (const item of latestAttention.items) notifiedAttentionKeys.add(item.key);
+    attentionSeeded = true;
+  } else if (notify) {
+    const effectivePrefs = {
+      ...notificationPrefs,
+      enabled: notificationPrefs.enabled && (isDesktopApp || webNotificationPermission() === 'granted'),
+    };
+    for (const item of latestAttention.items) {
+      if (shouldSendDesktopNotification(item, effectivePrefs, { windowFocused: focused, activeRoomId: activeRoom, notifiedKeys: notifiedAttentionKeys })) {
+        notifiedAttentionKeys.add(item.key);
+        sendDesktopNotification(item);
+      } else if (!notifiedAttentionKeys.has(item.key) && focused && activeRoom === item.conversationId && item.kind !== 'approval') {
+        // User is already looking directly at this conversation, so don't retroactively notify later.
+        notifiedAttentionKeys.add(item.key);
+      }
+    }
+  }
+
+  const total = latestAttention.counts.total;
+  const hasUrgent = latestAttention.counts.approval > 0 || latestAttention.items.some(i => i.urgency === 'error');
+  const badge = $('inboxBadge');
+  if (badge) {
+    badge.textContent = total > 99 ? '99+' : String(total);
+    badge.hidden = total === 0;
+    badge.classList.toggle('is-urgent', hasUrgent);
+  }
+  const btn = $('inboxButton');
+  if (btn) {
+    btn.classList.toggle('has-attention', total > 0);
+    btn.classList.toggle('has-urgent', hasUrgent);
+    const label = total > 0 ? `Attention inbox (${total} waiting)` : 'Attention inbox';
+    btn.setAttribute('aria-label', label);
+    btn.title = `${label} (Alt+I)`;
+  }
+  const sideBtn = $('sidebarInboxButton');
+  const sideCount = $('sidebarInboxCount');
+  if (sideBtn && sideCount) {
+    sideBtn.hidden = total === 0;
+    sideBtn.classList.toggle('is-urgent', hasUrgent);
+    sideCount.textContent = total > 99 ? '99+' : String(total);
+  }
+  if ($('attentionInbox')?.matches(':popover-open')) renderAttentionInboxList();
+  // Patch sidebar conversation dots in place without full rebuild.
+  for (const c of state.conversations || []) {
+    if (c.archivedAt) continue;
+    const node = conversationNavNode(c);
+    if (!node) continue;
+    const time = node.querySelector('.nav-time');
+    if (time) {
+      const running = state.operations?.some(op => op.conversationId === c.id);
+      syncNavTime(time, c, running, conversationActivityTimes());
+    }
+  }
+}
+
+$('attentionInbox')?.addEventListener('beforetoggle', event => {
+  $('inboxButton')?.setAttribute('aria-expanded', String(event.newState === 'open'));
+  if (event.newState === 'open') {
+    syncNotificationSettingsUI();
+    renderAttentionInboxList();
+  }
+});
+$('attentionInboxFilters')?.addEventListener('click', event => {
+  const tab = event.target.closest('[data-inbox-filter]');
+  if (!tab) return;
+  inboxFilter = tab.dataset.inboxFilter || 'all';
+  renderAttentionInboxList();
+});
+$('inboxDismissAll')?.addEventListener('click', dismissAllAttention);
+$('inboxNotifyToggle')?.addEventListener('click', () => {
+  const currentlyOn = notificationPrefs.enabled && (isDesktopApp || webNotificationPermission() === 'granted');
+  void setNotificationsEnabled(!currentlyOn);
+});
+$('inboxNotificationSettingsLink')?.addEventListener('click', () => {
+  try { $('attentionInbox')?.hidePopover(); } catch {}
+});
+$('notificationsEnabled')?.addEventListener('change', event => {
+  void setNotificationsEnabled(event.target.checked);
+});
+for (const [id, key] of [
+  ['notifyApprovals', 'approvals'],
+  ['notifyFinished', 'finished'],
+  ['notifyErrors', 'errors'],
+  ['notifyPaused', 'paused'],
+  ['notifyOnlyUnfocused', 'onlyWhenUnfocused'],
+]) {
+  $(id)?.addEventListener('change', event => {
+    notificationPrefs = { ...notificationPrefs, [key]: event.target.checked };
+    saveNotificationPrefs();
+    syncNotificationSettingsUI();
+  });
+}
+window.addEventListener('focus', () => {
+  const activeId = auxiliaryHash() ? null : room()?.id;
+  if (activeId && finishedRooms.delete(activeId)) syncAttention({ notify: false });
+});
+syncNotificationSettingsUI();
 async function pollChatProgress() {
   const revision = chatEventRevision;
   try {
@@ -3240,6 +3879,7 @@ async function pollChatProgress() {
     if (revision !== chatEventRevision) return;
     state = snapshot;
     syncFallbackPoll();
+    syncAttention({ notify: true });
     renderApprovals();
     syncOperationState();
     syncSendButton();
@@ -3291,7 +3931,7 @@ function renderAttachmentTray() {
     remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
   }
 }
-function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); syncSendButton(); }
+function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); syncSendButton(); renderUsageForecast(); }
 // Quoted excerpts wait above the textarea and become Markdown blockquotes only when the message is sent.
 let composerQuotes = [];
 function renderQuoteTray() {
@@ -3577,6 +4217,10 @@ async function dispatchQueuedItem(conversationId, item) {
 }
 async function runPromptRequest(conversationId, url, payload, options = {}) {
   const { working = false, label = '', onSuccess } = typeof options === 'boolean' ? { working: options } : options;
+  const beforePlanUsage = Array.isArray(planUsage) ? structuredClone(planUsage) : [];
+  const forecastSnapshot = currentUsageForecast ? {
+    agents: currentUsageForecast.items.map(item => ({ runtimeId: item.runtimeId, model: item.model, units: item.units })),
+  } : null;
   const abortController = new AbortController();
   activeRuns.set(conversationId, { abortController, label, working, startedAt: Date.now(), stopping: false });
   syncRoomControls(conversationId);
@@ -3610,7 +4254,13 @@ async function runPromptRequest(conversationId, url, payload, options = {}) {
       }
     }
     if (!failed && onSuccess) onSuccess(responseData);
-    loadPlanUsage(true);
+    void loadPlanUsage(true).then(() => {
+      if (!failed && !stopped && forecastSnapshot?.agents?.length && beforePlanUsage.length) {
+        quotaCalibration = recordQuotaObservation(quotaCalibration, beforePlanUsage, planUsage, forecastSnapshot);
+        saveQuotaCalibration();
+        renderUsageForecast();
+      }
+    });
     if (!stopped) {
       const queue = messageQueues.get(conversationId);
       if (queue?.length) {
@@ -4573,7 +5223,7 @@ $('avatarExpressions').addEventListener('change', event => saveAvatarSettings({ 
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
-window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { loadAvatarSettings(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { loadAvatarSettings(); syncNotificationSettingsUI(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 
 // Project Tasks state (must initialize before the top-level await & initial render below)
 let selectedProjectTaskId = null;
@@ -4639,6 +5289,7 @@ try {
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   connectEvents();
+  syncAttention({ notify: false });
   render();
   migrateLocalStars();
   loadChatRuntimes();
@@ -4706,7 +5357,7 @@ function restoreDraft() {
   syncSendButton();
   syncPromptSuggestion();
 }
-$('draft').addEventListener('input', () => { saveDraft(); growComposer(); syncSendButton(); syncPromptSuggestion(); });
+$('draft').addEventListener('input', () => { saveDraft(); growComposer(); syncSendButton(); syncPromptSuggestion(); if (currentMode !== 'ask') renderUsageForecast(); });
 $('composerForm').addEventListener('submit', () => setTimeout(() => { saveDraft(); growComposer(); syncSendButton(); }, 0));
 restoreDraft();
 window.addEventListener('beforeunload', () => { saveDraft(); eventSource?.close(); });
@@ -4844,6 +5495,13 @@ document.addEventListener('keydown', event => {
     if (!openDialog && !auxiliaryHash() && currentMode === 'ask' && !$('modelPill').disabled) {
       event.preventDefault();
       $('singleAgentPicker').togglePopover();
+    }
+    return;
+  }
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === 'i') {
+    if (!openDialog && $('attentionInbox')) {
+      event.preventDefault();
+      $('attentionInbox').togglePopover();
     }
     return;
   }

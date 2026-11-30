@@ -59,6 +59,8 @@ allowedAssets.set('/token-usage.js', ['token-usage.js', 'text/javascript; charse
 allowedAssets.set('/usage-pacing.js', ['usage-pacing.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-limits.js', ['usage-limits.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/usage-receipt.js', ['usage-receipt.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/usage-forecast.js', ['usage-forecast.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/attention-inbox.js', ['attention-inbox.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/math.js', ['math.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/javascript; charset=utf-8']);
