@@ -109,7 +109,7 @@ export function branchConversation(data, source, messages, title) {
   const ids = new Map(messages.map(message => [message.id, randomUUID()]));
   for (const message of messages) {
     const copy = { ...structuredClone(message), id: ids.get(message.id), conversationId: branch.id };
-    for (const key of ['replyToId', 'comparisonId', 'retryOfId', 'replyToMessageId']) {
+    for (const key of ['replyToId', 'comparisonId', 'retryOfId', 'replyToMessageId', 'responseVersionOf', 'responseVersionId']) {
       if (copy[key]) { if (ids.has(copy[key])) copy[key] = ids.get(copy[key]); else delete copy[key]; }
     }
     data.messages.push(copy);
