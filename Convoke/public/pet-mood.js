@@ -27,6 +27,16 @@ export function avatarMood({ activity, reaction, interaction, pettedAt = 0, hove
     return { pose: chosen.pose || 'done', ...(chosen.motion ? { motion: chosen.motion } : {}), ...(chosen.mark ? { mark: chosen.mark } : {}),
       bubble: { text: chosen.say || 'Done!', detail: `Finished in ${quote(reaction.title)}${chosen.say ? `: ${chosen.say}` : ''}`, sticky: false } };
   }
+  if (activity?.state === 'attention') {
+    return {
+      pose: 'alert',
+      bubble: {
+        text: activity.label || 'Needs review',
+        detail: activity.detail || `Task needs you in ${quote(activity.title)}`,
+        sticky: false,
+      },
+    };
+  }
   if (interaction && now < interaction.until) return interaction;
   if (hovering) return { pose: 'greeting', bubble: null };
   if (now - lastActiveAt > SLEEP_AFTER_MS) return { pose: 'sleeping', bubble: null };

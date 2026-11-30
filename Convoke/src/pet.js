@@ -1,6 +1,8 @@
 // Desktop avatars: one character per enabled chat agent, standing on the desktop outside the main window.
 // This module holds their saved settings, the activity summary their windows poll, and window placement.
 
+import { ACTIONABLE_ATTENTION_KINDS, deriveTaskAttention, taskAttentionAgent } from './project-tasks.js';
+
 // Sprite height in pixels for each size. Sprites are PET_ASPECT wide (see pet-art/build-sprites.py).
 export const PET_SIZES = { small: 110, medium: 150, large: 200 };
 export const PET_ASPECT = 315 / 400;
@@ -41,8 +43,17 @@ export function validatePetSettings(patch, current) {
   return next;
 }
 
+const ATTENTION_BUBBLES = {
+  approval: 'Needs you!',
+  worktrees_ready: 'Review diff!',
+  goal_blocked: 'Goal blocked',
+  goal_budget: 'Budget hit',
+  goal_paused: 'Goal paused',
+  error: 'Task failed',
+};
+
 // What each avatar reacts to: whether its agent is working or waiting on the user, and how its last reply ended.
-export function petActivity({ operations = [], conversations = [], outcomes = {} } = {}) {
+export function petActivity({ operations = [], conversations = [], outcomes = {}, projectTasks = [], messages = [] } = {}) {
   const title = id => conversations.find(room => room.id === id)?.title || 'Chat';
   const agents = {};
   for (const operation of operations) {
@@ -51,6 +62,23 @@ export function petActivity({ operations = [], conversations = [], outcomes = {}
       // An agent busy in two conversations shows the one that needs the user.
       if (agents[agent.runtimeId] && !waiting) continue;
       agents[agent.runtimeId] = { state: waiting ? 'waiting' : 'working', conversationId: operation.conversationId, title: title(operation.conversationId) };
+    }
+  }
+  if (projectTasks.length > 0) {
+    const data = { conversations, messages, projectTasks };
+    for (const task of projectTasks) {
+      if (task.status === 'done' || !task.conversationId) continue;
+      const attention = deriveTaskAttention(data, task, operations);
+      if (!ACTIONABLE_ATTENTION_KINDS.includes(attention.kind)) continue;
+      const agentId = taskAttentionAgent(data, task);
+      if (!agentId || agents[agentId]) continue;
+      agents[agentId] = {
+        state: 'attention',
+        conversationId: task.conversationId,
+        title: task.title,
+        label: ATTENTION_BUBBLES[attention.kind] || 'Needs review',
+        detail: `${attention.label} in “${task.title}”`,
+      };
     }
   }
   return {

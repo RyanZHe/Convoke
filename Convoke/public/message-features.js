@@ -104,8 +104,8 @@ export function openReactionPicker(anchor, { onPick } = {}) {
   picker.querySelector('button')?.focus({ preventScroll: true });
 }
 
-export function enhanceMessage(wrap, msg, { quote, setStarred, onReply, onReact, isDiscuss = false } = {}) {
-  installSelectionToolbar(quote);
+export function enhanceMessage(wrap, msg, { quote, addTodo, canTodo, setStarred, onReply, onReact, isDiscuss = false } = {}) {
+  installSelectionToolbar(quote, addTodo, canTodo);
   const bubble = wrap.querySelector('.message-body > .bubble');
   if (bubble) foldContent(bubble, `message:${msg.id}`, msg.body?.length > 4000 || msg.body?.split('\n').length > 45);
   // Share the prompt/reply action row when there is one so the tools sit on a single line.
@@ -131,14 +131,15 @@ export function enhanceMessage(wrap, msg, { quote, setStarred, onReply, onReact,
   star.onclick = () => setStarred(msg.id, !stars.has(msg.id));
   star.dataset.starId = msg.id; actions.append(star); syncStar(star);
   renderReactionBar(wrap, msg, { onReact });
-  if (msg.body && bubble) bubble.addEventListener('contextmenu', event => openQuoteMenu(event, bubble, quote));
+  if (msg.body && bubble) bubble.addEventListener('contextmenu', event => openQuoteMenu(event, bubble, quote, addTodo, canTodo));
 }
 
-// Right-clicking selected message text offers "Quote selection"; with no selection the browser menu stays.
-// Selecting text in a message bubble also shows a compact floating Quote / Copy toolbar above the selection.
+// Right-clicking selected message text offers "Quote selection" and "Add to TODO"; with no selection the browser menu stays.
+// Selecting text in a message bubble also shows a compact floating Quote / Copy / Add to TODO toolbar above the selection.
 const QUOTE_LIMIT = 1200;
-let quoteMenu, quoteText = '', quoteHtml = '', quoteHandler = null;
-let selectionToolbar, selectionText = '', selectionHtml = '', selectionTimer = 0, selectionToolbarInstalled = false;
+let quoteMenu, quoteText = '', quoteHtml = '', quoteMessageId = null, quoteHandler = null;
+let todoHandler = null, canAddTodo = () => false, selectionMessageId = null;
+let selectionToolbar, todoBtn, todoMenuItem, selectionText = '', selectionHtml = '', selectionTimer = 0, selectionToolbarInstalled = false;
 let copyFormatMenu, copyFormatState = null;
 
 function selectionRangeHtml(range) {
@@ -236,13 +237,14 @@ function ensureQuoteMenu() {
     quoteMenu.append(node); return node;
   };
   item('Quote selection', () => quoteHandler?.(excerpt(quoteText)));
+  todoMenuItem = item('Add to TODO', () => todoHandler?.(quoteText, quoteMessageId));
   item('Copy formatted', () => copyText(quoteText, quoteHtml || undefined));
   item('Copy plain text', () => copyText(quoteText));
   quoteMenu.addEventListener('keydown', event => {
     if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
     event.preventDefault();
-    const options = [...quoteMenu.querySelectorAll('button')], index = options.indexOf(document.activeElement);
-    options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
+    const options = [...quoteMenu.querySelectorAll('button:not([hidden])')], index = options.indexOf(document.activeElement);
+    if (options.length) options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
   });
   window.addEventListener('resize', () => quoteMenu.hidePopover());
   document.body.append(quoteMenu);
@@ -260,9 +262,10 @@ function ensureSelectionToolbar() {
   selectionToolbar.setAttribute('aria-label', 'Selection actions');
   selectionToolbar.hidden = true;
   const quoteBtn = iconButton('quote', 'Quote', 'selection-toolbar-btn');
+  todoBtn = iconButton('todo', 'Add to TODO', 'selection-toolbar-btn');
   const copyBtn = iconButton('copy', 'Copy', 'selection-toolbar-btn');
   // Prevent mousedown from collapsing the text selection before click runs.
-  for (const button of [quoteBtn, copyBtn]) {
+  for (const button of [quoteBtn, todoBtn, copyBtn]) {
     button.addEventListener('mousedown', event => event.preventDefault());
   }
   quoteBtn.onclick = () => {
@@ -271,13 +274,20 @@ function ensureSelectionToolbar() {
     window.getSelection()?.removeAllRanges();
     if (text) quoteHandler?.(excerpt(text));
   };
+  todoBtn.onclick = () => {
+    const text = selectionText;
+    const messageId = selectionMessageId;
+    hideSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+    if (text) todoHandler?.(text, messageId);
+  };
   copyBtn.onclick = async event => {
     const text = selectionText;
     if (!text) return;
     const html = selectionHtml;
     flashCopied(copyBtn, await copyText(text, event.shiftKey ? undefined : (html || undefined)));
   };
-  selectionToolbar.append(quoteBtn, copyBtn);
+  selectionToolbar.append(quoteBtn, todoBtn, copyBtn);
   document.body.append(selectionToolbar);
   return selectionToolbar;
 }
@@ -291,7 +301,8 @@ function selectedBubbleMatch() {
   if (!bubble.closest('#messages')) return null;
   const text = selection.toString().trim();
   if (!text) return null;
-  return { text, range: selection.getRangeAt(0) };
+  const messageId = bubble.closest('[data-message-id]')?.dataset.messageId || null;
+  return { text, range: selection.getRangeAt(0), messageId };
 }
 function updateSelectionToolbar() {
   if (quoteMenu?.matches(':popover-open')) { hideSelectionToolbar(); return; }
@@ -301,7 +312,9 @@ function updateSelectionToolbar() {
   if (!rect || (rect.width === 0 && rect.height === 0)) { hideSelectionToolbar(); return; }
   selectionText = match.text;
   selectionHtml = selectionRangeHtml(match.range);
+  selectionMessageId = match.messageId;
   const toolbar = ensureSelectionToolbar();
+  if (todoBtn) todoBtn.hidden = !(todoHandler && canAddTodo());
   toolbar.hidden = false;
   const width = toolbar.offsetWidth || 136;
   const height = toolbar.offsetHeight || 32;
@@ -315,8 +328,10 @@ function scheduleSelectionToolbar() {
   clearTimeout(selectionTimer);
   selectionTimer = setTimeout(updateSelectionToolbar, 60);
 }
-function installSelectionToolbar(quote) {
+function installSelectionToolbar(quote, addTodo, canTodo) {
   if (quote) quoteHandler = quote;
+  if (addTodo) todoHandler = addTodo;
+  if (canTodo) canAddTodo = canTodo;
   if (selectionToolbarInstalled) return;
   selectionToolbarInstalled = true;
   document.addEventListener('mouseup', scheduleSelectionToolbar);
@@ -334,7 +349,7 @@ function installSelectionToolbar(quote) {
   window.addEventListener('resize', hideSelectionToolbar);
   $('messages')?.addEventListener('scroll', hideSelectionToolbar, { passive: true });
 }
-function openQuoteMenu(event, bubble, quote) {
+function openQuoteMenu(event, bubble, quote, addTodo, canTodo) {
   const selection = window.getSelection();
   const text = selectionIn(bubble);
   if (!text) return;
@@ -342,12 +357,16 @@ function openQuoteMenu(event, bubble, quote) {
   hideSelectionToolbar();
   quoteText = text;
   quoteHtml = selection && selection.rangeCount ? selectionRangeHtml(selection.getRangeAt(0)) : '';
+  quoteMessageId = bubble.closest('[data-message-id]')?.dataset.messageId || null;
   quoteHandler = quote;
+  if (addTodo) todoHandler = addTodo;
+  if (canTodo) canAddTodo = canTodo;
   const menu = ensureQuoteMenu();
+  if (todoMenuItem) todoMenuItem.hidden = !(todoHandler && canAddTodo());
   menu.showPopover();
   menu.style.left = `${Math.max(12, Math.min(event.clientX, innerWidth - menu.offsetWidth - 12))}px`;
   menu.style.top = `${Math.max(12, Math.min(event.clientY, innerHeight - menu.offsetHeight - 12))}px`;
-  menu.querySelector('button').focus({ preventScroll: true });
+  menu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
 }
 function syncStar(node) {
   const active = stars.has(node.dataset.starId), label = active ? 'Unstar' : 'Star';

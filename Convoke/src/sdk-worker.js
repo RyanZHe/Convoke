@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { readCursorSdkQuota } from './native-quota.js';
 import { createProjectFileTools, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
 import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subagents.js';
+import { TODO_MCP_SERVER, TODO_MCP_TOOL_IDS, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
 const privateValues = new Set();
 let quotaRequest = false;
 
@@ -19,6 +20,11 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
   const cleanEnv = { ...env }; delete cleanEnv.CLAUDECODE;
   const executablePath = packet.runtime.executablePath;
   const subagents = typeof packet.subagents?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/subagents\/[a-f0-9]+$/.test(packet.subagents.url) ? packet.subagents : null;
+  const todoMcp = typeof packet.todoMcp?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/todos\/[a-f0-9]+$/.test(packet.todoMcp.url) ? packet.todoMcp : null;
+  const mcpServers = {
+    ...(subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}),
+    ...(todoMcp ? { [TODO_MCP_SERVER]: { type: 'http', url: todoMcp.url, timeout: TODO_TOOL_TIMEOUT_MS, alwaysLoad: true } } : {}),
+  };
   return {
     cwd: packet.cwd, env: cleanEnv, systemPrompt: packet.systemPrompt,
     ...(executablePath && !/\.(cmd|bat)$/i.test(executablePath) ? { pathToClaudeCodeExecutable: executablePath } : {}),
@@ -26,8 +32,8 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
     ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
-    // The subagent tool is the only MCP server, served by Convoke for this turn.
-    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : [])],
+    // Only Convoke's per-turn loopback MCP servers are enabled for this turn.
+    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : [])],
     ...(ask.length ? { settings: { permissions: { ask, blockWritesOutsideWorkingDirectories: true } } } : {}),
     canUseTool: async (tool, input) => {
       if (ask.includes(tool)) {
@@ -38,7 +44,7 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
       return { behavior: 'deny', message: 'This action was not approved.' };
     },
     permissionMode: edit && !ask.length ? 'acceptEdits' : 'default',
-    settingSources: [], skills: [], plugins: [], mcpServers: subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}, strictMcpConfig: true,
+    settingSources: [], skills: [], plugins: [], mcpServers, strictMcpConfig: true,
     extraArgs: { 'disable-slash-commands': null, ...(packet.project ? { restricted: null } : {}) },
   };
 }
