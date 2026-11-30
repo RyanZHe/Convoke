@@ -1,5 +1,6 @@
 import { sanitizeGeneratedTitle } from './core.js';
 import { EFFORT_LEVELS, selectChatRuntime } from './local-agents.js';
+import { activeMessages } from '../public/response-versions.js';
 
 const REGENERATE_SYSTEM = 'Reply with a short title for the conversation below. Capture its main topic. Use 3 to 8 words. No quotes, no markdown, no trailing punctuation. Prefer title case. Output only the title.';
 const TITLE_SYSTEM = 'Reply with a short conversation title for the user\'s first message. Use 3 to 8 words. No quotes, no markdown, no trailing punctuation. Prefer title case. Output only the title.';
@@ -8,7 +9,7 @@ const TITLE_SYSTEM = 'Reply with a short conversation title for the user\'s firs
 export async function generateConversationTitle({ store, roomId, body, runtimeId = 'auto', detectRuntimesImpl, runLocalAgent, env, signal }) {
   const room = store.data.conversations.find(conversation => conversation.id === roomId);
   if (!room?.autoTitle) return null;
-  const prompts = store.data.messages.filter(message => message.conversationId === roomId && message.senderId === 'you');
+  const prompts = store.data.messages.filter(message => message.conversationId === roomId && message.senderId === 'you' && !message.responseVersionOf);
   if (prompts.length !== 1) return null;
   const runtime = await titleRuntime({ store, runtimeId, detectRuntimesImpl, env });
   const result = await runLocalAgent({
@@ -54,7 +55,7 @@ export function titleTranscript(messages, limit = 4000) {
 export async function regenerateConversationTitle({ store, roomId, runtimeId = 'auto', detectRuntimesImpl, runLocalAgent, env, signal }) {
   const room = store.data.conversations.find(conversation => conversation.id === roomId);
   if (!room) throw new Error('Conversation not found');
-  const history = store.data.messages.filter(message => message.conversationId === roomId);
+  const history = activeMessages(store.data.messages.filter(message => message.conversationId === roomId));
   if (!history.some(message => message.senderId === 'you' && message.kind === 'message')) throw new Error('Send a message before generating a title.');
   const before = room.title;
   const result = await runLocalAgent({

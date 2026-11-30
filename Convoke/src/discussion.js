@@ -45,7 +45,7 @@ export function validateDiscussionSettings(input) {
 export function restoreDiscussionRooms(data) {
   const recent = new Map();
   for (const message of data.messages) {
-    if (message.senderId === 'you' && message.mode === 'discuss') recent.set(message.conversationId, message.requestOptions || {});
+    if (message.senderId === 'you' && message.mode === 'discuss' && !message.responseVersionOf) recent.set(message.conversationId, message.requestOptions || {});
   }
   for (const room of data.conversations) {
     const options = recent.get(room.id);
@@ -173,16 +173,16 @@ function cleanReply(content, runtime) {
 
 // `run(runtime, prompt, turn)` resolves to { content, ... } or rejects. `post`, `fail` and `note` record the outcome.
 // The loop reads the stored conversation each time, so a user message added while it runs joins the chat.
-export async function runDiscussion({ store, roomId, turnId, participants, run, post, fail, note, signal, operation = {}, random = Math.random, maxAgentMessages = MAX_AGENT_MESSAGES }) {
+export async function runDiscussion({ store, roomId, turnId, participants, run, post, fail, note, signal, operation = {}, history, accepting = true, random = Math.random, maxAgentMessages = MAX_AGENT_MESSAGES }) {
   const ids = participants.map(runtime => runtime.id);
   const room = store.data.conversations.find(item => item.id === roomId);
-  const chat = () => store.data.messages.filter(message => message.conversationId === roomId && !['info', 'error'].includes(message.kind));
+  const chat = () => (history ? history() : store.data.messages).filter(message => message.conversationId === roomId && !['info', 'error'].includes(message.kind));
   const start = Math.max(0, chat().findIndex(message => message.id === turnId));
   const seen = new Map(ids.map(id => [id, start]));
   const owed = new Map();
   const failed = new Set();
   let scanned = start, agentMessages = 0, replyToId = turnId;
-  operation.accepting = true;
+  operation.accepting = accepting;
   try {
     while (true) {
       if (signal?.aborted) throw new Error('Stopped');
@@ -193,7 +193,7 @@ export async function runDiscussion({ store, roomId, turnId, participants, run, 
         if (message.senderId === 'you') {
           agentMessages = 0; replyToId = message.id; operation.replyToId = message.id;
           const absent = mentions.ids.filter(id => !ids.includes(id)).map(id => DISCUSSION_NAMES[id]);
-          if (absent.length) note(`${absent.join(' and ')} ${absent.length > 1 ? 'are' : 'is'} not in this discussion. Add ${absent.length > 1 ? 'them' : 'it'} to the participants to get a reply.`);
+          if (absent.length) note(`${absent.join(' and ')} ${absent.length > 1 ? 'are' : 'is'} not in this discussion. Add ${absent.length > 1 ? 'them' : 'it'} to the participants to get a reply.`, {}, replyToId);
           if (message.replyToMessageId && mentions.ids.length === 0 && !mentions.all) {
             const target = messages.find(item => item.id === message.replyToMessageId);
             const targetAuthor = target?.senderId?.replace(/^local:/, '');
@@ -208,7 +208,7 @@ export async function runDiscussion({ store, roomId, turnId, participants, run, 
       const waiting = ids.filter(id => !failed.has(id) && messages.slice(seen.get(id)).some(message => message.senderId !== `local:${id}`));
       if (!waiting.length) break;
       if (agentMessages >= maxAgentMessages) {
-        note(`The agents paused after ${maxAgentMessages} messages. Send a message to continue the discussion.`, { discussPaused: true });
+        note(`The agents paused after ${maxAgentMessages} messages. Send a message to continue the discussion.`, { discussPaused: true }, replyToId);
         break;
       }
       // Mentioned agents answer first; otherwise the floor goes to a random agent that has unread messages.

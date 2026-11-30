@@ -18,6 +18,7 @@ import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } fr
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { installTerminalDrawer } from './terminal-drawer.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
+import { activeMessages, responseVersions } from './response-versions.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -95,7 +96,7 @@ function suggestionAnchor() {
   const selected = room();
   if (!suggestPromptOn || !state || !selected || selected.draft || selected.archivedAt || roomBusy(selected.id)) return null;
   if ($('draft').value || composerQuotes.length) return null;
-  const last = state.messages.findLast(item => item.conversationId === selected.id && !['info', 'error'].includes(item.kind) && item.senderId !== 'system' && String(item.body || '').trim());
+  const last = threadMessages(selected.id).findLast(item => !['info', 'error'].includes(item.kind) && item.senderId !== 'system' && String(item.body || '').trim());
   return last && last.senderId !== 'you' ? { roomId: selected.id, afterId: last.id } : null;
 }
 function currentSuggestion() {
@@ -1453,6 +1454,12 @@ function room() {
   if (onDraftScreen()) return draftRoom();
   return state?.conversations?.find(c => c.id === currentRoomId) || { id: currentRoomId, type: 'chat', title: $('roomTitle')?.textContent || 'Conversation' };
 }
+function roomMessages(id) {
+  return (state?.messages || []).filter(message => message.conversationId === id);
+}
+function threadMessages(id) {
+  return activeMessages(roomMessages(id));
+}
 // Turns the draft into a real conversation, carrying over choices made on the new-chat screen.
 async function createFromDraft(body) {
   // Show a provisional title immediately; the server replaces it with an agent-generated title after the first reply.
@@ -2120,11 +2127,17 @@ function renderMessages({ preserveScroll = true } = {}) {
     child(messages, 'span', '').reusedNode = node;
     nextDecorations.set(key, node);
   }
-  const items = state.messages.filter(m => m.conversationId === currentRoom.id);
-  const byId = new Map(items.map(item => [item.id, item]));
+  const history = roomMessages(currentRoom.id);
+  const versions = responseVersions(history);
+  const items = activeMessages(history, { versions });
+  const byId = new Map(history.map(item => [item.id, item]));
+  const answeredPrompts = new Set(history.map(item => item.replyToId));
   const operation = state.operations?.find(item => item.conversationId === currentRoom.id);
   const active = operation?.agents || [];
-  const segments = agentSegments(conversationTurns(state.messages, currentRoom.id, operation));
+  const retryPrompt = operation?.responseVersionOf && items.find(item => (item.responseVersionOf || item.id) === operation.responseVersionOf);
+  const retryIndex = retryPrompt && items.findLastIndex(item => item === retryPrompt || item.replyToId === retryPrompt.id);
+  const retryBefore = retryPrompt && items[retryIndex + 1];
+  const segments = agentSegments(conversationTurns(items, currentRoom.id, retryPrompt ? { ...operation, replyToId: retryPrompt.id } : operation));
   renderAgentSwitches(segments);
   const switchBefore = new Map(segments.slice(1).map((segment, index) => [segment.turns[0].id, switchLabel(segments[index], segment)]));
   const comparisonGroups = new Map();
@@ -2162,6 +2175,10 @@ function renderMessages({ preserveScroll = true } = {}) {
   const lastItem = items.at(-1);
   let lastDayKey = '';
   for (const msg of items) {
+    if (msg === retryBefore) for (const agent of active) typingCard(messages, agent);
+    const original = byId.get(msg.responseVersionOf) || msg;
+    const turnVersions = msg.senderId === 'you' ? versions.get(original.id)?.filter(item => item === msg || item === original || answeredPrompts.has(item.id)) : null;
+    const versionIndex = turnVersions?.indexOf(msg);
     let parent = messages;
     if (msg.senderId === 'you') legacyGroup = null;
     if (msg.senderId !== 'you' && (msg.comparisonId || msg.kind === 'comparison')) {
@@ -2172,10 +2189,12 @@ function renderMessages({ preserveScroll = true } = {}) {
       parent = slots.get(runtimeId); parent.replaceChildren();
     }
     if (parent === messages) {
-      const dk = dayKey(msg.createdAt);
+      const replyPrompt = byId.get(msg.replyToId);
+      const date = byId.get(replyPrompt?.responseVersionOf)?.createdAt || original.createdAt;
+      const dk = dayKey(date);
       if (dk && dk !== lastDayKey) {
         lastDayKey = dk;
-        const label = formatDayLabel(msg.createdAt);
+        const label = formatDayLabel(date);
         decorate(JSON.stringify(['day', msg.id, label]), () => {
           const divider = elem('div', 'day-divider');
           divider.setAttribute('role', 'separator');
@@ -2192,7 +2211,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     });
     const isLastPaused = Boolean(msg.senderId === 'system' && msg.discussPaused && msg === lastItem && !isBusy && !currentRoom.archivedAt);
     const hasBackup = Boolean(msg.backupRoomId && state.conversations.some(c => c.id === msg.backupRoomId));
-    const signature = JSON.stringify([msg, highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup]);
+    const signature = JSON.stringify([msg, original === msg ? null : original, turnVersions?.map(item => item.id), highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup]);
     const cached = messageCache.get(msg.id);
     if (cached?.signature === signature) {
       const placeholder = child(parent, 'span', ''); placeholder.reusedNode = cached.node;
@@ -2216,8 +2235,8 @@ function renderMessages({ preserveScroll = true } = {}) {
       badge.src = `/icons/${company}.svg`;
     }
     child(heading, 'span', 'message-name', senderName(msg));
-    const timeNode = child(heading, 'time', 'time', new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-    if (msg.createdAt) { timeNode.dateTime = msg.createdAt; timeNode.title = new Date(msg.createdAt).toLocaleString(); }
+    const timeNode = child(heading, 'time', 'time', new Date(original.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+    if (original.createdAt) { timeNode.dateTime = original.createdAt; timeNode.title = new Date(original.createdAt).toLocaleString(); }
     if (['comparison', 'fusion', 'task', 'summary'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind === 'summary' ? 'Compacted summary' : msg.kind);
     if (msg.scheduled) child(heading, 'span', 'kind-pill', 'Scheduled');
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
@@ -2286,7 +2305,7 @@ function renderMessages({ preserveScroll = true } = {}) {
       const actions = child(inner, 'div', 'prompt-actions');
       for (const [action, label, title] of [
         ['edit', 'Edit prompt', 'Edit this prompt and resend using its original agent settings. The current conversation is saved as a separate chat.'],
-        ['retry', 'Retry', 'Run this prompt again. The current conversation is saved as a separate chat before retrying. Project changes already made are kept.'],
+        ['retry', 'Retry', 'Generate another response to this prompt in this chat. Project changes already made are kept.'],
         ['branch', 'Branch off', 'Open a new chat with the earlier context and this prompt ready to edit.'],
       ]) {
         const button = iconButton(action, label, 'prompt-action', { iconOnly: true });
@@ -2300,6 +2319,25 @@ function renderMessages({ preserveScroll = true } = {}) {
       del.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
       del.onclick = () => deleteMessage(msg);
       actions.append(del);
+      if (turnVersions?.length > 1) {
+        const chooser = child(inner, 'div', 'response-versions');
+        chooser.dataset.responseVersionRoot = original.id;
+        chooser.setAttribute('role', 'group');
+        chooser.setAttribute('aria-label', 'Response versions');
+        const count = elem('span', 'response-version-count', `${versionIndex + 1} of ${turnVersions.length}`);
+        count.setAttribute('aria-live', 'polite');
+        for (const [direction, offset, label] of [['previous', -1, 'Previous response version'], ['next', 1, 'Next response version']]) {
+          const button = iconButton(direction, label, 'response-version-button', { iconOnly: true });
+          const target = turnVersions[versionIndex + offset];
+          button.dataset.versionDirection = direction;
+          if (target) {
+            button.dataset.versionId = target.id;
+            button.onclick = () => switchResponseVersion(original, target.id, direction);
+          }
+          chooser.append(button);
+          if (offset < 0) chooser.append(count);
+        }
+      }
     }
     const replyActions = msg.senderId !== 'you' && msg.senderId !== 'system' && msg.body ? child(inner, 'div', 'prompt-actions reply-actions') : null;
     if (replyActions) {
@@ -2324,7 +2362,7 @@ function renderMessages({ preserveScroll = true } = {}) {
       if (askPrompt) {
         const regenerate = iconButton('retry', 'Regenerate', 'prompt-action', { iconOnly: true });
         replyActions.append(regenerate);
-        regenerate.title = 'Regenerate: Run the prompt again with its original agent settings. The current conversation is saved as a separate chat first. Project changes already made are kept.';
+        regenerate.title = 'Generate another response with the original agent settings. Project changes already made are kept.';
         regenerate.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
         regenerate.onclick = () => promptAction(askPrompt, 'retry');
       }
@@ -2366,7 +2404,7 @@ function renderMessages({ preserveScroll = true } = {}) {
       dismissErr.onclick = () => deleteMessage(msg);
       actions.append(dismissErr);
     }
-    enhanceMessage(wrap, msg, {
+    enhanceMessage(wrap, original, {
       quote: quoteToComposer,
       setStarred,
       onReply: setReplyTarget,
@@ -2375,7 +2413,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     });
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
-  for (const agent of active) {
+  for (const agent of retryBefore ? [] : active) {
     const grouped = comparisonGroups.get(operation.replyToId)?.slots.get(agent.runtimeId);
     if (grouped && agent.phase === 'comparison') { grouped.replaceChildren(); typingCard(grouped, agent, false, operation.replyToId); }
     else if (!grouped || operation.mode === 'fusion') typingCard(messages, agent);
@@ -2395,6 +2433,9 @@ function renderMessages({ preserveScroll = true } = {}) {
   reconcileThread(liveMessages, messages);
   for (const button of liveMessages.querySelectorAll('.prompt-actions .prompt-action:not(.copy-action):not(.reply-action):not(.react-action):not(.star-action)')) {
     button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
+  }
+  for (const button of liveMessages.querySelectorAll('.response-version-button')) {
+    button.disabled = !button.dataset.versionId || isBusy || conversationMutation || Boolean(operation);
   }
   messageCache = nextCache;
   liveCardViews = nextLiveViews;
@@ -2432,7 +2473,7 @@ function renderSessionInspector() {
     panel.replaceChildren();
     return;
   }
-  const items = (state.messages || []).filter(m => m.conversationId === selected.id);
+  const items = threadMessages(selected.id);
   const substantive = items.filter(m => !['info', 'error'].includes(m.kind));
   const latestAsk = items.findLast(m => m.senderId !== 'you' && m.senderId !== 'system' && m.kind !== 'comparison' && !m.discussion && m.sessionMode);
   const isBusy = roomBusy(selected.id);
@@ -2659,7 +2700,7 @@ function render() {
   $('pinRoom').disabled = conversationMutation;
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = roomBusy(selected?.id);
-  const substantiveCount = selected && !selected.draft ? (state.messages || []).filter(m => m.conversationId === selected.id && !['info', 'error'].includes(m.kind)).length : 0;
+  const substantiveCount = selected && !selected.draft ? threadMessages(selected.id).filter(m => !['info', 'error'].includes(m.kind)).length : 0;
   if ($('compactRoom')) $('compactRoom').disabled = conversationMutation || running || Boolean(selected?.archivedAt) || substantiveCount < 4;
   if ($('copyConversation')) $('copyConversation').disabled = !selected || selected.draft;
   $('archiveRoom').disabled = $('deleteRoom').disabled = conversationMutation || running;
@@ -3533,7 +3574,7 @@ async function deleteMessage(msg) {
 }
 async function compactConversation(selected = room()) {
   if (!selected || selected.draft || roomBusy(selected.id) || conversationMutation || selected.archivedAt) return;
-  const substantive = (state?.messages || []).filter(m => m.conversationId === selected.id && !['info', 'error'].includes(m.kind));
+  const substantive = threadMessages(selected.id).filter(m => !['info', 'error'].includes(m.kind));
   if (substantive.length < 4) { toast('Send at least a couple of exchanges before compacting this conversation.'); return; }
   await runPromptRequest(selected.id, `/api/conversations/${encodeURIComponent(selected.id)}/compact`, {
     runtimeId: resolvedRuntime()?.id || 'auto',
@@ -3610,6 +3651,25 @@ async function toggleReaction(messageId, emoji) {
     if (current) { if (prev) current.reactions = prev; else delete current.reactions; }
     toast(error.message);
     renderMessages({ preserveScroll: true });
+  }
+}
+async function switchResponseVersion(prompt, versionId, direction) {
+  const { conversationId } = prompt;
+  if (roomBusy(conversationId) || conversationMutation) return;
+  conversationMutation = true;
+  renderMessages();
+  try {
+    await request(`/api/conversations/${conversationId}/messages/${prompt.id}/response-version`, { method: 'POST', body: JSON.stringify({ versionId }) });
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  } finally {
+    conversationMutation = false;
+    render();
+    if (room()?.id === conversationId) {
+      const controls = $('messages').querySelector(`[data-response-version-root="${prompt.id}"]`);
+      const nextFocus = controls?.querySelector(`[data-version-direction="${direction}"]:enabled`) || controls?.querySelector('button:enabled');
+      nextFocus?.focus({ preventScroll: true });
+    }
   }
 }
 async function promptAction(prompt, action) {
@@ -4515,7 +4575,7 @@ if (typeof ResizeObserver !== 'undefined') {
 $('messages').addEventListener('scroll', updateJumpButton, { passive: true });
 $('jumpLatest').onclick = () => $('messages').scrollTo({ top: $('messages').scrollHeight, behavior: 'smooth' });
 function jumpToMessage(id) {
-  const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id);
+  const message = [...$('messages').querySelectorAll('[data-message-id]')].find(node => node.dataset.messageId === id || node.querySelector('[data-response-version-root]')?.dataset.responseVersionRoot === id);
   if (!message) return;
   message.scrollIntoView({ behavior: 'smooth', block: 'center' });
   message.classList.remove('message-flash');
@@ -4697,7 +4757,7 @@ $('copyLightbox').onclick = async () => {
 $('copyConversation')?.addEventListener('click', async () => {
   const selected = room();
   if (!selected || selected.draft) return;
-  const msgs = state.messages.filter(m => m.conversationId === selected.id);
+  const msgs = threadMessages(selected.id);
   const content = exportConversationMarkdown(selected, msgs, { senderName, attachmentUrl });
   $('roomActionsMenu').hidePopover();
   toast(await copyText(content) ? 'Conversation copied as Markdown' : 'Could not copy conversation');
@@ -4705,7 +4765,7 @@ $('copyConversation')?.addEventListener('click', async () => {
 $('exportMarkdown').onclick = () => {
   const selected = room();
   if (!selected || selected.draft) return;
-  const msgs = state.messages.filter(m => m.conversationId === selected.id);
+  const msgs = threadMessages(selected.id);
   const content = exportConversationMarkdown(selected, msgs, { senderName, attachmentUrl });
   downloadText(`${slugifyFilename(selected.title)}.md`, content, 'text/markdown');
   $('roomActionsMenu').hidePopover();
@@ -4815,5 +4875,8 @@ async function migrateLocalStars() {
   render();
 }
 function renderCurrentStars() {
-  renderStarred((state?.messages || []).filter(msg => msg.conversationId === room()?.id), { senderName, renderMarkdown, jump: jumpToMessage });
+  const history = roomMessages(room()?.id);
+  const versions = responseVersions(history);
+  const items = activeMessages(history, { versions }).map(message => versions.get(message.responseVersionOf)?.[0] || message);
+  renderStarred(items, { senderName, renderMarkdown, jump: jumpToMessage });
 }

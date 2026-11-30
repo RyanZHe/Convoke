@@ -821,6 +821,17 @@ html.desktop-frame .inspector-tabs { -webkit-app-region: no-drag; app-region: no
 .content-action[aria-pressed=true] { color: var(--theme-accent-text); }
 .content-action.preview-action { color: var(--theme-accent-text); }
 .content-action[hidden] { display: none; }
+.response-versions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  color: var(--theme-text-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.response-version-button.content-action { justify-content: center; min-width: 26px; min-height: 26px; padding: 0; }
+.response-version-button:disabled { opacity: .4; cursor: default; background: transparent; }
 .prompt-action.content-action {
   border: 1px solid transparent;
   padding: 4px 9px;
