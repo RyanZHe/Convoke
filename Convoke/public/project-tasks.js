@@ -17,16 +17,6 @@ const STATUS_LABELS = {
   done: 'Done',
 };
 
-const QUICK_RECIPE_PRESETS = [
-  ['ask', 'Ask'],
-  ['compare-worktrees', 'Compare (worktrees)'],
-  ['compare', 'Compare'],
-  ['fusion-worktrees', 'Synthesize (worktrees)'],
-  ['discuss', 'Discuss'],
-  ['goal', '/goal'],
-  ['loop', '/loop'],
-];
-
 const AGENT_NAMES = {
   codex: 'Codex',
   claude: 'Claude',
@@ -58,10 +48,14 @@ function child(parent, tag, cls, text) {
   return node;
 }
 
-function presetToRecipe(preset) {
-  if (preset === 'compare-worktrees') return { mode: 'compare', useWorktrees: true };
-  if (preset === 'fusion-worktrees') return { mode: 'fusion', useWorktrees: true };
-  return { mode: preset, useWorktrees: false };
+function isCustomRecipe(recipe) {
+  if (!recipe) return false;
+  return Boolean(
+    (recipe.mode && recipe.mode !== 'ask')
+    || recipe.useWorktrees
+    || (recipe.runtimeId && recipe.runtimeId !== 'auto')
+    || (Array.isArray(recipe.agents) && recipe.agents.length > 0)
+  );
 }
 
 /** Returns true if setting `candidateBlockerIds` on `taskId` introduces a direct or transitive cycle. */
@@ -289,16 +283,30 @@ function renderTaskEditor(task, status, peerTasks, availableAgents, callbacks) {
   notesInput.placeholder = 'Optional details, constraints, or prompt instructions…';
   notesInput.value = task.notes || '';
 
-  const controls = child(editor, 'div', 'task-editor-grid');
-
-  const modeField = child(controls, 'label', 'task-editor-field');
-  child(modeField, 'span', '', 'Mode');
-  const modeSelect = child(modeField, 'select');
-  for (const [value, label] of Object.entries(MODE_LABELS)) {
-    const opt = child(modeSelect, 'option', '', label);
-    opt.value = value;
+  // Dependency selector (Blocked by)
+  const blockerChecks = new Map();
+  const eligibleBlockers = (peerTasks || []).filter(peer => !wouldCreateCycle(peerTasks, task.id, peer.id));
+  if (eligibleBlockers.length) {
+    const blockersWrap = child(editor, 'div', 'task-editor-blockers');
+    child(blockersWrap, 'span', 'task-editor-agents-label', 'Blocked by');
+    const currentBlockers = new Set(task.blockedBy || []);
+    for (const peer of eligibleBlockers) {
+      const chip = child(blockersWrap, 'label', `task-editor-blocker-chip${peer.status === 'done' ? ' is-done' : ''}`);
+      const cb = child(chip, 'input');
+      cb.type = 'checkbox';
+      cb.checked = currentBlockers.has(peer.id);
+      child(chip, 'span', '', peer.title);
+      blockerChecks.set(peer.id, cb);
+    }
   }
-  modeSelect.value = task.recipe?.mode || 'ask';
+
+  // Optional run customization tucked away so normal task editing stays simple
+  const advanced = child(editor, 'details', 'task-editor-advanced');
+  advanced.open = isCustomRecipe(task.recipe);
+  child(advanced, 'summary', '', 'Run options (optional)');
+  const advancedBody = child(advanced, 'div', 'task-editor-advanced-body');
+
+  const controls = child(advancedBody, 'div', 'task-editor-grid');
 
   const runtimeField = child(controls, 'label', 'task-editor-field');
   child(runtimeField, 'span', '', 'Agent');
@@ -310,6 +318,15 @@ function renderTaskEditor(task, status, peerTasks, availableAgents, callbacks) {
     opt.value = id;
   }
   runtimeSelect.value = task.recipe?.runtimeId || 'auto';
+
+  const modeField = child(controls, 'label', 'task-editor-field');
+  child(modeField, 'span', '', 'Mode');
+  const modeSelect = child(modeField, 'select');
+  for (const [value, label] of Object.entries(MODE_LABELS)) {
+    const opt = child(modeSelect, 'option', '', label);
+    opt.value = value;
+  }
+  modeSelect.value = task.recipe?.mode || 'ask';
 
   const budgetField = child(controls, 'label', 'task-editor-field');
   child(budgetField, 'span', '', 'Token budget');
@@ -329,13 +346,13 @@ function renderTaskEditor(task, status, peerTasks, availableAgents, callbacks) {
   }
   reviewerSelect.value = task.recipe?.loopReviewer || '';
 
-  const worktreeToggle = child(editor, 'label', 'task-editor-check');
+  const worktreeToggle = child(advancedBody, 'label', 'task-editor-check');
   const worktreeCheck = child(worktreeToggle, 'input');
   worktreeCheck.type = 'checkbox';
   worktreeCheck.checked = Boolean(task.recipe?.useWorktrees);
   child(worktreeToggle, 'span', '', 'Use isolated Git worktrees');
 
-  const multiAgentsWrap = child(editor, 'div', 'task-editor-agents');
+  const multiAgentsWrap = child(advancedBody, 'div', 'task-editor-agents');
   child(multiAgentsWrap, 'span', 'task-editor-agents-label', 'Agents');
   const selectedAgents = new Set(task.recipe?.agents || []);
   const agentChecks = new Map();
@@ -346,23 +363,6 @@ function renderTaskEditor(task, status, peerTasks, availableAgents, callbacks) {
     cb.checked = selectedAgents.has(id);
     child(label, 'span', '', name);
     agentChecks.set(id, cb);
-  }
-
-  // Dependency selector (Blocked by)
-  const blockerChecks = new Map();
-  const eligibleBlockers = (peerTasks || []).filter(peer => !wouldCreateCycle(peerTasks, task.id, peer.id));
-  if (eligibleBlockers.length) {
-    const blockersWrap = child(editor, 'div', 'task-editor-blockers');
-    child(blockersWrap, 'span', 'task-editor-agents-label', 'Blocked by');
-    const currentBlockers = new Set(task.blockedBy || []);
-    for (const peer of eligibleBlockers) {
-      const chip = child(blockersWrap, 'label', `task-editor-blocker-chip${peer.status === 'done' ? ' is-done' : ''}`);
-      const cb = child(chip, 'input');
-      cb.type = 'checkbox';
-      cb.checked = currentBlockers.has(peer.id);
-      child(chip, 'span', '', peer.title);
-      blockerChecks.set(peer.id, cb);
-    }
   }
 
   function syncModeControls() {
@@ -489,19 +489,13 @@ export function renderTasksWorkbench(
     }
   }
 
-  // 2. Quick-Add bar
+  // 2. Quick-Add bar (title + Enter)
   const quickForm = child(container, 'form', 'tasks-quick-add');
   const quickInput = child(quickForm, 'input');
   quickInput.type = 'text';
   quickInput.maxLength = 240;
   quickInput.placeholder = `Add a TODO for ${folder.name}…`;
   quickInput.setAttribute('aria-label', `Add a TODO for ${folder.name}`);
-
-  const presetSelect = child(quickForm, 'select');
-  presetSelect.setAttribute('aria-label', 'Default run mode');
-  for (const [value, label] of QUICK_RECIPE_PRESETS) {
-    child(presetSelect, 'option', '', label).value = value;
-  }
 
   const addBtn = child(quickForm, 'button', 'send-button', 'Add');
   addBtn.type = 'submit';
@@ -510,7 +504,7 @@ export function renderTasksWorkbench(
     event.preventDefault();
     const title = quickInput.value.trim();
     if (!title) return;
-    callbacks.createTask({ title, recipe: presetToRecipe(presetSelect.value) });
+    callbacks.createTask({ title, recipe: { mode: 'ask', useWorktrees: false } });
     quickInput.value = '';
   };
 
@@ -546,7 +540,9 @@ export function renderTasksWorkbench(
     const pillLabel = status === 'needs_you' || status === 'running' ? attention.label : STATUS_LABELS[status];
     const statusPill = child(meta, 'span', statusPillClass(status), pillLabel);
     if (attention.detail) statusPill.title = attention.detail;
-    child(meta, 'span', 'task-pill is-accent', recipeLabel(task.recipe));
+    if (isCustomRecipe(task.recipe)) {
+      child(meta, 'span', 'task-pill is-accent', recipeLabel(task.recipe));
+    }
     if (blockers.length && status === 'queued') {
       const blockedPill = child(meta, 'span', 'task-pill is-blocked', `Blocked (${blockers.length})`);
       blockedPill.title = `Waiting on: ${blockerTitleList(blockers)}`;
@@ -614,16 +610,19 @@ export function renderTasksWorkbench(
         cardHead.append(checkboxButton(false, `Mark ${task.title} done`, () => callbacks.toggleDone(task, colStatus)));
         child(cardHead, 'div', 'task-board-card-title', task.title);
 
-        const pills = child(card, 'div', 'task-board-card-pills');
+        const pills = elem('div', 'task-board-card-pills');
         if (colStatus === 'needs_you' || colStatus === 'running') {
           const pill = child(pills, 'span', statusPillClass(colStatus), attention.label);
           if (attention.detail) pill.title = attention.detail;
         }
-        child(pills, 'span', 'task-pill is-accent', recipeLabel(task.recipe));
+        if (isCustomRecipe(task.recipe)) {
+          child(pills, 'span', 'task-pill is-accent', recipeLabel(task.recipe));
+        }
         if (blockers.length && colStatus === 'queued') {
           const blockedPill = child(pills, 'span', 'task-pill is-blocked', `Blocked (${blockers.length})`);
           blockedPill.title = `Waiting on: ${blockerTitleList(blockers)}`;
         }
+        if (pills.childElementCount > 0) card.append(pills);
 
         const room = linkedRoom(state, task);
         const foot = child(card, 'div', 'task-board-card-foot');
@@ -749,7 +748,9 @@ export function renderTasksInspector(container, { state, room, folder, callbacks
       child(content, 'div', 'tasks-inspector-card-title', task.title);
       const meta = child(content, 'div', 'tasks-inspector-card-meta');
       child(meta, 'span', statusPillClass(status), status === 'needs_you' || status === 'running' ? attention.label : STATUS_LABELS[status]);
-      child(meta, 'span', 'task-pill', recipeLabel(task.recipe));
+      if (isCustomRecipe(task.recipe)) {
+        child(meta, 'span', 'task-pill', recipeLabel(task.recipe));
+      }
       if (blockers.length && status === 'queued') {
         const blockedPill = child(meta, 'span', 'task-pill is-blocked', `Blocked (${blockers.length})`);
         blockedPill.title = `Waiting on: ${blockerTitleList(blockers)}`;

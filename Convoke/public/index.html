@@ -23,6 +23,7 @@
     <aside class="sidebar" id="sidebar">
       <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64 5.64 18.36"/></svg></span><span>Convoke</span></div>
       <button id="newChat" type="button" class="nav-item new-chat"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></span><span class="item-name">New chat</span></button>
+      <button id="sidebarInboxButton" type="button" class="nav-item sidebar-inbox-alert" popovertarget="attentionInbox" aria-haspopup="dialog" aria-controls="attentionInbox" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span><span class="item-name">Needs attention</span><span id="sidebarInboxCount" class="sidebar-inbox-count">0</span></button>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><div class="side-section-actions"><button id="conversationSortButton" type="button" class="icon-button" popovertarget="conversationSortMenu" aria-haspopup="menu" aria-controls="conversationSortMenu" title="Sort conversations" aria-label="Sort conversations"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></button><button id="addFolder" class="icon-button" title="New folder" aria-label="New folder"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg></button><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></button></div></div>
       <div class="conversation-search" role="search" aria-label="Conversations">
         <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
@@ -109,6 +110,21 @@
         </div>
         <p id="suggestPromptHelp" class="settings-help">Show a predicted next message in the empty composer turn. Tab uses it. Each is an extra cached request on your plan.</p>
       </section>
+      <section id="notificationSettings" class="settings-content notification-settings" aria-labelledby="notificationSettingsTitle">
+        <div class="settings-section-title">
+          <h2 id="notificationSettingsTitle">Desktop notifications</h2>
+          <label class="avatar-switch"><input id="notificationsEnabled" type="checkbox" role="switch" aria-describedby="notificationSettingsHelp"><span id="notificationsEnabledState">Off</span></label>
+        </div>
+        <p id="notificationSettingsHelp" class="settings-help">Alert you when an agent needs approval, finishes a background run, pauses a discussion, or hits an error.</p>
+        <div id="notificationOptions" class="notification-options">
+          <label class="avatar-toggle"><input id="notifyApprovals" type="checkbox"> Approval requests (web search, page fetch, commands)</label>
+          <label class="avatar-toggle"><input id="notifyFinished" type="checkbox"> Finished background runs &amp; ready worktrees</label>
+          <label class="avatar-toggle"><input id="notifyErrors" type="checkbox"> Failed turns &amp; errors</label>
+          <label class="avatar-toggle"><input id="notifyPaused" type="checkbox"> Paused discussions &amp; blocked goals</label>
+          <label class="avatar-toggle"><input id="notifyOnlyUnfocused" type="checkbox"> Only notify when Convoke is in the background</label>
+        </div>
+        <p id="notificationPermissionNote" class="settings-help" role="status" hidden></p>
+      </section>
       <section class="settings-content task-agent-settings" aria-labelledby="taskAgentSettingsTitle">
         <div class="settings-section-title"><h2 id="taskAgentSettingsTitle">Agent TODO updates</h2></div>
         <label class="settings-field" for="taskAgentPolicySelector">When agents add, annotate, or finish project TODOs
@@ -183,7 +199,7 @@
       <header class="chat-header">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
         <div class="room-ident" hidden><h1 id="roomTitle">New chat</h1><span id="roomSubtitle" hidden></span></div>
-        <div class="header-actions"><button id="threadFindToggle" type="button" class="icon-button" title="Find in conversation (Ctrl+F)" aria-label="Find in conversation" aria-expanded="false" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button><button id="toggleWideView" type="button" class="icon-button reading-width-toggle" aria-pressed="false" aria-label="Wide reading width" title="Wide reading width" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v14"/><path d="M21 5v14"/><path d="M7 12h10"/><path d="m10 9-3 3 3 3"/><path d="m14 9 3 3-3 3"/></svg></button><button id="toggleTerminal" type="button" class="icon-button" aria-controls="terminalDrawer" aria-pressed="false" aria-expanded="false" aria-label="Toggle terminal" title="Terminal (Ctrl+J)" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg></button><button id="roomActionsButton" type="button" class="icon-button room-actions-button" popovertarget="roomActionsMenu" aria-haspopup="menu" aria-controls="roomActionsMenu" aria-expanded="false" aria-label="Conversation actions" title="Conversation actions" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></button></div>
+        <div class="header-actions"><button id="threadFindToggle" type="button" class="icon-button" title="Find in conversation (Ctrl+F)" aria-label="Find in conversation" aria-expanded="false" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></button><button id="toggleWideView" type="button" class="icon-button reading-width-toggle" aria-pressed="false" aria-label="Wide reading width" title="Wide reading width" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5v14"/><path d="M21 5v14"/><path d="M7 12h10"/><path d="m10 9-3 3 3 3"/><path d="m14 9 3 3-3 3"/></svg></button><button id="toggleTerminal" type="button" class="icon-button" aria-controls="terminalDrawer" aria-pressed="false" aria-expanded="false" aria-label="Toggle terminal" title="Terminal (Ctrl+J)" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg></button><button id="roomActionsButton" type="button" class="icon-button room-actions-button" popovertarget="roomActionsMenu" aria-haspopup="menu" aria-controls="roomActionsMenu" aria-expanded="false" aria-label="Conversation actions" title="Conversation actions" hidden><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button><button id="inboxButton" type="button" class="icon-button inbox-button" popovertarget="attentionInbox" aria-haspopup="dialog" aria-controls="attentionInbox" aria-expanded="false" aria-label="Attention inbox" title="Attention inbox (Alt+I)"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span id="inboxBadge" class="inbox-badge" hidden>0</span></button><div id="planUsageCards" class="usage-icons" role="group" aria-label="Plan usage"></div><button id="toggleInfo" class="icon-button panel-toggle" aria-label="Hide right panel" aria-controls="inspector" hidden><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg></button></div>
       </header>
       <nav class="agent-track" id="agentTrack" aria-label="Agents in this conversation" hidden></nav>
       <button type="button" id="pinnedRoomNotes" class="pinned-room-notes" aria-haspopup="dialog" aria-label="Open room notes" hidden><strong>Room notes</strong><span id="roomNotesPreview"></span></button>
@@ -238,6 +254,14 @@
             <div id="compareAgentList" class="compare-agent-list" role="group" aria-label="Agents in this comparison"></div>
             <p id="compareAgentHint" class="compare-agent-hint" role="status"></p>
           </div>
+          <div id="usageForecast" class="usage-forecast" role="status" aria-live="polite" hidden>
+            <button type="button" id="usageForecastTrigger" class="usage-forecast-trigger" popovertarget="usageForecastPopover" aria-haspopup="dialog" aria-controls="usageForecastPopover" aria-expanded="false">
+              <span class="usage-forecast-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg></span>
+              <span id="usageForecastText" class="usage-forecast-text"></span>
+              <span id="usageForecastCost" class="usage-forecast-cost" hidden></span>
+              <span class="usage-forecast-more" aria-hidden="true">Details</span>
+            </button>
+          </div>
           <form id="composerForm">
             <div id="replyBanner" class="reply-banner" hidden><span id="replyBannerText"></span><button type="button" id="clearReplyTo" class="attachment-remove" aria-label="Cancel reply" title="Cancel reply"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div>
             <div id="quoteTray" class="quote-tray" role="list" aria-label="Quoted text" hidden></div>
@@ -285,6 +309,7 @@
             <dt><span class="kbd"><span data-mod-key>Ctrl</span> F</span></dt><dd>Find in chat</dd>
             <dt><span class="kbd"><span data-mod-key>Ctrl</span> N</span></dt><dd>New chat</dd>
             <dt><span class="kbd">Alt 1–4</span></dt><dd>Switch mode</dd>
+            <dt><span class="kbd">Alt I</span></dt><dd>Attention inbox</dd>
             <dt><span class="kbd"><span data-mod-key>Ctrl</span> ⇧ M</span></dt><dd>Model picker</dd>
             <dt><span class="kbd"><span data-mod-key>Ctrl</span> J</span></dt><dd>Terminal (Git projects)</dd>
             <dt><span class="kbd">↑</span></dt><dd>Edit last prompt</dd>
@@ -314,6 +339,39 @@
     <div class="usage-popover-heading"><h2 id="planUsageTitle">Plan usage</h2><span id="planUsagePlan" class="usage-plan"></span><button type="button" id="refreshPlanUsage" class="secondary-button" aria-label="Refresh plan usage" title="Refresh"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/></svg></button></div>
     <div id="planUsageDetail" class="usage-detail"></div>
     <p id="planUsageUpdated" class="usage-updated" role="status" hidden>Checking plan usage…</p>
+  </div>
+  <div id="usageForecastPopover" class="usage-popover usage-forecast-popover" popover="auto" role="dialog" aria-labelledby="usageForecastTitle">
+    <div class="usage-popover-heading">
+      <h2 id="usageForecastTitle">Estimated usage</h2>
+      <span id="usageForecastBadge" class="usage-plan"></span>
+      <button type="button" id="closeUsageForecast" class="icon-button" popovertarget="usageForecastPopover" popovertargetaction="hide" aria-label="Close forecast"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+    </div>
+    <div id="usageForecastDetail" class="usage-detail"></div>
+    <p id="usageForecastNote" class="usage-updated"></p>
+  </div>
+  <div id="attentionInbox" class="usage-popover attention-inbox-popover" popover="auto" role="dialog" aria-labelledby="attentionInboxTitle">
+    <div class="attention-inbox-header">
+      <div class="attention-inbox-title-row">
+        <h2 id="attentionInboxTitle">Attention inbox</h2>
+        <span id="attentionInboxCount" class="attention-count-pill" hidden>0</span>
+      </div>
+      <div class="attention-inbox-header-actions">
+        <button type="button" id="inboxNotifyToggle" class="icon-button" aria-pressed="false" title="Toggle desktop notifications" aria-label="Toggle desktop notifications"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></button>
+        <button type="button" id="inboxDismissAll" class="secondary-button" hidden>Clear read</button>
+        <button type="button" id="closeAttentionInbox" class="icon-button" popovertarget="attentionInbox" popovertargetaction="hide" aria-label="Close attention inbox"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+    </div>
+    <div id="attentionInboxFilters" class="attention-inbox-filters" role="tablist" aria-label="Filter attention items">
+      <button type="button" role="tab" data-inbox-filter="all" aria-selected="true">All</button>
+      <button type="button" role="tab" data-inbox-filter="approval" aria-selected="false">Approvals</button>
+      <button type="button" role="tab" data-inbox-filter="issue" aria-selected="false">Issues</button>
+      <button type="button" role="tab" data-inbox-filter="finished" aria-selected="false">Finished</button>
+    </div>
+    <div id="attentionInboxList" class="attention-inbox-list" aria-live="polite"></div>
+    <div id="attentionInboxFooter" class="attention-inbox-footer">
+      <span id="attentionRunningSummary"></span>
+      <a href="#settings" id="inboxNotificationSettingsLink">Notification settings</a>
+    </div>
   </div>
   <dialog id="usageReceiptDialog" class="usage-receipt-dialog" aria-labelledby="usageReceiptTitle"><div class="usage-receipt-panel"><div class="dialog-header"><h2 id="usageReceiptTitle">Usage receipt</h2><button id="closeUsageReceipt" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help">Uses the period and provider selected on the usage page. Costs are API-equivalent estimates.</p><div class="usage-receipt-preview"><canvas id="usageReceiptCanvas" role="img" aria-label="Usage receipt preview"></canvas></div><p id="usageReceiptStatus" class="usage-note" role="status"></p><div class="dialog-actions"><button type="button" id="copyUsageReceipt" class="secondary-button">Copy image</button><button type="button" id="saveUsageReceipt" class="send-button">Save PNG</button></div></div></dialog>
   <dialog id="newRoomDialog" aria-labelledby="newRoomTitle"><form id="roomForm" class="room-form"><div class="dialog-header"><h2 id="newRoomTitle">New conversation</h2><button id="closeRoom" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><label class="form-label" for="newRoomName">Name</label><input id="newRoomName" name="name" placeholder="e.g. Architecture Review" maxlength="80" required/><div class="dialog-actions"><button type="button" id="cancelRoom" class="secondary-button">Cancel</button><button type="submit" class="send-button">Create room</button></div></form></dialog>

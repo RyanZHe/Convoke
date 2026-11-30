@@ -9,6 +9,11 @@ contextBridge.exposeInMainWorld('convokeNavigation', {
   },
 });
 
+contextBridge.exposeInMainWorld('convokeNotifications', {
+  supported: true,
+  notify(payload) { return ipcRenderer.invoke('desktop:notify', payload); },
+});
+
 if (process.platform === 'win32') {
   contextBridge.exposeInMainWorld('convokeDesktop', {
     minimize() { ipcRenderer.send('desktop:minimize'); },
