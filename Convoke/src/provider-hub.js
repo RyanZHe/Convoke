@@ -1,13 +1,13 @@
 import { canEditProject } from './projects.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { providerCapabilities } from './provider-capabilities.js';
 import { createCodexProvider } from './native-codex.js';
 import { createSdkProvider } from './native-sdk.js';
 import { quotaCredentialIdentity } from './native-quota.js';
-import { nativeFilename } from './antigravity-install.js';
+import { nativeFilename, SIGN_IN_MARKER, antigravitySignInVersion } from './antigravity-install.js';
 import { MAX_IMAGES_PER_TURN, transcriptLine } from './attachments.js';
 
 const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
@@ -19,9 +19,10 @@ async function providerIdentity(runtime, env, root, project, discussion) {
   const credential = runtime.id === 'codex' && runtime.transport !== 'cli' ? path.join(root, 'codex-home', 'auth.json') : runtime.id === 'codex' ? path.join(env.CODEX_HOME || path.join(home, '.codex'), 'auth.json')
     : runtime.id === 'claude' ? path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), '.credentials.json')
     : runtime.id === 'cursor-agent' ? path.join(root, 'cursor-auth.json')
-    : path.join(antigravityHome, 'profile', 'antigravity-acp', nativeAntigravity ? 'antigravity-oauth-token' : 'acp_token.json');
-  const credentialVersion = nativeAntigravity
-    ? await readFile(credential, 'utf8').then(JSON.parse).then(token => token.id_token_email || token.token?.refresh_token || null).catch(() => null)
+    // Antigravity's OAuth token belongs to its runtime; Convoke's own sign-in marker identifies the account.
+    : path.join(antigravityHome, SIGN_IN_MARKER);
+  const credentialVersion = runtime.id === 'antigravity'
+    ? await antigravitySignInVersion(antigravityHome)
     : (await stat(credential).catch(() => null))?.mtimeMs || null;
   const authSettingsVersion = nativeAntigravity ? (await stat(path.join(antigravityHome, 'auth.json')).catch(() => null))?.mtimeMs || null : null;
   const value = { provider: runtime.id, executable: runtime.executablePath, transport: runtime.transport || 'native', cwd: project?.path || null, access: project?.access || null, webSearch: Boolean(runtime.webSearch), credential, credentialVersion, ...(nativeAntigravity ? { authSettingsVersion } : {}),

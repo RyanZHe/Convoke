@@ -8,6 +8,19 @@ export function supportsNativeAcp(version) {
   const [major, minor, patch] = version.split('.').map(Number);
   return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 1)));
 }
+// Convoke records each Antigravity sign-in and sign-out here, so account changes are detected without reading
+// the runtime's OAuth token, which only the official runtime may use.
+export const SIGN_IN_MARKER = 'sign-in.json';
+export async function markAntigravitySignIn(root) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const temporary = path.join(root, `sign-in-${randomUUID()}.json`);
+  await writeFile(temporary, JSON.stringify({ id: randomUUID() }), { mode: 0o600 });
+  await rename(temporary, path.join(root, SIGN_IN_MARKER));
+}
+export async function antigravitySignInVersion(root) {
+  try { const id = JSON.parse(await readFile(path.join(root, SIGN_IN_MARKER), 'utf8')).id; return typeof id === 'string' ? id : null; }
+  catch { return null; }
+}
 export const nativeFilename = (platform = process.platform) => platform === 'win32' ? 'agy.exe' : 'agy';
 export const acpFilename = (platform = process.platform) => platform === 'win32' ? 'agy_acp_server.exe' : 'agy_acp_server.par';
 export const harnessFilename = (platform = process.platform) => platform === 'win32' ? 'localharness_external.exe' : 'localharness_external';

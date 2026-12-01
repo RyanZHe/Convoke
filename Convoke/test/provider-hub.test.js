@@ -4,6 +4,7 @@ import { mkdtemp, rm, access, writeFile, mkdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createProviderHub, sessionPrompt } from '../src/provider-hub.js';
+import { markAntigravitySignIn } from '../src/antigravity-install.js';
 import { providerCapabilities } from '../src/provider-capabilities.js';
 import { seededData } from './fixtures.js';
 import { createApp } from '../src/server.js';
@@ -225,3 +226,27 @@ test('resumed sessions keep their context occupancy until memory is reset, with 
   assert.deepEqual(store.data.freshContext, { other: { compare: { codex: { used: 2 } } } });
   await hub.close();
 }));
+
+test('Antigravity account changes follow Convoke sign-ins, never the runtime OAuth token', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-provider-test-'));
+  const home = path.join(root, 'antigravity'), calls = [], store = { data: seededData(), save() {} };
+  const adapter = { async sendTurn(options) { calls.push(options); return { content: 'Answer', sessionId: options.sessionId || `session-${calls.length}` }; }, async close() {} };
+  const hub = createProviderHub({ store, root, env: { CONVOKE_ANTIGRAVITY_HOME: home }, legacyRunner: { async run() { return { content: '' }; }, cancelAll() {} }, antigravity: { close() {} }, adapters: { antigravity: adapter } });
+  const history = [user('turn1', 'Hello')];
+  const ask = async (id, body) => {
+    if (history.length > 1 || id !== 'turn1') history.push(reply(`reply-${history.length}`, history.at(-1).id, 'antigravity'), user(id, body));
+    await hub.run({ runtime: runtime('antigravity'), conversationId: 'test-chat', turnId: id, persistent: true, history: [...history], messages });
+  };
+  try {
+    await markAntigravitySignIn(home);
+    await ask('turn1', 'Hello');
+    const token = path.join(home, 'profile', 'antigravity-acp');
+    await mkdir(token, { recursive: true });
+    await writeFile(path.join(token, 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'other@example.com', token: { refresh_token: 'changed' } }));
+    await ask('turn2', 'Continue');
+    assert.equal(calls[1].sessionId, 'session-1');
+    await markAntigravitySignIn(home);
+    await ask('turn3', 'Again');
+    assert.equal(calls[2].sessionId, undefined);
+  } finally { await hub.close(); await rm(root, { recursive: true, force: true }); }
+});
