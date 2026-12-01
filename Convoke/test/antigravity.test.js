@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, writeFile, readFile, realpath, rm, access } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
-import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile } from '../src/antigravity.js';
+import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile, loginUrl } from '../src/antigravity.js';
 import { installAntigravity, installedAntigravity, acpFilename, harnessFilename, nativeFilename, antigravitySignInVersion } from '../src/antigravity-install.js';
 import { detectRuntimes } from '../src/runtimes.js';
 import { createApp } from '../src/server.js';
@@ -42,11 +42,18 @@ test('native Google code sign-in accepts only the Antigravity OAuth redirect', (
   assert.throws(() => parseAuthorizationUrl(codeUrl.replace('antigravity.google', 'example.com'), true), /Invalid Google/);
 });
 
+test('native sign-in links are read from runtime output or the browser helper', () => {
+  assert.equal(loginUrl(`  ${googleUrl}  `), googleUrl);
+  assert.equal(loginUrl(`__CONVOKE_AUTH_URL__${JSON.stringify(googleUrl)}`), googleUrl);
+  assert.equal(loginUrl('Visit https://accounts.google.com/o/oauth2/v2/auth to sign in'), null);
+  assert.equal(loginUrl('__CONVOKE_AUTH_URL__"broken'), null);
+});
+
 test('a private profile separates Convoke credentials and removes ambient Google authentication', async () => fixture(async ({ root }) => {
   const env = await prepareProfile(root, { method: 'oauth-personal' }, { GEMINI_API_KEY: 'ambient-key', google_api_key: 'other-key', GEMINI_HOME: 'old-profile', GOOGLE_APPLICATION_CREDENTIALS: 'old-adc', ANTIGRAVITY_HARNESS_PATH: 'wrong', PATH: process.env.PATH });
   assert.equal(env.GEMINI_API_KEY, undefined); assert.equal(env.google_api_key, undefined); assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
   assert.equal(env.GEMINI_HOME, path.join(root, 'profile'));
-  assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, '1');
+  assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, undefined);
   assert.ok(env.BROWSER.includes('__CONVOKE_AUTH_URL__'));
   assert.deepEqual(JSON.parse(await readFile(path.join(root, 'profile', 'antigravity-acp', 'settings.json'))), { auth: { type: 'oauth-personal' } });
 }));
@@ -214,7 +221,7 @@ test('native ACP advertises and selects Claude and Orchestrator account models',
     assert.equal(input.args[0], 'acp');
     assert.ok(input.args.includes('--sandbox'));
     assert.equal(input.env.ANTIGRAVITY_HARNESS_PATH, undefined);
-    assert.ok(input.env.SSH_CONNECTION);
+    assert.equal(input.env.SSH_CONNECTION, undefined);
     return { async request(method, params) {
       if (method === 'initialize') {
         assert.equal(params.protocolVersion, 1);

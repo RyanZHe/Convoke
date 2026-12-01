@@ -8,7 +8,7 @@ import { unavailableUsage } from './usage.js';
 export const ANTIGRAVITY_CLI_USAGE_ID = 'antigravity-cli';
 const runFile = promisify(execFile);
 const minimumVersion = '1.1.11';
-const source = 'Antigravity CLI sign-in (separate from Convoke chat)';
+const source = 'Antigravity CLI sign-in';
 
 function supportsUsage(output) {
   const version = output.trim().match(/^(?:(?:agy|antigravity(?: cli)?)(?: version)?\s+)?v?(\d+)\.(\d+)\.(\d+)$/i);
