@@ -37,7 +37,7 @@ import { createTerminalManager } from './terminals.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
-import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage } from './usage.js';
+import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage, mergeCodexRateLimitsUpdate } from './usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 import { ANTIGRAVITY_CLI_USAGE_ID, readAntigravityCliUsage } from './antigravity-quota.js';
 import { createAntigravity, antigravityRoot } from './antigravity.js';
@@ -652,7 +652,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
@@ -665,7 +665,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const attachmentStore = createAttachmentStore(attachmentsRoot || env.CONVOKE_ATTACHMENTS_DIR || path.join(path.dirname(storage.filename || env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json')), 'attachments'));
   // Uploads that never reached a message are removed after a day.
   void attachmentStore.collect(referencedAttachmentIds(storage.data)).catch(() => {});
-  const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity, attachmentStore });
+  const providers = providerHubImpl || createProviderHub({ store: storage, env, legacyRunner: runner, antigravity, attachmentStore, adapters: providerAdapters, onUsageLimits: (runtime, limits) => { if (runtime?.id === 'codex') applyCodexUsagePush(runtime, limits); } });
   const accountSetups = Object.fromEntries(['codex', 'cursor'].map(id => [id, { state: { phase: 'idle', authorizationUrl: null, message: id === 'codex' ? 'Native Codex uses a private Convoke sign-in.' : 'Cursor SDK uses a separate sign-in, or CURSOR_API_KEY.' } }]));
   const runAgent = options => {
     const account = options.runtime.id === 'cursor-agent' ? 'cursor' : options.runtime.id;
@@ -844,9 +844,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     return applyAllowedModels(await discoverRawModels(runtimes, { synthesis }), runtimes, { includeManual: !synthesis });
   }
   let modelCatalog;
-  let codexUsage, codexUsageTask, codexUsageCheckedAt = 0;
+  // Reads start a Codex app-server, so they are cached. Keep this shorter than the client's
+  // poll interval, or polls alternate between cache hits and reads.
+  const CODEX_USAGE_TTL_MS = 60000;
+  let codexUsage, codexUsageTask, codexUsageCheckedAt = 0, codexUsagePushedAt = 0;
   let codexUsageSource, codexUsageGeneration = 0;
-  function invalidateCodexUsage() { codexUsageGeneration++; codexUsage = null; codexUsageTask = null; codexUsageCheckedAt = 0; }
+  function invalidateCodexUsage() { codexUsageGeneration++; codexUsage = null; codexUsageTask = null; codexUsageCheckedAt = 0; codexUsagePushedAt = 0; }
+  // Limits that Codex pushed during a reply are as current as a read, without starting a process.
+  function applyCodexUsagePush(runtime, rateLimits) {
+    const source = `${runtime.transport || 'cli'}:${runtime.executablePath}`;
+    if (source !== codexUsageSource) { invalidateCodexUsage(); codexUsageSource = source; }
+    const merged = mergeCodexRateLimitsUpdate(codexUsage, rateLimits);
+    if (!merged) return;
+    codexUsage = merged; codexUsagePushedAt = codexUsageCheckedAt = Date.now();
+  }
   const subscriptionUsage = new Map();
   const blockedAntigravityUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
@@ -893,13 +904,21 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (!runtime?.enabled) return unavailableUsage('codex', 'Enable Codex in Settings to check its plan.');
     const source = `${runtime.transport || 'cli'}:${runtime.executablePath}`;
     if (source !== codexUsageSource) { invalidateCodexUsage(); codexUsageSource = source; }
-    if (!codexUsageTask && (refresh || !codexUsage || Date.now() - codexUsageCheckedAt > 60000)) {
-      const generation = codexUsageGeneration;
+    const now = Date.now();
+    // A refresh right after a reply is already answered by the limits that reply pushed.
+    const pushedRecently = now - codexUsagePushedAt < CODEX_USAGE_TTL_MS;
+    if (!codexUsageTask && (!codexUsage || (refresh && !pushedRecently) || now - codexUsageCheckedAt > CODEX_USAGE_TTL_MS)) {
+      const generation = codexUsageGeneration, startedAt = now;
+      // A push that lands while the read runs is newer than the read.
+      const current = () => generation === codexUsageGeneration && codexUsagePushedAt < startedAt;
       const read = runtime.transport === 'native' && readPlanUsageImpl === readCodexPlanUsage ? providers.codexAccount('usage', runtime).then(({ account, limits }) => normalizeCodexUsage(limits, account)) : readPlanUsageImpl({ runtime, env });
-      codexUsageTask = read.then(result => { if (generation === codexUsageGeneration) codexUsage = result; }).catch(() => {
-        if (generation !== codexUsageGeneration) return;
+      codexUsageTask = read.then(result => { if (current()) codexUsage = result; }).catch(() => {
+        if (!current()) return;
         codexUsage = codexUsage?.windows?.length ? { ...codexUsage, stale: true, reason: 'Refresh failed. Showing last reported usage.' } : unavailableUsage('codex', 'Could not read plan usage. Check Codex CLI sign-in and try Refresh.');
-      }).finally(() => { if (generation === codexUsageGeneration) { codexUsageCheckedAt = Date.now(); codexUsageTask = null; } });
+      }).finally(() => {
+        // Age the cache from when the read started, so a slow start does not stretch the interval.
+        if (generation === codexUsageGeneration) { codexUsageCheckedAt = Math.max(codexUsageCheckedAt, startedAt); codexUsageTask = null; }
+      });
     }
     await codexUsageTask;
     return codexUsage || unavailableUsage('codex', 'Provider connection changed. Refresh usage.');

@@ -17,6 +17,28 @@ export function normalizeCodexUsage(result, account = null, now = new Date()) {
   return { runtimeId: 'codex', plan: typeof account?.planType === 'string' ? account.planType : null, status: windows.length ? 'available' : 'unavailable', windows, updatedAt: now.toISOString(), source: 'Codex account rate limits', ...(windows.length ? {} : { reason: 'Plan limits are not available for this CLI account.' }) };
 }
 
+// Codex pushes `account/rateLimits/updated` while it runs a turn. Merge each push window by
+// window: a push names one limit bucket and may omit fields that an account read reported.
+export function mergeCodexRateLimitsUpdate(previous, rateLimits, now = new Date()) {
+  if (!rateLimits || typeof rateLimits !== 'object') return null;
+  const limitId = typeof rateLimits.limitId === 'string' && rateLimits.limitId ? rateLimits.limitId : 'codex';
+  const update = normalizeCodexUsage({ rateLimitsByLimitId: { [limitId]: rateLimits } }, null, now).windows;
+  if (!update.length) return null;
+  const windows = new Map((previous?.windows || []).map(window => [window.id, window]));
+  for (const window of update) {
+    const existing = windows.get(window.id);
+    const knownDuration = Number.isFinite(window.windowDurationMins) && window.windowDurationMins > 0;
+    windows.set(window.id, {
+      ...window,
+      ...(!knownDuration && existing ? { label: existing.label, windowDurationMins: existing.windowDurationMins } : {}),
+      ...(!rateLimits.limitName && existing ? { bucket: existing.bucket } : {}),
+      resetsAt: window.resetsAt ?? existing?.resetsAt ?? null,
+    });
+  }
+  const plan = typeof rateLimits.planType === 'string' ? rateLimits.planType : previous?.plan ?? null;
+  return { runtimeId: 'codex', plan, status: 'available', windows: [...windows.values()], updatedAt: now.toISOString(), source: 'Last Codex reply' };
+}
+
 export function normalizeClaudeUsage(events, now = new Date()) {
   const windows = new Map();
   for (const event of events) {

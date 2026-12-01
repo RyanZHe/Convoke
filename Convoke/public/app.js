@@ -749,6 +749,7 @@ let planUsage = [];
 let usageTask;
 let usageRefreshPending = false;
 let usageGeneration = 0;
+let planUsageLoadedAt = 0;
 function refreshAccountUsage(runtimeId) {
   usageGeneration++;
   planUsage = planUsage.map(agent => agent.runtimeId === runtimeId ? { runtimeId, windows: [], status: 'unavailable', reason: 'Checking connected account...' } : agent);
@@ -862,7 +863,7 @@ function loadPlanUsage(refresh = false) {
     try {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
       if (generation !== usageGeneration) return;
-      planUsage = result.agents; renderPlanUsage(); setUsageLimits(planUsage);
+      planUsage = result.agents; planUsageLoadedAt = Date.now(); renderPlanUsage(); setUsageLimits(planUsage);
       if (state && !roomBusy() && autoRoute()) renderSinglePicker();
       $('planUsageUpdated').hidden = true;
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
@@ -888,7 +889,16 @@ $('resetAgentMemory').onclick = async () => {
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 document.addEventListener('usage-limits-open', event => loadPlanUsage(Boolean(event.detail?.refresh)));
 $('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
-setInterval(() => { if (!document.hidden) loadPlanUsage(); }, 60000);
+// Plan checks can start provider CLIs, so poll only while someone is using the window.
+// Replies bring their own fresh limits, and the server caches reads.
+const PLAN_USAGE_POLL_MS = 5 * 60000;
+const RECENT_INTERACTION_MS = 2 * 60000;
+let lastInteractionAt = Date.now();
+for (const type of ['pointerdown', 'keydown', 'wheel']) addEventListener(type, () => { lastInteractionAt = Date.now(); }, { capture: true, passive: true });
+const windowInUse = () => !document.hidden && (document.hasFocus() || Date.now() - lastInteractionAt < RECENT_INTERACTION_MS);
+setInterval(() => { if (windowInUse()) loadPlanUsage(); }, PLAN_USAGE_POLL_MS);
+// Polls skipped while the window was in the background are caught up on return.
+addEventListener('focus', () => { if (Date.now() - planUsageLoadedAt >= PLAN_USAGE_POLL_MS) loadPlanUsage(); });
 // Keep the sidebar's relative times current while nothing else re-renders it.
 setInterval(() => { if (state && !document.hidden) renderNavigation(); }, 60000);
 const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };

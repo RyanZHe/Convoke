@@ -94,6 +94,8 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
       // Handshake errors can reject before the turn starts; keep the deferred handled.
       completion.catch(() => {});
       const rpc = await connect(options, { onFailure: rejectTurn, onNotification: (method, params) => {
+        // Account-wide, so it carries no threadId. Usage bookkeeping must never fail the turn.
+        if (method === 'account/rateLimits/updated') { try { options.onUsageLimits?.(params?.rateLimits); } catch { /* Ignore. */ } return; }
         if (!threadId || params?.threadId !== threadId) return;
         if (turnId && params.turnId && params.turnId !== turnId) return;
         if (method === 'item/agentMessage/delta') {

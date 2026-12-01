@@ -240,3 +240,26 @@ test('Claude asks through the SDK before gated actions and only grants the submi
     assert.equal((await options.canUseTool('Unknown', input)).behavior, 'deny');
   }
 });
+
+test('Codex forwards account rate-limit pushes and ignores failures in usage bookkeeping', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'convoke-codex-limits-'));
+  const provider = createCodexProvider({ openRpcImpl: hooks => ({ async request(method) {
+    if (method === 'initialize') return {};
+    if (method === 'thread/start') return { thread: { id: 'codex-thread' } };
+    if (method === 'turn/start') {
+      queueMicrotask(() => {
+        hooks.onNotification('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary: { usedPercent: 12, windowDurationMins: 300 } } });
+        hooks.onNotification('item/completed', { threadId: 'codex-thread', turnId: 'turn', item: { id: 'answer', type: 'agentMessage', text: 'Hello' } });
+        hooks.onNotification('turn/completed', { threadId: 'codex-thread', turn: { id: 'turn', status: 'completed' } });
+      });
+      return { turn: { id: 'turn' } };
+    }
+  }, notify() {}, async close() {} }) });
+  const options = { ...packet, runtime: { id: 'codex', executablePath: process.execPath }, env: {}, cwd: root, profileDirectory: path.join(root, 'codex-home'), sessionId: undefined };
+  try {
+    const pushes = [];
+    assert.equal((await provider.sendTurn({ ...options, onUsageLimits: limits => pushes.push(limits) })).content, 'Hello');
+    assert.deepEqual(pushes, [{ limitId: 'codex', primary: { usedPercent: 12, windowDurationMins: 300 } }]);
+    assert.equal((await provider.sendTurn({ ...options, onUsageLimits: () => { throw new Error('bookkeeping'); } })).content, 'Hello');
+  } finally { await provider.close(); await rm(root, { recursive: true, force: true }); }
+});
