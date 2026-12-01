@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { normalizeCodexUsage, normalizeClaudeUsage, readCodexPlanUsage } from '../src/usage.js';
+import { normalizeCodexUsage, normalizeClaudeUsage, readCodexPlanUsage, mergeCodexRateLimitsUpdate } from '../src/usage.js';
 import { parseAgentOutput } from '../src/local-agents.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
@@ -93,5 +93,45 @@ test('plan usage API caches reads, supports refresh, retains stale reports, and 
     const reported = (await get('/api/usage')).agents.find(agent => agent.runtimeId === 'claude');
     assert.equal(reported.windows[0].usedPercent, 50);
     assert.equal(store.data.planUsage.claude.status, 'reported');
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
+
+test('Codex pushed limits merge window by window and keep fields a push omits', () => {
+  const read = normalizeCodexUsage({ rateLimitsByLimitId: { codex: { ...rateLimits, limitName: 'Codex', planType: 'plus' }, other: { limitName: 'Other', primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: 1800000000 } } } }, { planType: 'plus' });
+  const merged = mergeCodexRateLimitsUpdate(read, { limitId: 'codex', limitName: null, planType: null, primary: { usedPercent: 41, windowDurationMins: null, resetsAt: null }, secondary: null });
+  const byId = Object.fromEntries(merged.windows.map(window => [window.id, window]));
+  assert.equal(byId['codex-primary'].usedPercent, 41);
+  assert.equal(byId['codex-primary'].label, '5-hour'); assert.equal(byId['codex-primary'].windowDurationMins, 300);
+  assert.equal(byId['codex-primary'].bucket, 'Codex'); assert.equal(byId['codex-primary'].resetsAt, read.windows[0].resetsAt);
+  assert.equal(byId['codex-secondary'].usedPercent, 6); assert.equal(byId['other-primary'].usedPercent, 10);
+  assert.equal(merged.plan, 'plus'); assert.equal(merged.status, 'available'); assert.equal(merged.source, 'Last Codex reply');
+  assert.equal(mergeCodexRateLimitsUpdate(read, { limitId: 'codex', primary: null, secondary: null }), null);
+  assert.equal(mergeCodexRateLimitsUpdate(read, null), null);
+  assert.deepEqual(mergeCodexRateLimitsUpdate(null, { primary: { usedPercent: 5, windowDurationMins: 10080 } }).windows.map(window => [window.id, window.label]), [['codex-primary', 'Weekly']]);
+});
+
+test('limits that Codex pushes during a reply answer the next refresh without starting Codex', async () => {
+  const store = { data: seededData(), save() {} };
+  let reads = 0, pushed = 55;
+  const server = createApp({ store, env: {}, detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, transport: 'native', executablePath: process.execPath }] }),
+    readPlanUsageImpl: async () => { reads++; return normalizeCodexUsage({ rateLimits }); },
+    providerAdapters: { codex: { async sendTurn(options) {
+      options.onUsageLimits({ limitId: 'codex', primary: { usedPercent: pushed, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: null });
+      return { content: 'Answer', sessionId: 'codex-session' };
+    } } },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const get = async route => (await fetch(base + route)).json();
+    const codex = async route => (await get(route)).agents.find(agent => agent.runtimeId === 'codex');
+    assert.equal((await codex('/api/usage')).windows[0].usedPercent, 39); assert.equal(reads, 1);
+    const reply = await fetch(`${base}/api/conversations/test-chat/messages`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ body: 'Codex usage', mode: 'ask', runtimeId: 'codex' }) });
+    assert.equal(reply.status, 200);
+    const after = await codex('/api/usage?refresh=1');
+    assert.equal(reads, 1);
+    assert.equal(after.windows.find(window => window.id === 'codex-primary').usedPercent, 55);
+    assert.equal(after.windows.find(window => window.id === 'codex-secondary').usedPercent, 6);
+    assert.equal(after.source, 'Last Codex reply');
   } finally { await new Promise(resolve => server.close(resolve)); }
 });
