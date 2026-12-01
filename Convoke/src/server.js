@@ -1,4 +1,16 @@
 import { goalCommand, finishGoalStep } from './goals.js';
+import {
+  startResearchSession,
+  buildResearchPrompt,
+  evaluateResearchTurn,
+  researchControlCommand,
+  researchStatusText,
+  finalizeResearch,
+  readResearchCommitDiff,
+  removeResearchWorktree,
+  revertExperiment,
+  runShellCommand,
+} from './autoresearch.js';
 import { configureLoopSchedule, dispatchDueLoops } from './loop-schedule.js';
 import { runChatLoop } from './chat-loop.js';
 import { createPricingRefresh } from './model-pricing.js';
@@ -74,6 +86,7 @@ allowedAssets.set('/thread-search.js', ['thread-search.js', 'text/javascript; ch
 allowedAssets.set('/chat-helpers.js', ['chat-helpers.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/context-meter.js', ['context-meter.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-tasks.js', ['project-tasks.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/research-panel.js', ['research-panel.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/theme.js', ['theme.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/themes.css', ['themes.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
@@ -162,7 +175,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   return message;
 }
 const agentSettings = (settings, ids) => Object.fromEntries(Object.entries(settings || {}).filter(([id]) => ids.includes(id)));
-async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
+async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, runCommandImpl = runShellCommand, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
   const roomId = room.id;
   const saveModeReply = (...args) => {
     const message = saveReply(...args);
@@ -583,6 +596,32 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     saveModeReply(store, roomId, `local:${selectedRuntime.id}`, report, 'message', { ...metadata(result), goalId: goal.id, ...(project ? { project } : {}) });
     return;
   }
+  if (promptTurn.researchId) {
+    const research = room.research;
+    if (research?.id !== promptTurn.researchId || research.status !== 'active') return;
+    if (!project) throw new Error('Attach the original project folder to continue /research.');
+    await checkCandidate(research.worktree, project);
+    const researchProject = { ...project, path: research.worktree.path };
+    const { systemAddendum, userContext } = buildResearchPrompt(research);
+    const messages = buildProjectMessages(userContext, researchProject, selectedRuntime.id);
+    messages[0].content += '\n' + systemAddendum;
+    const result = await run(selectedRuntime, messages, researchProject, 'research');
+    if (signal.aborted || room.research !== research || research.status !== 'active') {
+      await revertExperiment(researchProject.path).catch(() => {});
+      signal.throwIfAborted();
+      return;
+    }
+    const { entry, report } = await evaluateResearchTurn(research, result, { runCommandImpl, signal });
+    research.inFlight = false;
+    saveModeReply(store, roomId, `local:${selectedRuntime.id}`, report, 'message', {
+      ...metadata(result),
+      researchId: research.id,
+      researchRun: entry.run,
+      researchStatus: entry.status,
+      project: researchProject,
+    });
+    return;
+  }
   if (mode === 'ask' && /^\/loop(?:\s|$)/i.test(promptTurn.body)) {
     const command = promptTurn.body.slice(5).trim();
     const flag = /^--reviewer(?:\s+|=)(\S+)(?:\s+|$)/i.exec(command);
@@ -613,7 +652,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
@@ -868,28 +907,50 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const goalTimers = new Map();
   let closing = false;
   function wakeGoal(room) {
-    if (closing || room.archivedAt || room.goal?.status !== 'active' || runningRooms.has(room.id) || goalTimers.has(room.id)) return;
+    const activeGoal = room.goal?.status === 'active';
+    const activeResearch = !activeGoal && room.research?.status === 'active';
+    if (closing || room.archivedAt || (!activeGoal && !activeResearch) || runningRooms.has(room.id) || goalTimers.has(room.id)) return;
     // Allow foreground messages queued by the composer to claim the idle room first.
     goalTimers.set(room.id, setTimeout(() => {
       goalTimers.delete(room.id);
-      const goal = room.goal;
-      if (closing || !storage.data.conversations.includes(room) || room.archivedAt || goal?.status !== 'active' || runningRooms.has(room.id)) return;
+      if (closing || !storage.data.conversations.includes(room) || room.archivedAt || runningRooms.has(room.id)) return;
       if (reviewLocks.has(room.project?.path)) { wakeGoal(room); return; }
-      if ((room.project?.path ?? null) !== goal.projectPath) {
-        goal.status = 'blocked';
-        goal.note = 'Restore the original project folder or clear the goal to choose a new one.';
-        saveReply(storage, room.id, 'system', goal.note, 'info');
-        syncTaskAfterTurn(storage.data, room);
+      const goal = room.goal;
+      if (goal?.status === 'active') {
+        if ((room.project?.path ?? null) !== goal.projectPath) {
+          goal.status = 'blocked';
+          goal.note = 'Restore the original project folder or clear the goal to choose a new one.';
+          saveReply(storage, room.id, 'system', goal.note, 'info');
+          syncTaskAfterTurn(storage.data, room);
+          storage.save();
+          pushState();
+          return;
+        }
+        goal.turns++;
+        goal.inFlight = true;
+        const body = goal.turns === 1 ? goal.objective : 'Continue the active goal.';
+        const turn = addMessage(storage.data, room.id, 'system', body, 'info', { mode: 'ask', goalId: goal.id, requestOptions: { ...goal.options } });
         storage.save();
-        pushState();
+        void runTurn({ room, turn, requestOptions: turn.requestOptions, body });
         return;
       }
-      goal.turns++;
-      goal.inFlight = true;
-      const body = goal.turns === 1 ? goal.objective : 'Continue the active goal.';
-      const turn = addMessage(storage.data, room.id, 'system', body, 'info', { mode: 'ask', goalId: goal.id, requestOptions: { ...goal.options } });
-      storage.save();
-      void runTurn({ room, turn, requestOptions: turn.requestOptions, body });
+      const research = room.research;
+      if (research?.status === 'active') {
+        if ((room.project?.path ?? null) !== research.projectPath) {
+          research.status = 'blocked';
+          research.note = 'Restore the original project folder or clear /research to choose a new one.';
+          saveReply(storage, room.id, 'system', research.note, 'info');
+          storage.save();
+          pushState();
+          return;
+        }
+        research.inFlight = true;
+        const nextRun = research.runCount + 1;
+        const body = `Experiment #${nextRun}${research.maxRuns ? ` / ${research.maxRuns}` : ''} · ${research.metricName}`;
+        const turn = addMessage(storage.data, room.id, 'system', body, 'info', { mode: 'ask', researchId: research.id, requestOptions: { ...research.options } });
+        storage.save();
+        void runTurn({ room, turn, requestOptions: turn.requestOptions, body });
+      }
     }, 750));
   }
   function stopGoalTimers() {
@@ -904,12 +965,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     res?.once('close', cancel);
     runningRooms.add(room.id);
     runControllers.set(room.id, controller);
-    const operation = { conversationId: room.id, replyToId: turn.id, goalId: turn.goalId, mode, agents: [], ...(regeneration ? { responseVersionOf: regeneration.id } : {}), ...(mode === 'discuss' ? { accepting: !regeneration, requestOptions } : {}) };
+    const operation = { conversationId: room.id, replyToId: turn.id, goalId: turn.goalId, researchId: turn.researchId, mode, agents: [], ...(regeneration ? { responseVersionOf: regeneration.id } : {}), ...(mode === 'discuss' ? { accepting: !regeneration, requestOptions } : {}) };
     operations.set(room.id, operation);
     if (syncTaskOnTurnStart(storage.data, room.id)) storage.save();
     pushState();
     const refreshTitle = async () => {
-      if (turn.goalId || !room.autoTitle || regeneration || synthesisRetry || synthesizeCompare) return;
+      if (turn.goalId || turn.researchId || !room.autoTitle || regeneration || synthesisRetry || synthesizeCompare) return;
       try {
         await generateConversationTitle({
           store: storage,
@@ -926,7 +987,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
     };
     try {
-      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp,
+      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp,
         onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
         onStateChange: pushState,
         avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions,
@@ -949,6 +1010,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         room.goal.status = controller.signal.aborted ? 'paused' : 'blocked';
         room.goal.note = err.message;
       }
+      if (turn.researchId && room.research?.id === turn.researchId && room.research.status === 'active') {
+        room.research.status = controller.signal.aborted ? 'paused' : 'blocked';
+        room.research.note = err.message;
+      }
       if (!regeneration || !storage.data.messages.some(message => message.replyToId === turn.id && message.kind === 'error')) {
         saveReply(storage, room.id, 'system', `Operation not completed: ${err.message}`, 'error', { replyToId: turn.id });
       }
@@ -961,6 +1026,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       operations.delete(room.id);
       pushOperationsNow();
       if (turn.goalId && room.goal?.id === turn.goalId) { room.goal.inFlight = false; storage.save(); }
+      if (turn.researchId && room.research?.id === turn.researchId) { room.research.inFlight = false; storage.save(); }
       if (syncTaskAfterTurn(storage.data, room)) { storage.save(); pushState(); }
       res?.removeListener('close', cancel);
       wakeGoal(room);
@@ -1413,6 +1479,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           // Preserve historical task records outside the deleted conversation.
           storage.data.tasks = storage.data.tasks.filter(t => t.conversationId !== room.id);
           unlinkConversationTasks(storage.data, room.id);
+          if (room.research?.worktree?.path) {
+            void removeResearchWorktree(room.project?.path || room.research.projectPath, room.research.worktree.path);
+          }
         }
         storage.save();
         pushState();
@@ -1423,6 +1492,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const room = getRoom(storage, stopMatch[1]);
         const controller = runControllers.get(room.id);
         if (room.goal?.status === 'active') { room.goal.status = 'paused'; storage.save(); pushState(); }
+        if (room.research?.status === 'active') { room.research.status = 'paused'; storage.save(); pushState(); }
         if (controller) controller.abort();
         pushOperationsNow();
         return respond(res, 200, { stopped: Boolean(controller), state: getState() });
@@ -1719,6 +1789,69 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const project = validateProject({ path: folder });
         return respond(res, 200, { repo: Boolean(await gitWorkTreeRoot(project.path)) });
       }
+      // Autoresearch sessions: isolated Git worktree + .auto/ ledger + deterministic keep/revert loop.
+      const researchMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/research(?:\/(control|finalize|commit))?$/);
+      if (researchMatch) {
+        const [, convId, sub] = researchMatch;
+        const room = getRoom(storage, convId);
+        if (req.method === 'GET' && sub === 'commit') {
+          if (!room.research?.worktree?.path) return respond(res, 404, { error: 'No research session in this conversation.' });
+          const sha = url.searchParams.get('sha') || '';
+          const diff = await readResearchCommitDiff(room.research.worktree.path, sha);
+          return respond(res, 200, { sha, diff });
+        }
+        if (req.method === 'POST' && !sub) {
+          if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before starting /research.' });
+          if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the current reply to finish before starting /research.' });
+          const payload = await readBody(req);
+          const { runtimeId = 'auto', model = '', effort = '', webSearch = false, ...config } = payload;
+          const research = await startResearchSession(room, config, {
+            env,
+            storeFilename: storage.filename,
+            options: { mode: 'ask', runtimeId, model, effort, webSearch },
+            runCommandImpl,
+          });
+          addMessage(storage.data, room.id, 'you', `/research ${research.objective}`, 'message', { mode: 'ask', researchId: research.id });
+          saveReply(storage, room.id, 'system', researchStatusText(research), 'info', { researchId: research.id });
+          storage.save();
+          pushState();
+          wakeGoal(room);
+          return respond(res, 200, { research, state: publicState() });
+        }
+        if (req.method === 'POST' && sub === 'control') {
+          if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation first.' });
+          const { action } = await readBody(req);
+          const cmd = String(action || '').toLowerCase();
+          if (cmd === 'clear') {
+            if (operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+            const existing = room.research;
+            delete room.research;
+            if (existing?.worktree?.path) await removeResearchWorktree(room.project?.path || existing.projectPath, existing.worktree.path);
+            saveReply(storage, room.id, 'system', 'Research session cleared and worktree removed.', 'info');
+            storage.save();
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          }
+          const status = researchControlCommand(room, cmd);
+          if (cmd === 'pause' && operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+          saveReply(storage, room.id, 'system', status, 'info');
+          storage.save();
+          pushState();
+          wakeGoal(room);
+          return respond(res, 200, { research: room.research, state: publicState() });
+        }
+        if (req.method === 'POST' && sub === 'finalize') {
+          if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation first.' });
+          if (operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+          const { branchName = '', mode = 'squash' } = await readBody(req);
+          const finalized = await finalizeResearch(room, { branchName, mode });
+          saveReply(storage, room.id, 'system', `Finalized ${finalized.keptCount} kept experiment${finalized.keptCount === 1 ? '' : 's'} onto branch \`${finalized.branch}\` (\`${finalized.commit.slice(0, 7)}\`).`, 'info');
+          storage.save();
+          pushState();
+          return respond(res, 200, { finalized, state: publicState() });
+        }
+        return respond(res, 404, { error: 'Not found' });
+      }
       // Uncommitted changes in the conversation's project folder, for the right panel's diff view.
       const diffMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/diff$/);
       if (['GET', 'POST'].includes(req.method) && diffMatch) {
@@ -1891,6 +2024,49 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           wakeGoal(room);
           return respond(res, 200, { state: publicState() });
         }
+        if (match && mode === 'ask' && typeof body === 'string' && /^\/research(?:\s|$)/i.test(body.trim())) {
+          if (attachments.length || reviewTree) throw new Error('Research commands take text in the main chat.');
+          const argument = body.trim().slice(9).trim();
+          const lowerArg = argument.toLowerCase();
+          if (!lowerArg || lowerArg === 'status') {
+            addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+            saveReply(storage, room.id, 'system', researchStatusText(room.research), 'info');
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          }
+          if (lowerArg === 'pause' || lowerArg === 'resume') {
+            const status = researchControlCommand(room, lowerArg);
+            if (lowerArg === 'pause' && operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+            addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+            saveReply(storage, room.id, 'system', status, 'info');
+            storage.save();
+            pushState();
+            wakeGoal(room);
+            return respond(res, 200, { state: publicState() });
+          }
+          if (lowerArg === 'clear') {
+            if (operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+            const existing = room.research;
+            delete room.research;
+            if (existing?.worktree?.path) await removeResearchWorktree(room.project?.path || existing.projectPath, existing.worktree.path);
+            addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+            saveReply(storage, room.id, 'system', 'Research session cleared and worktree removed.', 'info');
+            storage.save();
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          }
+          if (lowerArg === 'finalize' || /^finalize\s+/i.test(argument)) {
+            const branchName = argument.slice(8).trim();
+            if (operations.get(room.id)?.researchId) runControllers.get(room.id)?.abort();
+            const finalized = await finalizeResearch(room, { branchName });
+            addMessage(storage.data, room.id, 'you', body, 'message', { mode });
+            saveReply(storage, room.id, 'system', `Finalized ${finalized.keptCount} kept experiment${finalized.keptCount === 1 ? '' : 's'} onto branch \`${finalized.branch}\` (\`${finalized.commit.slice(0, 7)}\`).`, 'info');
+            storage.save();
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          }
+          throw new Error('Use /research setup to configure a new experiment, or /research pause | resume | finalize | clear.');
+        }
         if (match && mode === 'ask' && typeof body === 'string' && /^\/loop\s+--(?:every|schedule|unschedule)(?:\s|$)/i.test(body.trim())) {
           if (attachments.length || reviewTree || body.trim().length > MAX_MESSAGE_CHARS) throw new Error('Schedule commands require a text task in the main chat.');
           const status = configureLoopSchedule(room, body, { mode, runtimeId, model, effort, webSearch });
@@ -1951,6 +2127,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         room.goal.inFlight = false;
         room.goal.status = 'paused';
         room.goal.note = 'Convoke restarted during a goal turn. Inspect its work and resume when ready.';
+        storage.save();
+      }
+      if (room.research?.inFlight && room.research.status === 'active') {
+        room.research.inFlight = false;
+        room.research.status = 'paused';
+        room.research.note = 'Convoke restarted during an experiment. Inspect the worktree and resume when ready.';
         storage.save();
       }
       wakeGoal(room);

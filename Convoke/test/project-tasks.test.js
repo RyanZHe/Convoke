@@ -275,10 +275,10 @@ test('Project Tasks HTTP API supports brief, CRUD, dispatch, turn lifecycle, con
 
   // Attach a chat with a project path to the folder so latestFolderProject inherits it
   const seedRoom = newConversation(store.data, 'Existing project chat', { folderId: folder.id });
-  seedRoom.project = { path: repoDir, access: 'approve-all' };
+  seedRoom.project = { path: repoDir, access: 'ask' };
   store.save();
 
-  // Dispatch worktree task -> creates room inheriting folder project with access: 'auto'
+  // Dispatch worktree task -> creates room inheriting folder project with write access
   const dispatchRes = await api(`/api/tasks/${created.id}/dispatch`, 'POST', {});
   assert.equal(dispatchRes.status, 201);
   const dispatched = await dispatchRes.json();
@@ -286,7 +286,7 @@ test('Project Tasks HTTP API supports brief, CRUD, dispatch, turn lifecycle, con
   assert.equal(dispatched.task.conversationId, dispatched.room.id);
   assert.equal(dispatched.room.folderId, folder.id);
   assert.equal(fs.realpathSync.native(dispatched.room.project.path), fs.realpathSync.native(repoDir));
-  assert.equal(dispatched.room.project.access, 'auto');
+  assert.equal(dispatched.room.project.access, 'approve-all');
 
   // Create an Ask task, dispatch it, and run a turn to verify running -> needs_you + context injection
   const askRes = await api(`/api/folders/${folder.id}/tasks`, 'POST', {

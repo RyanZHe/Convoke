@@ -83,6 +83,84 @@ const COMMAND_DEFS = [
     tokens: [{ kind: 'command', text: '/loop' }],
   },
   {
+    alias: '/research',
+    label: '/research',
+    placeholder: '<objective>',
+    hint: 'Optimize a metric with Git keep/revert',
+    icon: 'flask',
+    tone: 'accent',
+    appendSpace: true,
+    runnableBare: true,
+    section: 'Slash commands',
+    tokens: [{ kind: 'command', text: '/research' }],
+  },
+  {
+    alias: '/research setup',
+    label: '/research setup',
+    hint: 'Configure benchmark, metric, checks, and budget',
+    icon: 'sliders',
+    tone: 'info',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'setup', tone: 'info', icon: 'sliders' }],
+  },
+  {
+    alias: '/research dashboard',
+    label: '/research dashboard',
+    hint: 'Open the live Experiments panel',
+    icon: 'bar-chart',
+    tone: 'info',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'dashboard', tone: 'info', icon: 'bar-chart' }],
+  },
+  {
+    alias: '/research pause',
+    label: '/research pause',
+    hint: 'Pause the active research loop',
+    icon: 'pause',
+    tone: 'warning',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'pause', tone: 'warning', icon: 'pause' }],
+  },
+  {
+    alias: '/research resume',
+    label: '/research resume',
+    hint: 'Continue the paused research loop',
+    icon: 'play',
+    tone: 'success',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'resume', tone: 'success', icon: 'play' }],
+  },
+  {
+    alias: '/research finalize',
+    label: '/research finalize',
+    hint: 'Export kept improvements to a clean Git branch',
+    icon: 'git-branch',
+    tone: 'success',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'finalize', tone: 'success', icon: 'git-branch' }],
+  },
+  {
+    alias: '/research clear',
+    label: '/research clear',
+    hint: 'Stop and remove the research session & worktree',
+    icon: 'trash',
+    tone: 'danger',
+    appendSpace: false,
+    runnableBare: true,
+    section: '/research options',
+    tokens: [{ kind: 'command', text: '/research' }, { kind: 'action', text: 'clear', tone: 'danger', icon: 'trash' }],
+  },
+  {
     alias: '/goal pause',
     label: '/goal pause',
     hint: 'Pause the active goal',
@@ -189,7 +267,7 @@ export function parseSlashCommand(text) {
   const source = String(text ?? '');
   const lead = source.match(/^\s*/)[0].length;
   const trimmed = source.slice(lead);
-  const head = /^(\/(?:goal|loop))(?=\s|$)/i.exec(trimmed);
+  const head = /^(\/(?:goal|loop|research))(?=\s|$)/i.exec(trimmed);
   if (!head) return null;
 
   const command = head[1].toLowerCase();
@@ -293,6 +371,76 @@ export function parseSlashCommand(text) {
       prefixLength: lead + cursor,
       body: rest,
       summary: 'Multi-turn autonomous goal',
+      warning: null,
+      instant: false,
+      readyToRun: Boolean(rest.trim()),
+    };
+  }
+
+  if (command === '/research') {
+    const tokens = [{ kind: 'command', text: '/research' }];
+    if (!rest) {
+      return {
+        command,
+        tokens,
+        prefixLength: source.length,
+        body: '',
+        summary: 'Configure a new experiment or view status',
+        warning: null,
+        instant: true,
+        readyToRun: true,
+      };
+    }
+
+    const action = /^(setup|dashboard|pause|resume|clear|status)\s*$/i.exec(rest);
+    if (action) {
+      const name = action[1].toLowerCase();
+      const meta = {
+        setup: { tone: 'info', icon: 'sliders', summary: 'Configure benchmark, metric, checks, and budget' },
+        dashboard: { tone: 'info', icon: 'bar-chart', summary: 'Open the live Experiments panel' },
+        pause: { tone: 'warning', icon: 'pause', summary: 'Pause the active research loop' },
+        resume: { tone: 'success', icon: 'play', summary: 'Continue the paused research loop' },
+        clear: { tone: 'danger', icon: 'trash', summary: 'Stop and remove the research session & worktree' },
+        status: { tone: 'info', icon: 'bar-chart', summary: 'View research session status' },
+      }[name];
+      tokens.push({ kind: 'action', text: name, tone: meta.tone, icon: meta.icon });
+      return {
+        command,
+        tokens,
+        prefixLength: source.length,
+        body: '',
+        summary: meta.summary,
+        warning: null,
+        instant: true,
+        readyToRun: true,
+      };
+    }
+
+    const fin = /^finalize(?:\s+(\S+))?\s*$/i.exec(rest);
+    if (fin) {
+      if (fin[1]) {
+        tokens.push({ kind: 'kv', flag: 'finalize', value: fin[1], displayValue: fin[1], tone: 'info' });
+      } else {
+        tokens.push({ kind: 'action', text: 'finalize', tone: 'success', icon: 'git-branch' });
+      }
+      return {
+        command,
+        tokens,
+        prefixLength: source.length,
+        body: '',
+        summary: fin[1] ? `Export kept improvements to branch ${fin[1]}` : 'Export kept improvements to a clean Git branch',
+        warning: null,
+        instant: true,
+        readyToRun: true,
+      };
+    }
+
+    return {
+      command,
+      tokens,
+      prefixLength: lead + cursor,
+      body: rest,
+      summary: 'Open guided research setup with this objective',
       warning: null,
       instant: false,
       readyToRun: Boolean(rest.trim()),
@@ -590,6 +738,35 @@ const ICON_PATHS = {
     ['path', { d: 'M16 2v4M8 2v4M3 10h18' }],
     ['path', { d: 'm10 14 4 4m0-4-4 4' }],
   ],
+  flask: [
+    ['path', { d: 'M10 2v7.31' }],
+    ['path', { d: 'M14 9.3V1.99' }],
+    ['path', { d: 'M8.5 2h7' }],
+    ['path', { d: 'M14 9.3a6.5 6.5 0 1 1-4 0' }],
+    ['path', { d: 'M5.52 16h12.96' }],
+  ],
+  sliders: [
+    ['line', { x1: '4', y1: '21', x2: '4', y2: '14' }],
+    ['line', { x1: '4', y1: '10', x2: '4', y2: '3' }],
+    ['line', { x1: '12', y1: '21', x2: '12', y2: '12' }],
+    ['line', { x1: '12', y1: '8', x2: '12', y2: '3' }],
+    ['line', { x1: '20', y1: '21', x2: '20', y2: '16' }],
+    ['line', { x1: '20', y1: '12', x2: '20', y2: '3' }],
+    ['line', { x1: '1', y1: '14', x2: '7', y2: '14' }],
+    ['line', { x1: '9', y1: '8', x2: '15', y2: '8' }],
+    ['line', { x1: '17', y1: '16', x2: '23', y2: '16' }],
+  ],
+  'bar-chart': [
+    ['line', { x1: '18', y1: '20', x2: '18', y2: '10' }],
+    ['line', { x1: '12', y1: '20', x2: '12', y2: '4' }],
+    ['line', { x1: '6', y1: '20', x2: '6', y2: '14' }],
+  ],
+  'git-branch': [
+    ['line', { x1: '6', y1: '3', x2: '6', y2: '15' }],
+    ['circle', { cx: '18', cy: '6', r: '3' }],
+    ['circle', { cx: '6', cy: '18', r: '3' }],
+    ['path', { d: 'M18 9a9 9 0 0 1-9 9' }],
+  ],
 };
 
 function createSvgIcon(name) {
@@ -635,7 +812,8 @@ export function renderCommandTokens(parent, input, { showIcons = true, placehold
       const pill = document.createElement('span');
       pill.className = 'cmd-pill command-name-token';
       if (showIcons) {
-        const icon = createSvgIcon(token.text === '/loop' ? 'repeat' : 'target');
+        const iconName = token.text === '/loop' ? 'repeat' : token.text === '/research' ? 'flask' : 'target';
+        const icon = createSvgIcon(iconName);
         if (icon) pill.append(icon);
       }
       pill.append(token.text);

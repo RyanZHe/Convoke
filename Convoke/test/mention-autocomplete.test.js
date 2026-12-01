@@ -155,8 +155,12 @@ test('the server serves the mention autocomplete module for the browser', async 
 
 test('slash commands filter by command, subcommand, and option values while leaving task text alone', () => {
   const options = (text, opts) => commandCandidates(text, opts).map(item => item.alias);
-  assert.deepEqual(options('/'), ['/goal', '/loop']);
+  assert.deepEqual(options('/'), ['/goal', '/loop', '/research']);
   assert.deepEqual(options('/GO'), ['/goal']);
+  assert.deepEqual(options('/re'), ['/research']);
+  assert.deepEqual(options('/research p'), ['/research pause']);
+  assert.ok(options('/research ').includes('/research setup'));
+  assert.ok(options('/research ').includes('/research finalize'));
   assert.deepEqual(options('/goal p'), ['/goal pause']);
   assert.ok(options('/loop --').includes('/loop --reviewer'));
   assert.deepEqual(options('/goal fix the build'), []);
@@ -251,6 +255,22 @@ test('parseSlashCommand parses /goal and /loop variants, chained flags, and vali
   const badInterval = parseSlashCommand('/loop --every 0m Fix parser');
   assert.equal(badInterval.readyToRun, false);
   assert.ok(badInterval.warning);
+
+  const bareResearch = parseSlashCommand('/research');
+  assert.equal(bareResearch.command, '/research');
+  assert.equal(bareResearch.instant, true);
+  assert.equal(bareResearch.readyToRun, true);
+
+  const researchFinalize = parseSlashCommand('/research finalize research/perf-win');
+  assert.equal(researchFinalize.command, '/research');
+  assert.equal(researchFinalize.instant, true);
+  assert.equal(researchFinalize.tokens[1].flag, 'finalize');
+  assert.equal(researchFinalize.tokens[1].displayValue, 'research/perf-win');
+
+  const researchObj = parseSlashCommand('/research Cut build time by 30%');
+  assert.equal(researchObj.command, '/research');
+  assert.equal(researchObj.instant, false);
+  assert.equal(researchObj.body, 'Cut build time by 30%');
 });
 
 test('renderCommandTokens builds structured pills with clean spacing and escapes untrusted values', () => {
@@ -318,12 +338,12 @@ test('installMentionAutocomplete navigates command options cleanly across header
       return ev;
     };
 
-    // Typing "/" opens menu with header + 2 options
+    // Typing "/" opens menu with header + 3 options
     type('/');
     assert.equal(controller.isOpen(), true);
     assert.equal(menu.classList.contains('is-command-menu'), true);
     assert.equal(menu.querySelectorAll('.command-menu-header').length, 1);
-    assert.equal(menu.querySelectorAll('.mention-option').length, 2);
+    assert.equal(menu.querySelectorAll('.mention-option').length, 3);
     assert.equal(textarea.getAttribute('aria-activedescendant'), 'composer-option-0');
 
     // ArrowDown moves to /loop (header is not counted as an option)

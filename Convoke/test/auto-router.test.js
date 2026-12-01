@@ -400,3 +400,26 @@ test('routeByCategory factors in pacing, preserves large quality gaps, and skips
   const scoped = routeByCategory({ runtimes: scopedRuntimes, catalogs: scopedCatalogs, benchmarks: scopedBenchmarks, text: 'Analyze this complex legal agreement carefully', planUsage: scopedUsage, now });
   assert.deepEqual([scoped.runtimeId, scoped.model], ['cursor-agent', 'grok-4.7']);
 });
+
+test('routeTask routes queued TODOs by complexity and quota pace', async () => {
+  const { routeTask } = await import('../public/model-presets.js');
+  const editors = [{ id: 'codex', enabled: true, capabilities: { projectEdit: true } }, { id: 'claude', enabled: true, capabilities: { projectEdit: true } }, { id: 'cursor-agent', enabled: true, capabilities: { projectEdit: false } }];
+  // A terse task that edits a project is at least Standard work, on an agent that can edit.
+  const short = routeTask({ runtimes: editors, catalogs, benchmarks, title: 'Fix typo', project: true });
+  assert.ok(short.tier >= 1);
+  assert.notEqual(short.runtimeId, 'cursor-agent');
+  assert.equal(short.effort, 'medium');
+  // Notes count toward complexity.
+  const deep = routeTask({ runtimes: editors, catalogs, benchmarks, title: 'Auth cleanup', notes: 'Refactor the session module and explain the trade-offs', project: true });
+  assert.equal(deep.tier, 2);
+  // An agent running far ahead of its quota pace is passed over when another can do the work.
+  const presetCatalogs = { codex: [{ id: 'gpt-sol', label: 'Sol' }], claude: [{ id: 'claude-opus', label: 'Opus' }] };
+  const now = Date.parse('2026-11-12T10:00:00Z');
+  const calm = routeTask({ runtimes: editors, catalogs: presetCatalogs, benchmarks: {}, title: 'Add a settings toggle', project: true, now });
+  assert.deepEqual([calm.runtimeId, calm.label], ['claude', 'Standard']);
+  const hot = [{ runtimeId: 'claude', windows: [{ id: 'five_hour', label: '5-hour', usedPercent: 90, resetsAt: '2026-11-12T14:00:00Z' }] }];
+  const paced = routeTask({ runtimes: editors, catalogs: presetCatalogs, benchmarks: {}, title: 'Add a settings toggle', project: true, planUsage: hot, now });
+  assert.deepEqual([paced.runtimeId, paced.model, paced.effort], ['codex', 'gpt-sol', 'medium']);
+  // Without benchmark scores it falls back to presets; null when nothing can edit.
+  assert.equal(routeTask({ runtimes: editors.map(runtime => ({ ...runtime, enabled: false })), catalogs, benchmarks: {}, title: 'x', project: true }), null);
+});
