@@ -1,14 +1,15 @@
 export function renderAntigravitySettings(parent, request, { installed = false, onChanged = () => {} } = {}) {
   const panel = document.createElement('div'); panel.className = 'antigravity-setup'; parent.append(panel);
   const add = (tag, text = '', target = panel) => { const element = document.createElement(tag); element.textContent = text; target.append(element); return element; };
-  add('p', 'Uses Google’s official Antigravity ACP agent with a separate Convoke sign-in. The Antigravity desktop app and Gemini CLI do not sign in this provider.');
+  add('p', 'Uses Google’s official Antigravity CLI over ACP, with the same settings, customizations and sign-in as agy in a terminal. Signing out here also signs that CLI out.');
   const message = add('p', 'Checking Antigravity setup…'); message.setAttribute('role', 'status'); message.setAttribute('aria-live', 'polite');
   const methodLabel = add('label', 'Sign-in method'); methodLabel.className = 'settings-field';
   const method = add('select', '', methodLabel);
   for (const [id, name] of [['oauth-personal', 'Google account'], ['oauth-business', 'Gemini Enterprise'], ['gemini-api-key', 'Gemini API key'], ['agent-platform', 'Agent Platform / Vertex AI']]) { const option = add('option', name, method); option.value = id; }
   const field = (label, type = 'text') => { const wrapper = add('label', label); wrapper.className = 'settings-field'; const input = add('input', '', wrapper); input.type = type; input.autocomplete = 'off'; input.maxLength = type === 'password' ? 4096 : 150; return { wrapper, input }; };
   const project = field('GCP project'), location = field('GCP location'), apiKey = field('API key', 'password');
-  const keyHint = add('small', 'Keys are stored only on this computer and never returned to the browser.');
+  const keyHint = add('small', 'Keys are stored only on this computer and never returned to the browser. Convoke sets "modelProvider": "gemini" in the Antigravity CLI settings.');
+  const adcHint = add('small', 'Uses Application Default Credentials. Run gcloud auth application-default login first.');
   const actions = add('div'); actions.className = 'antigravity-actions';
   const button = text => { const element = add('button', text, actions); element.type = 'button'; element.className = 'secondary-button'; return element; };
   const save = button('Save sign-in settings'), install = button('Install or update ACP runtime'), connect = button('Sign in'), refresh = button('Refresh models'), logout = button('Sign out'), cancel = button('Cancel setup');
@@ -21,8 +22,9 @@ export function renderAntigravitySettings(parent, request, { installed = false, 
   const busy = () => ['installing', 'connecting', 'waiting', 'verifying'].includes(state?.phase);
   function fields() {
     project.wrapper.hidden = location.wrapper.hidden = !['oauth-business', 'agent-platform'].includes(method.value);
-    apiKey.wrapper.hidden = !['gemini-api-key', 'agent-platform'].includes(method.value);
+    apiKey.wrapper.hidden = method.value !== 'gemini-api-key';
     keyHint.hidden = apiKey.wrapper.hidden;
+    adcHint.hidden = method.value !== 'agent-platform';
     connect.textContent = ['oauth-personal', 'oauth-business'].includes(method.value) ? 'Sign in with Google' : 'Connect';
   }
   method.onchange = fields;

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, writeFile, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, writeFile, rename, rm, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
@@ -56,55 +56,58 @@ export function parseAuthorizationUrl(value, codeLogin = false) {
   return { authorizationUrl: url.href, redirectUri, state };
 }
 
-function nativeArguments(root) {
-  return ['acp', '--gemini-dir', path.join(root, 'profile'), '--app-data-dir', 'antigravity-acp', '--include-default-customizations=false', '--sandbox'];
+// Only documented `agy acp` flags: the runtime uses the same settings, customizations and sign-in as the
+// Antigravity CLI in a terminal.
+function nativeArguments() {
+  return ['acp', '--sandbox'];
 }
 
 // The runtime keeps its Google sign-in in its own documented store (the OS keyring); Convoke does not
 // imitate a remote session or redirect credential storage.
 function configureNativeEnvironment(env) {
-  env.AGY_CLI_DISABLE_AUTO_UPDATE = '1';
+  env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
 }
 
-// A sign-in link from the runtime: printed directly, or passed to Convoke's BROWSER helper.
+// `agy acp --login` prints the Google sign-in link on its own line.
 export function loginUrl(line) {
-  const text = line.trim(), helper = text.match(/__CONVOKE_AUTH_URL__(".*")/);
-  if (helper) { try { return JSON.parse(helper[1]); } catch { return null; } }
-  return text.match(/^https:\/\/accounts\.google\.com\/\S+$/)?.[0] || null;
+  return line.trim().match(/^https:\/\/accounts\.google\.com\/\S+$/)?.[0] || null;
 }
 
-// Each Convoke installation has its own Google profile; never use IDE/CLI tokens.
-export async function prepareProfile(root, auth, env = process.env) {
-  const profile = path.join(root, 'profile'), directory = path.join(profile, 'antigravity-acp');
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await writeFile(path.join(directory, 'settings.json'), JSON.stringify({ auth: { type: auth.method }, ...(auth.project || auth.location ? { gcp: { project: auth.project, location: auth.location } } : {}) }), { mode: 0o600 });
-  const removed = /^(GEMINI_HOME|GEMINI_API_KEY|GEMINI_CLI_.*|GOOGLE_.*|GCLOUD_PROJECT|CLOUDSDK_CORE_PROJECT|AGY_ACP_.*|ANTIGRAVITY_HARNESS_PATH|BROWSER|ELECTRON_RUN_AS_NODE|CLAUDECODE|CHROME_CRASHPAD_PIPE_NAME)$/i;
+export const cliSettingsFile = () => path.join(os.homedir(), '.gemini', 'antigravity-cli', 'settings.json');
+
+// Applies the selected sign-in method to the CLI's documented settings: `modelProvider: "gemini"` turns on
+// GEMINI_API_KEY, and `gcp` holds the Gemini Enterprise project. Other settings are kept as they are.
+export async function applyCliSettings(file, auth) {
+  let settings = {};
+  try { settings = JSON.parse(await readFile(file, 'utf8')); }
+  catch (error) { if (error.code !== 'ENOENT') throw new Error(`Could not read the Antigravity CLI settings at ${file}. Fix or remove the file, then retry.`); }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error(`The Antigravity CLI settings at ${file} are not a JSON object. Fix or remove the file, then retry.`);
+  const next = { ...settings };
+  if (auth.method === 'gemini-api-key') next.modelProvider = 'gemini';
+  else if (next.modelProvider === 'gemini') delete next.modelProvider;
+  if (auth.method === 'oauth-business') next.gcp = { ...(settings.gcp && typeof settings.gcp === 'object' ? settings.gcp : {}), project: auth.project, location: auth.location };
+  if (JSON.stringify(next) === JSON.stringify(settings)) return;
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.convoke-${randomUUID()}`;
+  await writeFile(temporary, JSON.stringify(next, null, 2) + '\n', { mode: 0o600 });
+  await rename(temporary, file);
+}
+
+// The runtime's environment carries only the selected method's documented credentials; ambient Google
+// credentials are removed so they cannot override it.
+export function runtimeEnvironment(auth, env = process.env) {
+  if (auth.method === 'agent-platform' && (!auth.project || !auth.location)) throw new Error('Agent Platform needs a GCP project and location. Update the sign-in settings.');
+  const removed = /^(GEMINI_API_KEY|GEMINI_CLI_.*|GOOGLE_.*|GCLOUD_PROJECT|CLOUDSDK_CORE_PROJECT|AGY_ACP_.*|AGY_ADC_AUTH|ANTIGRAVITY_HARNESS_PATH|ELECTRON_RUN_AS_NODE|CLAUDECODE|CHROME_CRASHPAD_PIPE_NAME)$/i;
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !removed.test(key)));
   if (auth.method === 'gemini-api-key' && auth.apiKey) childEnv.GEMINI_API_KEY = auth.apiKey;
   if (auth.method === 'agent-platform') {
-    if (auth.apiKey) childEnv.GOOGLE_API_KEY = auth.apiKey;
-    else if (env.GOOGLE_APPLICATION_CREDENTIALS) childEnv.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
+    Object.assign(childEnv, { GOOGLE_CLOUD_PROJECT: auth.project, GOOGLE_CLOUD_LOCATION: auth.location });
+    if (env.GOOGLE_APPLICATION_CREDENTIALS) childEnv.GOOGLE_APPLICATION_CREDENTIALS = env.GOOGLE_APPLICATION_CREDENTIALS;
   }
-  const quote = value => `'${value.replaceAll("'", `'"'"'`)}'`;
-  const executable = process.execPath.replaceAll('\\', '/');
-  const helper = "process.stderr.on('error',()=>process.exit(0)).write('__CONVOKE_AUTH_URL__'+JSON.stringify(process.argv[1])+'\\n',()=>process.exit(0))";
-  const browser = [executable, '-e', helper, '--', '%s'].map(quote).join(' ');
-  if (browser.includes(process.platform === 'win32' ? ';' : ':') || /[\r\n\0]/.test(executable) || executable.includes('%s')) throw new Error('This Node runtime path cannot suppress Antigravity browser launches safely.');
-  const result = { ...childEnv, GEMINI_HOME: profile, PYTHONUNBUFFERED: '1', ELECTRON_RUN_AS_NODE: '1', BROWSER: browser, NO_COLOR: '1' };
-  // Confirm Electron-as-Node also works in packaged builds before starting OAuth.
-  await new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ['-e', helper, '--', 'convoke-preflight'], { env: result, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let output = '', stdout = '';
-    const timer = setTimeout(() => { child.kill(); reject(new Error('Antigravity browser helper timed out.')); }, 10000);
-    child.stdout.on('data', data => { stdout = (stdout + data).slice(0, 1000); });
-    child.stderr.on('data', data => { output = (output + data).slice(0, 1000); });
-    child.once('error', () => { clearTimeout(timer); reject(new Error('Antigravity browser helper could not start.')); });
-    child.once('close', code => { clearTimeout(timer); if (code === 0 && !stdout && output === '__CONVOKE_AUTH_URL__"convoke-preflight"\n') resolve(); else reject(new Error('Antigravity browser suppression could not be verified.')); });
-  });
-  return result;
+  return { ...childEnv, PYTHONUNBUFFERED: '1', NO_COLOR: '1' };
 }
 
-export function createAntigravity({ root = antigravityRoot(), env = process.env, fetchImpl = fetch, openAcpImpl = openAcp, installImpl = installAntigravity, timeoutMs = 180000 } = {}) {
+export function createAntigravity({ root = antigravityRoot(), settingsFile = cliSettingsFile(), env = process.env, fetchImpl = fetch, openAcpImpl = openAcp, installImpl = installAntigravity, timeoutMs = 180000 } = {}) {
   let status = { phase: 'idle', message: 'Install Antigravity ACP, then sign in with your Google account.', models: [], currentModel: null, authorizationUrl: null };
   let operation, authorization;
   let auth = { method: 'oauth-personal', project: '', location: '', apiKey: '' };
@@ -127,11 +130,11 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
   async function nativeLogin(installed, signal) {
     const cwd = await mkdtemp(path.join(os.tmpdir(), 'convoke-agy-login-'));
     try {
-      const childEnv = await prepareProfile(root, auth, env);
+      const childEnv = runtimeEnvironment(auth, env);
       configureNativeEnvironment(childEnv);
       signal.throwIfAborted();
       await new Promise((resolve, reject) => {
-        const child = spawn(installed.executablePath, [...nativeArguments(root), '--login'], { cwd, env: childEnv, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        const child = spawn(installed.executablePath, [...nativeArguments(), '--login'], { cwd, env: childEnv, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
         child.stdin.on('error', reject);
         child.once('error', reject);
         child.once('close', code => code === 0 ? resolve() : reject(new Error('Google sign-in failed. Start a new sign-in and enter the code from the Antigravity page.')));
@@ -159,7 +162,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     const cwd = directory || await mkdtemp(path.join(os.tmpdir(), 'convoke-acp-'));
     let rpc, owned;
     try {
-      const childEnv = await prepareProfile(root, auth, env);
+      const childEnv = runtimeEnvironment(auth, env);
       if (installed.native) configureNativeEnvironment(childEnv);
       else {
         const harness = path.join(path.dirname(installed.executablePath), harnessFilename());
@@ -167,7 +170,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         childEnv.ANTIGRAVITY_HARNESS_PATH = harness;
       }
       Object.assign(childEnv, process.platform === 'win32' ? { TEMP: cwd, TMP: cwd } : { TMPDIR: cwd });
-      rpc = openAcpImpl({ executablePath: installed.executablePath, args: installed.native ? nativeArguments(root) : process.platform === 'linux' ? ['--uid='] : [], cwd, env: childEnv, signal, timeoutMs: deadline, onUpdate,
+      rpc = openAcpImpl({ executablePath: installed.executablePath, args: installed.native ? nativeArguments() : process.platform === 'linux' ? ['--uid='] : [], cwd, env: childEnv, signal, timeoutMs: deadline, onUpdate,
         onAuthorizationUrl: interactive ? value => {
           const next = parseAuthorizationUrl(value);
           if (authorization && authorization.authorizationUrl !== next.authorizationUrl) throw new Error('Google started more than one sign-in request. Retry sign-in.');
@@ -246,14 +249,14 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       await loaded;
       if (operation || connections.size) throw new Error('Wait for Antigravity work to finish before changing its sign-in method.');
       if (!AUTH_METHODS.includes(value.method) || ![value.project || '', value.location || ''].every(text => typeof text === 'string' && /^[\w.:-]{0,150}$/.test(text)) || (value.apiKey !== undefined && (typeof value.apiKey !== 'string' || /[\r\n\0]/.test(value.apiKey) || value.apiKey.length > 4096))) throw new Error('Invalid Antigravity sign-in settings.');
-      const next = { method: value.method, project: value.project || '', location: value.location || '', apiKey: value.apiKey === undefined ? auth.method === value.method ? auth.apiKey : '' : value.apiKey };
+      const next = { method: value.method, project: value.project || '', location: value.location || '', apiKey: value.method !== 'gemini-api-key' ? '' : value.apiKey === undefined ? auth.method === value.method ? auth.apiKey : '' : value.apiKey };
       if (next.method === 'oauth-business' && (!next.project || !next.location)) throw new Error('Gemini Enterprise needs a GCP project and location.');
       if (next.method === 'gemini-api-key' && !next.apiKey) throw new Error('Enter a Gemini API key.');
-      if (next.method === 'agent-platform' && !next.apiKey && (!next.project || !next.location)) throw new Error('Agent Platform needs an API key, or a GCP project and location with Application Default Credentials.');
+      if (next.method === 'agent-platform' && (!next.project || !next.location)) throw new Error('Agent Platform needs a GCP project and location, with Application Default Credentials.');
+      await applyCliSettings(settingsFile, next);
       await mkdir(root, { recursive: true, mode: 0o700 });
       const temporary = path.join(root, `auth-${randomUUID()}.json`);
       await writeFile(temporary, JSON.stringify(next), { mode: 0o600 });
-      const { rename } = await import('node:fs/promises');
       await rename(temporary, path.join(root, 'auth.json'));
       auth = next;
       status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Sign-in settings saved. Connect to verify access.' };
@@ -262,6 +265,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
       startTask('connecting', async signal => {
         await loaded;
         const installed = await resolveRuntime(runtime);
+        await applyCliSettings(settingsFile, auth);
         if (installed.native && auth.method === 'oauth-personal') {
           await nativeLogin(installed, AbortSignal.any([signal, AbortSignal.timeout(5 * 60000)]));
           authorization = null;

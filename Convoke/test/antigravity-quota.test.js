@@ -32,7 +32,7 @@ test('Antigravity probes only a stable supported CLI and reads both quota pools'
   const calls = [];
   const report = await readAntigravityCliUsage({ runtime, env: { ELECTRON_RUN_AS_NODE: '1' }, execFileImpl: async (file, args, options) => {
     assert.equal(file, runtime.executablePath);
-    assert.equal(options.env.AGY_CLI_DISABLE_AUTO_UPDATE, '1');
+    assert.equal(options.env.AGY_CLI_DISABLE_AUTO_UPDATE, 'true');
     assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
     calls.push(args);
     return { stdout: calls.length === 1 ? '1.1.11\r\n' : JSON.stringify(quota) };
