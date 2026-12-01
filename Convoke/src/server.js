@@ -25,6 +25,7 @@ import { fileURLToPath } from 'node:url';
 import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation, titleFromMessage } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext, RICH_FORMATTING } from './providers.js';
 import { activeMessages, responseVersions, withResponseVersions } from '../public/response-versions.js';
+import { normalizeAttentionInbox } from '../public/attention-inbox.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
 import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, readNoveltyClaim, appendDiscussionDecision } from './discussion.js';
@@ -161,6 +162,7 @@ function responseState(store, env, { folderPicker = false, desktopAvatars = fals
     projectTasks: store.data.projectTasks || [],
     taskAgentPolicy: normalizeTaskAgentPolicy(store.data.taskAgentPolicy),
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
+    attentionInbox: normalizeAttentionInbox(store.data.attentionInbox),
     capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, providers: PROVIDER_CAPABILITIES, folderPicker, desktopAvatars },
   };
 }
@@ -1275,6 +1277,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         pushState();
         return respond(res, 200, { taskAgentPolicy: storage.data.taskAgentPolicy, state: getState() });
+      }
+      if (req.method === 'PUT' && pathname === '/api/attention-inbox') {
+        const body = await readBody(req);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Attention inbox settings must be an object.');
+        storage.data.attentionInbox = normalizeAttentionInbox(body);
+        storage.save();
+        return respond(res, 200, { attentionInbox: storage.data.attentionInbox });
       }
       if (req.method === 'PUT' && pathname === '/api/settings/layout') {
         const { leftCollapsed, rightCollapsed, rightWidth, leftWidth } = await readBody(req);
