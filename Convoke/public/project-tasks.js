@@ -311,7 +311,9 @@ function renderTaskEditor(task, status, peerTasks, availableAgents, callbacks) {
   const runtimeField = child(controls, 'label', 'task-editor-field');
   child(runtimeField, 'span', '', 'Agent');
   const runtimeSelect = child(runtimeField, 'select');
-  child(runtimeSelect, 'option', '', 'Auto').value = 'auto';
+  const autoOption = child(runtimeSelect, 'option', '', 'Auto (by complexity & pace)');
+  autoOption.value = 'auto';
+  autoOption.title = 'Picks the agent, model, and thinking level from the task text and how each plan is pacing against its quota.';
   for (const id of Object.keys(AGENT_NAMES)) {
     const enabled = availableAgents.includes(id);
     const opt = child(runtimeSelect, 'option', '', `${AGENT_NAMES[id]}${enabled ? '' : ' (off)'}`);

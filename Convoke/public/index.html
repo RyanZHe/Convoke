@@ -225,6 +225,7 @@
         <div id="approvals" class="approvals" role="region" aria-label="Requests waiting for your approval" aria-live="assertive" hidden></div>
         <div id="queueTray" class="queue-tray" role="list" aria-label="Queued messages" hidden></div>
         <div id="operationState" class="operation-state" hidden><span id="operationText"></span><span id="operationElapsed" class="operation-elapsed" hidden></span><button id="stopRun" type="button" class="stop-button">Stop</button></div>
+        <div id="researchStrip" class="research-strip" role="region" aria-label="Active autoresearch session" hidden></div>
         <div class="composer">
           <div id="mentionMenu" class="mention-menu" role="listbox" aria-label="Mention an agent" hidden></div>
           <div class="compose-top"><span class="composer-label sr-only">Send with</span><div class="mode-switch" id="modeSwitch">
@@ -293,7 +294,7 @@
     <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-controls="sidebar" aria-label="Resize left panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
     <aside class="inspector" id="inspector">
       <div class="inspector-resizer" id="inspectorResizer" role="separator" aria-orientation="vertical" aria-controls="inspector" aria-label="Resize right panel" tabindex="0" title="Drag to resize. Double-click to reset."></div>
-      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabTasks" class="inspector-tab" aria-selected="false" aria-controls="inspectorTasks" hidden>Tasks</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff" hidden>Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
+      <div class="inspector-heading"><div class="inspector-tabs" role="tablist" aria-label="Right panel view"><button type="button" role="tab" id="inspectorTabWorkspace" class="inspector-tab" aria-selected="true" aria-controls="inspectorWorkspace">Workspace</button><button type="button" role="tab" id="inspectorTabTasks" class="inspector-tab" aria-selected="false" aria-controls="inspectorTasks" hidden>Tasks</button><button type="button" role="tab" id="inspectorTabResearch" class="inspector-tab" aria-selected="false" aria-controls="inspectorResearch" hidden>Experiments</button><button type="button" role="tab" id="inspectorTabDiff" class="inspector-tab" aria-selected="false" aria-controls="inspectorDiff" hidden>Git diff</button><button type="button" role="tab" id="inspectorTabPreview" class="inspector-tab" aria-selected="false" aria-controls="inspectorPreview" hidden>Preview</button></div></div>
       <div class="inspector-view" id="inspectorWorkspace" role="tabpanel" aria-labelledby="inspectorTabWorkspace">
         <section class="inspector-section"><h2>Tokens &amp; cost &middot; all time</h2><div id="conversationTokenUsage" class="conversation-token-usage"></div></section>
         <div class="inspector-scroll">
@@ -320,6 +321,7 @@
         </details>
       </div>
       <div class="inspector-view tasks-inspector-view" id="inspectorTasks" role="tabpanel" aria-labelledby="inspectorTabTasks" hidden></div>
+      <div class="inspector-view research-inspector-view" id="inspectorResearch" role="tabpanel" aria-labelledby="inspectorTabResearch" hidden></div>
       <div class="inspector-view diff-view" id="inspectorDiff" role="tabpanel" aria-labelledby="inspectorTabDiff" hidden>
         <div class="diff-toolbar"><div class="diff-summary" id="diffSummary" aria-live="polite"></div><button type="button" id="refreshDiff" class="secondary-button">Refresh</button></div>
         <div class="diff-body" id="diffBody"></div>
@@ -409,6 +411,89 @@
 <dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. </p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerName"><div class="image-viewer-body"><div class="image-viewer-bar"><span id="imageViewerName"></span><button id="closeImageViewer" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><img id="imageViewerImage" alt="" /></div></dialog>
   <dialog id="editPromptDialog" aria-labelledby="editPromptTitle"><form id="editPromptForm" class="room-form"><div class="dialog-header"><h2 id="editPromptTitle">Edit prompt</h2><button id="closeEditPrompt" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help" id="editPromptHelp">Resend with the original agent settings. This prompt and later replies will be replaced; the current conversation is saved as a separate chat. Project changes already made are kept.</p><label class="form-label" for="editPromptBody">Prompt</label><textarea id="editPromptBody" rows="8" maxlength="200000" required aria-describedby="editPromptHelp"></textarea><div class="dialog-actions"><button id="cancelEditPrompt" type="button" class="secondary-button">Cancel</button><button type="submit" class="send-button">Save &amp; resend</button></div></form></dialog>
+  <dialog id="researchDialog" class="research-dialog" aria-labelledby="researchDialogTitle">
+    <form id="researchForm" class="room-form">
+      <div class="dialog-header">
+        <h2 id="researchDialogTitle">Start /research experiment</h2>
+        <button id="closeResearchDialog" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <p class="dialog-help">Runs an autonomous edit → benchmark → keep/revert loop in an <strong>isolated Git worktree</strong> with a <code>.auto/</code> ledger. Your main working tree stays untouched.</p>
+      <div id="researchPrereqWarning" class="research-prereq-warning" hidden>
+        <span id="researchPrereqText">Attach a Git repository with edit permissions first.</span>
+        <button type="button" id="researchAttachProject" class="secondary-button">Project folder…</button>
+      </div>
+      <label class="form-label" for="researchObjective">Objective</label>
+      <textarea id="researchObjective" rows="3" maxlength="10000" placeholder="e.g. Reduce parser benchmark latency without changing public behavior" required></textarea>
+      <label class="form-label" for="researchBenchmark">Benchmark command</label>
+      <input id="researchBenchmark" class="mono-input" maxlength="2000" placeholder="e.g. node bench.js  (prints METRIC 142.5 or a final number)" autocomplete="off" spellcheck="false" required />
+      <div class="research-form-row">
+        <div class="research-form-col">
+          <label class="form-label" for="researchMetricName">Metric name</label>
+          <input id="researchMetricName" maxlength="80" placeholder="runtime" value="metric" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="research-form-col">
+          <label class="form-label" for="researchMetricUnit">Unit <span class="field-optional">(optional)</span></label>
+          <input id="researchMetricUnit" maxlength="24" placeholder="ms, kb, %" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="research-form-col">
+          <span class="form-label" id="researchDirectionLabel">Goal</span>
+          <div class="speed-tabs" role="group" aria-labelledby="researchDirectionLabel">
+            <button type="button" class="speed-tab" id="researchDirLower" data-direction="lower" aria-pressed="true">Lower ↓</button>
+            <button type="button" class="speed-tab" id="researchDirHigher" data-direction="higher" aria-pressed="false">Higher ↑</button>
+          </div>
+        </div>
+      </div>
+      <label class="form-label" for="researchChecks">Correctness checks command <span class="field-optional">(optional · reverts on failure)</span></label>
+      <input id="researchChecks" class="mono-input" maxlength="2000" placeholder="e.g. npm test" autocomplete="off" spellcheck="false" />
+      <details class="research-advanced">
+        <summary>Advanced options (regex, scope, limits)</summary>
+        <div class="research-advanced-body">
+          <label class="form-label" for="researchPattern">Metric regex <span class="field-optional">(optional · capture group 1)</span></label>
+          <input id="researchPattern" class="mono-input" maxlength="200" placeholder="e.g. elapsed:\s*([0-9.]+)\s*ms" autocomplete="off" spellcheck="false" />
+          <label class="form-label" for="researchTargetFiles">Target files / scope <span class="field-optional">(optional)</span></label>
+          <input id="researchTargetFiles" maxlength="1000" placeholder="e.g. src/parser.js, src/lexer.js" autocomplete="off" spellcheck="false" />
+          <div class="research-form-row">
+            <div class="research-form-col">
+              <label class="form-label" for="researchMaxRuns">Max runs</label>
+              <input id="researchMaxRuns" type="number" min="1" max="500" value="25" />
+            </div>
+            <div class="research-form-col">
+              <label class="form-label" for="researchTokenBudget">Token budget <span class="field-optional">(optional)</span></label>
+              <input id="researchTokenBudget" type="number" min="1000" step="1000" placeholder="e.g. 100000" />
+            </div>
+            <div class="research-form-col">
+              <label class="form-label" for="researchTimeout">Timeout (sec)</label>
+              <input id="researchTimeout" type="number" min="5" max="1800" value="120" />
+            </div>
+          </div>
+        </div>
+      </details>
+      <div class="dialog-actions">
+        <button type="button" id="cancelResearchDialog" class="secondary-button">Cancel</button>
+        <button type="submit" id="startResearchSubmit" class="send-button">Run baseline &amp; start</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="researchFinalizeDialog" aria-labelledby="researchFinalizeTitle">
+    <form id="researchFinalizeForm" class="room-form">
+      <div class="dialog-header">
+        <h2 id="researchFinalizeTitle">Finalize research branch</h2>
+        <button id="closeResearchFinalize" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+      </div>
+      <p class="dialog-help">Export all kept experiment wins onto a clean branch from the base commit, with no <code>.auto/</code> session files.</p>
+      <label class="form-label" for="researchBranchName">Branch name <span class="field-optional">(optional)</span></label>
+      <input id="researchBranchName" class="mono-input" maxlength="255" placeholder="research/my-optimization" autocomplete="off" spellcheck="false" />
+      <span class="form-label" id="researchFinalizeModeLabel">History style</span>
+      <div class="speed-tabs" role="group" aria-labelledby="researchFinalizeModeLabel">
+        <button type="button" class="speed-tab" id="researchModeSquash" data-mode="squash" aria-pressed="true">Single clean commit</button>
+        <button type="button" class="speed-tab" id="researchModeCommits" data-mode="commits" aria-pressed="false">Keep experiment commits</button>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="cancelResearchFinalize" class="secondary-button">Cancel</button>
+        <button type="submit" id="confirmResearchFinalize" class="send-button">Create branch</button>
+      </div>
+    </form>
+  </dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
     <button id="newProjectChat" type="button" role="menuitem" tabindex="-1" hidden>New chat in this project</button>

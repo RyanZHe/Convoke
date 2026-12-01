@@ -5,7 +5,7 @@ import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usa
 import { renderContextMeter } from './context-meter.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
-import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory } from './model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory, routeTask } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { mountSvgMarkup } from './inline-visuals.js';
@@ -22,6 +22,7 @@ import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification } from './attention-inbox.js';
+import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -333,7 +334,7 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
 };
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 // Right panel views: workspace summary, project tasks, or the project folder's uncommitted Git changes.
-let preferredInspectorTab = ['workspace', 'tasks', 'diff'].includes(localStorage.getItem('convoke-inspector-tab'))
+let preferredInspectorTab = ['workspace', 'tasks', 'research', 'diff'].includes(localStorage.getItem('convoke-inspector-tab'))
   ? localStorage.getItem('convoke-inspector-tab')
   : 'workspace';
 let inspectorTab = 'workspace';
@@ -342,25 +343,38 @@ let diffKey = '';
 let diffGeneration = 0;
 let diffPoll = null;
 const DIFF_POLL_MS = 5000;
+let researchDiffSha = '';
+let researchDiffText = '';
+let researchDiffLoading = false;
+let researchDirection = 'lower';
+let researchFinalizeMode = 'squash';
 // The Preview tab exists only while an HTML or SVG code block is open in it.
 const INSPECTOR_TABS = {
   workspace: ['inspectorTabWorkspace', 'inspectorWorkspace'],
   tasks: ['inspectorTabTasks', 'inspectorTasks'],
+  research: ['inspectorTabResearch', 'inspectorResearch'],
   diff: ['inspectorTabDiff', 'inspectorDiff'],
   preview: ['inspectorTabPreview', 'inspectorPreview'],
 };
 const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
-function renderInspectorTabs(diffAvailable, expanded, tasksAvailable = currentTasksAvailable()) {
+function currentResearchAvailable() {
+  return Boolean(room()?.research);
+}
+function renderInspectorTabs(diffAvailable, expanded, tasksAvailable = currentTasksAvailable(), researchAvailable = currentResearchAvailable()) {
   const diffTab = $('inspectorTabDiff');
   const tasksTab = $('inspectorTabTasks');
+  const researchTab = $('inspectorTabResearch');
   const moveFocus = expanded && (
     (!diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement))) ||
-    (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement)))
+    (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement))) ||
+    (!researchAvailable && (researchTab === document.activeElement || $('inspectorResearch').contains(document.activeElement)))
   );
   diffTab.hidden = !diffAvailable;
   tasksTab.hidden = !tasksAvailable;
+  researchTab.hidden = !researchAvailable;
   if (inspectorTab !== 'preview' || $('inspectorTabPreview').hidden) {
-    if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
+    if (preferredInspectorTab === 'research' && researchAvailable) inspectorTab = 'research';
+    else if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
     else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
     else inspectorTab = 'workspace';
   }
@@ -382,6 +396,7 @@ function setInspectorTab(tab) {
   diffKey = '';
   syncDiff();
   if (tab === 'tasks') renderTasksInspectorView();
+  if (tab === 'research') renderResearchViews();
 }
 for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
   $(id).onclick = () => setInspectorTab(name);
@@ -3036,13 +3051,14 @@ function render() {
     child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren();
     $('linkedTaskBanner').hidden = true;
+    renderResearchViews();
     renderQueueTray();
     renderReplyBanner();
     syncThreadFindVisibility();
     terminalDrawer.sync();
     return;
   }
-  renderModes(); renderInspector(); renderMessages(); renderLinkedTaskBanner();
+  renderModes(); renderInspector(); renderMessages(); renderLinkedTaskBanner(); renderResearchViews();
   terminalDrawer.sync();
   renderQueueTray();
   renderReplyBanner();
@@ -3348,6 +3364,7 @@ function syncRoomControls(conversationId) {
   syncOperationState();
   syncSendButton();
   renderQueueTray();
+  renderResearchViews();
   renderMessages({ preserveScroll: true });
 }
 $('modeSwitch').addEventListener('click', event => {
@@ -4152,6 +4169,43 @@ $('composerForm').addEventListener('submit', async event => {
       if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
       render();
     } catch (error) { toast(error.message); }
+    return;
+  }
+  if (currentMode === 'ask' && !attachments && /^\/research(?:\s|$)/i.test(body)) {
+    const arg = body.slice(9).trim();
+    const lowerArg = arg.toLowerCase();
+    if (lowerArg === 'dashboard') {
+      if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+      if (!selected.research) {
+        openResearchSetup('');
+      } else {
+        openResearchDashboard();
+      }
+      return;
+    }
+    if (lowerArg === 'setup' || (!arg && !selected.research)) {
+      if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+      openResearchSetup('');
+      return;
+    }
+    if (lowerArg === 'finalize') {
+      if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+      openResearchFinalize();
+      return;
+    }
+    if (/^(?:status|pause|resume|clear|finalize\s+\S+)?$/i.test(arg)) {
+      if (selected.draft) { toast('Start a conversation and attach a Git repository first.', { tone: 'error' }); return; }
+      try {
+        await request(`/api/conversations/${selected.id}/messages`, { method: 'POST', body: JSON.stringify({ mode: 'ask', body }) });
+        if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+        if (lowerArg === 'clear') { researchDiffSha = ''; researchDiffText = ''; }
+        render();
+        if (!arg && room()?.research) openResearchDashboard();
+      } catch (error) { toast(error.message, { tone: 'error' }); }
+      return;
+    }
+    if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+    openResearchSetup(arg);
     return;
   }
   if (roomBusy(selected.id) && canInterject(selected.id)) {
@@ -5329,7 +5383,7 @@ function syncDraftCommand() {
   hint.classList.toggle('is-warning', Boolean(parsed.warning));
   const runBtn = $('commandDraftRun');
   const selected = room();
-  const canRunNow = Boolean(parsed.instant && parsed.readyToRun && !parsed.warning && selected && !selected.archivedAt && (parsed.command === '/goal' || !roomBusy(selected.id)));
+  const canRunNow = Boolean(parsed.instant && parsed.readyToRun && !parsed.warning && selected && !selected.archivedAt && (parsed.command === '/goal' || parsed.command === '/research' || !roomBusy(selected.id)));
   runBtn.hidden = !canRunNow;
 }
 $('commandDraftRun')?.addEventListener('click', () => {
@@ -6005,6 +6059,25 @@ async function addSelectionToTodo(text, messageId) {
   });
 }
 
+// Auto for a queued TODO: route on the task's complexity and each plan's quota pace. Waits briefly for
+// plan usage when none is loaded yet; routing still works on benchmarks or presets without it.
+async function routeQueuedTask(task, project) {
+  if (!planUsage.length) await Promise.race([loadPlanUsage(), new Promise(resolve => setTimeout(resolve, 2500))]).catch(() => {});
+  return routeTask({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, title: task.title, notes: task.notes, project: Boolean(project), planUsage });
+}
+// Follow-ups in the task's chat keep the agent, model, and thinking level Auto chose.
+function rememberRoutedAgent(roomId, routed) {
+  chatRuntimeSelections[roomId] = routed.runtimeId;
+  localStorage.setItem('convoke-chat-runtimes-by-chat', JSON.stringify(chatRuntimeSelections));
+  if (room()?.id === roomId) { chatRuntimeId = routed.runtimeId; $('chatRuntime').value = routed.runtimeId; }
+  chatModelSelections[roomId] = { ...chatModelSelections[roomId], [routed.runtimeId]: routed.model || '' };
+  localStorage.setItem('convoke-chat-models-by-chat', JSON.stringify(chatModelSelections));
+  if (routed.effort && THINKING_LEVELS[routed.runtimeId]?.includes(routed.effort)) {
+    chatEffortSelections[roomId] = { ...chatEffortSelections[roomId], [routed.runtimeId]: routed.effort };
+    localStorage.setItem('convoke-chat-efforts', JSON.stringify(chatEffortSelections));
+  }
+}
+
 async function dispatchProjectTask(task) {
   try {
     const result = await request(`/api/tasks/${encodeURIComponent(task.id)}/dispatch`, {
@@ -6015,7 +6088,19 @@ async function dispatchProjectTask(task) {
     tasksInspectorKey = '';
     setRoom(result.room.id);
 
-    const { mode, body, worktrees, runtimeId = 'auto', agents = [] } = result.dispatch;
+    const { mode, body, worktrees, agents = [] } = result.dispatch;
+    let { runtimeId = 'auto' } = result.dispatch;
+    let agentSettings = {};
+    if (runtimeId === 'auto' && mode === 'ask') {
+      const routed = await routeQueuedTask(task, result.room.project);
+      if (routed) {
+        runtimeId = routed.runtimeId;
+        agentSettings = { model: routed.model || '', effort: THINKING_LEVELS[routed.runtimeId]?.includes(routed.effort) ? routed.effort : '' };
+        rememberRoutedAgent(result.room.id, routed);
+        const level = MODEL_PRESETS[routed.tier]?.label;
+        toast(`Auto picked ${[chatRuntimeNames[runtimeId], agentSettings.model ? modelName(runtimeId, agentSettings.model) : '', [routed.category ? routed.label : '', level].filter(Boolean).join(', ')].filter(Boolean).join(' · ')}${routed.pacing?.difference != null ? ` (${Math.round(Math.abs(routed.pacing.difference))}% ${routed.pacing.difference > 0 ? 'above' : 'below'} quota pace)` : ''}`);
+      }
+    }
     currentMode = mode;
     renderModes();
     renderInspector();
@@ -6024,7 +6109,7 @@ async function dispatchProjectTask(task) {
       try {
         await request(`/api/conversations/${encodeURIComponent(result.room.id)}/messages`, {
           method: 'POST',
-          body: JSON.stringify({ mode: 'ask', body, runtimeId }),
+          body: JSON.stringify({ mode: 'ask', body, runtimeId, ...agentSettings }),
         });
         render();
       } catch (error) {
@@ -6087,7 +6172,7 @@ async function dispatchProjectTask(task) {
     }
 
     const working = mode === 'ask' && Boolean(result.room.project);
-    const payload = { ...(worktrees ? { worktrees } : {}), body, mode, runtimeId };
+    const payload = { ...(worktrees ? { worktrees } : {}), body, mode, runtimeId, ...agentSettings };
     await runPromptRequest(result.room.id, `/api/conversations/${result.room.id}/messages`, payload, {
       working,
       label: runLabelFor(mode, working, result.room, runtimeId),
@@ -6097,3 +6182,246 @@ async function dispatchProjectTask(task) {
     toast(error.message, { tone: 'error' });
   }
 }
+
+// ─── Autoresearch (/research) UI & Dialog Controllers ───
+function setResearchDirection(dir) {
+  researchDirection = dir === 'higher' ? 'higher' : 'lower';
+  $('researchDirLower')?.setAttribute('aria-pressed', String(researchDirection === 'lower'));
+  $('researchDirHigher')?.setAttribute('aria-pressed', String(researchDirection === 'higher'));
+}
+function setResearchFinalizeMode(mode) {
+  researchFinalizeMode = mode === 'commits' ? 'commits' : 'squash';
+  $('researchModeSquash')?.setAttribute('aria-pressed', String(researchFinalizeMode === 'squash'));
+  $('researchModeCommits')?.setAttribute('aria-pressed', String(researchFinalizeMode === 'commits'));
+}
+function openResearchDashboard() {
+  if (!room()?.research) return;
+  if (layoutPrefs.rightCollapsed) {
+    layoutPrefs.rightCollapsed = false;
+    rightOverlayOpen = true;
+    saveLayout();
+  } else {
+    rightOverlayOpen = true;
+  }
+  renderPanels();
+  syncDiff();
+  setInspectorTab('research');
+}
+function syncResearchDialogPrereqs() {
+  const selected = room();
+  const hasProject = Boolean(selected?.project?.path);
+  const editable = hasProject && ['ask', 'auto', 'approve-all', 'edit'].includes(selected.project.access);
+  const warning = $('researchPrereqWarning');
+  const warningText = $('researchPrereqText');
+  const submit = $('startResearchSubmit');
+  if (!warning || !submit) return;
+  if (!hasProject) {
+    warning.hidden = false;
+    warningText.textContent = 'Attach a Git repository folder before starting /research.';
+    submit.disabled = true;
+  } else if (!editable) {
+    warning.hidden = false;
+    warningText.textContent = 'Enable edit permissions on the attached project folder to run /research.';
+    submit.disabled = true;
+  } else {
+    warning.hidden = true;
+    submit.disabled = false;
+  }
+}
+function openResearchSetup(prefillObjective = '') {
+  const dialog = $('researchDialog');
+  if (!dialog) return;
+  const selected = room();
+  if (!selected || selected.archivedAt) return;
+  if (prefillObjective) $('researchObjective').value = prefillObjective;
+  else if (!$('researchObjective').value && selected.research?.objective) $('researchObjective').value = selected.research.objective;
+  setResearchDirection(researchDirection);
+  syncResearchDialogPrereqs();
+  dialog.showModal();
+  ($('researchObjective').value ? $('researchBenchmark') : $('researchObjective')).focus();
+}
+function openResearchFinalize() {
+  const selected = room();
+  if (!selected?.research) { toast('No research session in this conversation.', { tone: 'error' }); return; }
+  if (!selected.research.keptCount) { toast('No kept improvements to finalize yet.', { tone: 'error' }); return; }
+  $('researchBranchName').value = '';
+  setResearchFinalizeMode('squash');
+  $('researchFinalizeDialog').showModal();
+  $('researchBranchName').focus();
+}
+async function controlResearch(action) {
+  const selected = room();
+  if (!selected || selected.draft) return;
+  try {
+    await request(`/api/conversations/${selected.id}/research/control`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    if (action === 'clear') {
+      researchDiffSha = '';
+      researchDiffText = '';
+    }
+    render();
+    toast(action === 'pause' ? 'Research paused.' : action === 'resume' ? 'Research resumed.' : 'Research session cleared.');
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
+}
+async function inspectResearchCommit(sha) {
+  const selected = room();
+  if (!selected?.research || !sha) return;
+  if (researchDiffSha === sha) {
+    researchDiffSha = '';
+    researchDiffText = '';
+    renderResearchViews();
+    return;
+  }
+  researchDiffSha = sha;
+  researchDiffText = '';
+  researchDiffLoading = true;
+  renderResearchViews();
+  try {
+    const res = await request(`/api/conversations/${selected.id}/research/commit?sha=${encodeURIComponent(sha)}`);
+    if (researchDiffSha === sha) {
+      researchDiffText = res.diff || '';
+      researchDiffLoading = false;
+      renderResearchViews();
+    }
+  } catch (error) {
+    researchDiffLoading = false;
+    researchDiffText = `Could not load diff: ${error.message}`;
+    renderResearchViews();
+  }
+}
+function renderResearchViews() {
+  const selected = room();
+  const research = selected && !selected.draft ? (selected.research || null) : null;
+  const running = Boolean(selected && roomBusy(selected.id));
+  const tab = $('inspectorTabResearch');
+  if (tab) {
+    tab.hidden = !research;
+    tab.textContent = research?.runCount ? `Experiments (${research.runCount})` : 'Experiments';
+  }
+  if (!research && inspectorTab === 'research') {
+    renderInspectorTabs(diffProject?.repo === true, inspectorOpen());
+  }
+  if (!research || (researchDiffSha && !research.runs?.some(r => r.commit === researchDiffSha))) {
+    researchDiffSha = '';
+    researchDiffText = '';
+    researchDiffLoading = false;
+  }
+  const strip = $('researchStrip');
+  if (strip) {
+    renderResearchStrip(strip, research, {
+      running,
+      onPause: () => controlResearch('pause'),
+      onResume: () => controlResearch('resume'),
+      onFinalize: openResearchFinalize,
+      onOpenDashboard: openResearchDashboard,
+    });
+  }
+  const panel = $('inspectorResearch');
+  if (panel) {
+    renderResearchInspector(panel, research, {
+      running,
+      activeDiffSha: researchDiffSha,
+      diffText: researchDiffText,
+      diffLoading: researchDiffLoading,
+      onPause: () => controlResearch('pause'),
+      onResume: () => controlResearch('resume'),
+      onFinalize: openResearchFinalize,
+      onClear: () => controlResearch('clear'),
+      onOpenSetup: () => openResearchSetup(''),
+      onInspectCommit: inspectResearchCommit,
+      onCloseDiff: () => { researchDiffSha = ''; researchDiffText = ''; renderResearchViews(); },
+    });
+  }
+}
+$('closeResearchDialog')?.addEventListener('click', () => $('researchDialog').close());
+$('cancelResearchDialog')?.addEventListener('click', () => $('researchDialog').close());
+$('researchDirLower')?.addEventListener('click', () => setResearchDirection('lower'));
+$('researchDirHigher')?.addEventListener('click', () => setResearchDirection('higher'));
+$('researchAttachProject')?.addEventListener('click', () => {
+  $('researchDialog').close();
+  openProjectDialog();
+});
+$('researchForm')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  let selected = room();
+  if (!selected || selected.archivedAt) return;
+  const submit = $('startResearchSubmit');
+  const prevLabel = submit.textContent;
+  submit.disabled = true;
+  submit.textContent = 'Running baseline…';
+  try {
+    if (selected.draft) {
+      await createFromDraft($('researchObjective').value.trim() || 'Autoresearch');
+      selected = room();
+    }
+    const routed = autoRoute();
+    const runtimeId = routed?.runtimeId ?? chatRuntimeId;
+    const model = chatModel();
+    const effort = chatEffort(resolvedRuntime()?.id);
+    const webSearch = webSearchOn() && webSearchTargets().supported.length > 0;
+    const payload = {
+      objective: $('researchObjective').value.trim(),
+      benchmarkCommand: $('researchBenchmark').value.trim(),
+      metricName: $('researchMetricName').value.trim() || 'metric',
+      metricUnit: $('researchMetricUnit').value.trim(),
+      direction: researchDirection,
+      checksCommand: $('researchChecks').value.trim(),
+      metricPattern: $('researchPattern').value.trim(),
+      targetFiles: $('researchTargetFiles').value.trim(),
+      maxRuns: $('researchMaxRuns').value ? Number($('researchMaxRuns').value) : 25,
+      tokenBudget: $('researchTokenBudget').value ? Number($('researchTokenBudget').value) : null,
+      timeoutSec: $('researchTimeout').value ? Number($('researchTimeout').value) : 120,
+      runtimeId,
+      model,
+      effort,
+      webSearch,
+    };
+    await request(`/api/conversations/${selected.id}/research`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    $('researchDialog').close();
+    render();
+    openResearchDashboard();
+    toast('Baseline recorded. Autoresearch loop started.');
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  } finally {
+    submit.disabled = false;
+    submit.textContent = prevLabel;
+  }
+});
+$('closeResearchFinalize')?.addEventListener('click', () => $('researchFinalizeDialog').close());
+$('cancelResearchFinalize')?.addEventListener('click', () => $('researchFinalizeDialog').close());
+$('researchModeSquash')?.addEventListener('click', () => setResearchFinalizeMode('squash'));
+$('researchModeCommits')?.addEventListener('click', () => setResearchFinalizeMode('commits'));
+$('researchFinalizeForm')?.addEventListener('submit', async event => {
+  event.preventDefault();
+  const selected = room();
+  if (!selected?.research) return;
+  const btn = $('confirmResearchFinalize');
+  const prev = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Creating branch…';
+  try {
+    const res = await request(`/api/conversations/${selected.id}/research/finalize`, {
+      method: 'POST',
+      body: JSON.stringify({
+        branchName: $('researchBranchName').value.trim(),
+        mode: researchFinalizeMode,
+      }),
+    });
+    $('researchFinalizeDialog').close();
+    render();
+    toast(`Finalized onto branch ${res.finalized.branch}`);
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  } finally {
+    btn.disabled = false;
+    btn.textContent = prev;
+  }
+});

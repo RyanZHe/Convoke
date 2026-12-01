@@ -312,12 +312,16 @@ export function migrateProjectTasks(data) {
   }
 }
 
-/** Finds the latest conversation project folder inside a sidebar folder, normalized to Auto access. */
+/**
+ * Finds the latest conversation project folder inside a sidebar folder for a dispatched TODO.
+ * A queued task runs unattended, so it gets write access (Approve all): under Ask or Auto, Codex runs
+ * in a read-only sandbox and every shell command waits for an approval nobody is watching.
+ */
 export function latestFolderProject(data, folderId) {
   const latest = (data.conversations || [])
     .filter(chat => chat.folderId === folderId && chat.project?.path)
     .reduce((best, chat) => (!best || String(chat.createdAt || '') > String(best.createdAt || '') ? chat : best), null);
-  return latest ? { ...latest.project, access: 'auto' } : null;
+  return latest ? { ...latest.project, access: 'approve-all' } : null;
 }
 
 /** Converts a project task and its recipe into a chat message payload specification. */

@@ -275,9 +275,12 @@ function candidatesFor(runtime, catalog, scores, tier) {
 
 // The model Auto sends this draft to, or null when no usable model has scores (Auto then uses presets).
 // `exhausted` lists agents whose plan limit is reached; `planUsage` supplies per-window quota pacing.
-export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [], planUsage = null, now = Date.now() }) {
+// `minTier` raises the difficulty floor (0 Light … 3 Ultra) for work known to be harder than its text suggests.
+export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [], planUsage = null, now = Date.now(), minTier = 0 }) {
   if (!benchmarks || !Object.keys(benchmarks).length) return null;
-  const { category, tier } = classifyPrompt(text, { project, webSearch });
+  const classified = classifyPrompt(text, { project, webSearch });
+  const { category } = classified;
+  const tier = Math.min(3, Math.max(classified.tier, minTier));
   const profile = WORK_CATEGORIES[category];
   const usable = RUNTIME_ORDER.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0)
@@ -319,4 +322,19 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
     label: profile.label, category, tier, runtimeId: best.runtimeId, model: best.model, effort: best.effort, benchmark: entry.name, pacing: best.pacing || null,
     description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.`,
   };
+}
+
+// Auto agent for a queued TODO. Complexity comes from the task title and notes; pace from plan quota
+// windows, so an agent running ahead of its quota pace is passed over for one with room to spare.
+// With a project folder the task edits files, so it is at least Standard work and needs an agent that can edit.
+// Returns null when no enabled agent qualifies (the server then uses its first enabled agent).
+export function routeTask({ runtimes, catalogs, benchmarks, title, notes = '', project = false, planUsage = null, now = Date.now() }) {
+  const text = [title, notes].map(part => String(part || '').trim()).filter(Boolean).join('\n\n');
+  const minTier = project ? 1 : 0;
+  const usable = project ? runtimes.filter(runtime => runtime.capabilities?.projectEdit ?? ['codex', 'claude'].includes(runtime.id)) : runtimes;
+  const routed = routeByCategory({ runtimes: usable, catalogs, benchmarks, text, project, planUsage, now, minTier });
+  if (routed) return routed;
+  const tier = Math.min(3, Math.max(minTier, routePrompt(text)));
+  const preset = routePreset(resolveModelPresets(usable, catalogs, { project, planUsage, now }), text, () => tier);
+  return preset ? { ...preset, tier } : null;
 }
