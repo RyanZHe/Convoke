@@ -8,7 +8,7 @@ import { ACP_TIMEOUT, openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
 import { createProjectFileTools, isProjectToolName, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
 import { openProjectMcp } from './project-mcp.js';
-import { installAntigravity, installedAntigravity, harnessFilename, nativeFilename, supportsNativeAcp } from './antigravity-install.js';
+import { installAntigravity, installedAntigravity, harnessFilename, nativeFilename, supportsNativeAcp, markAntigravitySignIn } from './antigravity-install.js';
 
 const AUTH_METHODS = ['oauth-personal', 'oauth-business', 'gemini-api-key', 'agent-platform'];
 export const antigravityRoot = (env = process.env) => path.resolve(env.CONVOKE_ANTIGRAVITY_HOME || path.join(os.homedir(), '.convoke', 'antigravity'));
@@ -258,6 +258,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         }
         const client = await connection(runtime, { signal, interactive: true, deadline: 5 * 60000 });
         try { recordSession(await session(client)); } finally { await client.close(); }
+        await markAntigravitySignIn(root);
       });
     },
     async callback(value) {
@@ -281,7 +282,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     async logout(runtime) {
       if (operation || connections.size) throw new Error('Wait for Antigravity work to finish before signing out.');
       const client = await connection(runtime);
-      try { await client.rpc.request('logout'); } finally { await client.close(); }
+      try { await client.rpc.request('logout'); } finally { await client.close(); await markAntigravitySignIn(root); }
       if (auth.apiKey) { auth = { ...auth, apiKey: '' }; await writeFile(path.join(root, 'auth.json'), JSON.stringify(auth), { mode: 0o600 }); }
       status = { ...status, phase: 'idle', models: [], currentModel: null, message: 'Signed out of Antigravity.', authorizationUrl: null };
     },

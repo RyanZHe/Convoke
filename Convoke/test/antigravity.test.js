@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
 import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile } from '../src/antigravity.js';
-import { installAntigravity, installedAntigravity, acpFilename, harnessFilename, nativeFilename } from '../src/antigravity-install.js';
+import { installAntigravity, installedAntigravity, acpFilename, harnessFilename, nativeFilename, antigravitySignInVersion } from '../src/antigravity-install.js';
 import { detectRuntimes } from '../src/runtimes.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
@@ -161,6 +161,13 @@ test('Google sign-in remains pending until account access is verified and valida
     finishSession();
     for (let i = 0; (await service.status()).phase !== 'ready' && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
     const status = await service.status(); assert.equal(status.phase, 'ready'); assert.equal(status.authorizationUrl, null); assert.equal(status.models.length, 2);
+    // Each verified sign-in and sign-out records a new Convoke marker instead of exposing the runtime's token.
+    let signedIn;
+    for (let i = 0; !(signedIn = await antigravitySignInVersion(root)) && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(signedIn);
+    await service.logout(runtime);
+    const signedOut = await antigravitySignInVersion(root);
+    assert.ok(signedOut); assert.notEqual(signedOut, signedIn);
   } finally { await service.close(); }
 }));
 
