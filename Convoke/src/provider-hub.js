@@ -26,6 +26,8 @@ async function providerIdentity(runtime, env, root, project, discussion) {
     : (await stat(credential).catch(() => null))?.mtimeMs || null;
   const authSettingsVersion = nativeAntigravity ? (await stat(path.join(antigravityHome, 'auth.json')).catch(() => null))?.mtimeMs || null : null;
   const value = { provider: runtime.id, executable: runtime.executablePath, transport: runtime.transport || 'native', cwd: project?.path || null, access: project?.access || null, webSearch: Boolean(runtime.webSearch), credential, credentialVersion, ...(nativeAntigravity ? { authSettingsVersion } : {}),
+    // Antigravity sessions now live in the shared CLI profile; sessions from Convoke's former private profile cannot resume.
+    ...(runtime.id === 'antigravity' ? { antigravityProfile: 'cli' } : {}),
     ...(discussion ? { participants: [...discussion.participantIds].sort(), model: runtime.model || null } : {}),
     // Only the digest is saved; credentials and endpoint overrides never enter conversation data.
     environment: Object.fromEntries(Object.entries(env).filter(([key]) => /^(CODEX_HOME|CLAUDE_CONFIG_DIR|ANTHROPIC_.*|OPENAI_.*|CURSOR_API_KEY|CURSOR_BACKEND_URL|CONVOKE_ANTIGRAVITY_HOME)$/i.test(key)).sort(([a], [b]) => a.localeCompare(b))) };

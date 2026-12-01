@@ -47,10 +47,9 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
   function authorization(line) {
-    const match = line.match(/Open the following link to authenticate the ACP server:\s*(https:\/\/\S+)/) || line.match(/__CONVOKE_AUTH_URL__(".*")/);
+    const match = line.match(/Open the following link to authenticate the ACP server:\s*(https:\/\/\S+)/);
     if (!match) return false;
-    let url = match[1];
-    if (url.startsWith('"')) { try { url = JSON.parse(url); } catch { return false; } }
+    const url = match[1];
     try {
       if (!onAuthorizationUrl) throw new Error('Sign in to Antigravity in Settings before chatting.');
       onAuthorizationUrl(url);
@@ -98,8 +97,6 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
     stderr += chunk;
     const lines = stderr.split(/\r?\n/); stderr = lines.pop().slice(-20000);
     for (const line of lines) authorization(line);
-    // Browser helpers may flush a URL before a trailing newline.
-    if (stderr.includes('__CONVOKE_AUTH_URL__') && authorization(stderr)) stderr = '';
   });
   child.stdin.on('error', error => { if (error.code !== 'EPIPE') fail(new Error('Could not send a request to Antigravity.')); });
   child.on('error', () => fail(new Error('Could not start Antigravity ACP. Check its runtime path in Settings.')));

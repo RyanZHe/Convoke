@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, writeFile, readFile, realpath, rm, access } from 'node:
 import os from 'node:os';
 import path from 'node:path';
 import { ACP_TIMEOUT, openAcp } from '../src/acp.js';
-import { createAntigravity, accountModels, parseAuthorizationUrl, prepareProfile, loginUrl } from '../src/antigravity.js';
+import { createAntigravity, accountModels, parseAuthorizationUrl, runtimeEnvironment, applyCliSettings, loginUrl } from '../src/antigravity.js';
 import { installAntigravity, installedAntigravity, acpFilename, harnessFilename, nativeFilename, antigravitySignInVersion } from '../src/antigravity-install.js';
 import { detectRuntimes } from '../src/runtimes.js';
 import { createApp } from '../src/server.js';
@@ -42,20 +42,37 @@ test('native Google code sign-in accepts only the Antigravity OAuth redirect', (
   assert.throws(() => parseAuthorizationUrl(codeUrl.replace('antigravity.google', 'example.com'), true), /Invalid Google/);
 });
 
-test('native sign-in links are read from runtime output or the browser helper', () => {
+test('native sign-in links are read from runtime output', () => {
   assert.equal(loginUrl(`  ${googleUrl}  `), googleUrl);
-  assert.equal(loginUrl(`__CONVOKE_AUTH_URL__${JSON.stringify(googleUrl)}`), googleUrl);
   assert.equal(loginUrl('Visit https://accounts.google.com/o/oauth2/v2/auth to sign in'), null);
-  assert.equal(loginUrl('__CONVOKE_AUTH_URL__"broken'), null);
 });
 
-test('a private profile separates Convoke credentials and removes ambient Google authentication', async () => fixture(async ({ root }) => {
-  const env = await prepareProfile(root, { method: 'oauth-personal' }, { GEMINI_API_KEY: 'ambient-key', google_api_key: 'other-key', GEMINI_HOME: 'old-profile', GOOGLE_APPLICATION_CREDENTIALS: 'old-adc', ANTIGRAVITY_HARNESS_PATH: 'wrong', PATH: process.env.PATH });
-  assert.equal(env.GEMINI_API_KEY, undefined); assert.equal(env.google_api_key, undefined); assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
-  assert.equal(env.GEMINI_HOME, path.join(root, 'profile'));
-  assert.equal(env.AGY_ACP_FORCE_FILE_STORAGE, undefined);
-  assert.ok(env.BROWSER.includes('__CONVOKE_AUTH_URL__'));
-  assert.deepEqual(JSON.parse(await readFile(path.join(root, 'profile', 'antigravity-acp', 'settings.json'))), { auth: { type: 'oauth-personal' } });
+test('the runtime gets only the selected method credentials and no undocumented overrides', () => {
+  const ambient = { GEMINI_API_KEY: 'ambient-key', google_api_key: 'other-key', GEMINI_HOME: 'cli-home', GOOGLE_APPLICATION_CREDENTIALS: 'adc.json', AGY_ADC_AUTH: 'true', ANTIGRAVITY_HARNESS_PATH: 'wrong', ELECTRON_RUN_AS_NODE: '1', PATH: process.env.PATH };
+  const env = runtimeEnvironment({ method: 'oauth-personal' }, ambient);
+  assert.equal(env.GEMINI_API_KEY, undefined); assert.equal(env.google_api_key, undefined); assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined); assert.equal(env.AGY_ADC_AUTH, undefined);
+  // The CLI's own home is respected, so Convoke and a terminal `agy` share settings and sign-in.
+  assert.equal(env.GEMINI_HOME, 'cli-home');
+  for (const key of ['AGY_ACP_FORCE_FILE_STORAGE', 'BROWSER', 'ELECTRON_RUN_AS_NODE', 'SSH_CONNECTION']) assert.equal(env[key], undefined);
+  assert.equal(runtimeEnvironment({ method: 'gemini-api-key', apiKey: 'key' }, ambient).GEMINI_API_KEY, 'key');
+  const platform = runtimeEnvironment({ method: 'agent-platform', project: 'proj', location: 'us-central1', apiKey: 'ignored' }, ambient);
+  assert.deepEqual([platform.GOOGLE_CLOUD_PROJECT, platform.GOOGLE_CLOUD_LOCATION, platform.GOOGLE_APPLICATION_CREDENTIALS, platform.GOOGLE_API_KEY], ['proj', 'us-central1', 'adc.json', undefined]);
+  assert.throws(() => runtimeEnvironment({ method: 'agent-platform', apiKey: 'key' }, ambient), /project and location/);
+});
+
+test('sign-in methods update only their documented CLI settings and keep the rest', async () => fixture(async ({ root }) => {
+  const file = path.join(root, 'cli', 'settings.json');
+  await applyCliSettings(file, { method: 'oauth-personal' });
+  await assert.rejects(access(file));
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ model: 'mine', gcp: { project: 'old', extra: 1 } }));
+  await applyCliSettings(file, { method: 'gemini-api-key' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { model: 'mine', gcp: { project: 'old', extra: 1 }, modelProvider: 'gemini' });
+  await applyCliSettings(file, { method: 'oauth-business', project: 'proj', location: 'global' });
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { model: 'mine', gcp: { project: 'proj', extra: 1, location: 'global' } });
+  await writeFile(file, '{ broken');
+  await assert.rejects(applyCliSettings(file, { method: 'gemini-api-key' }), /Could not read/);
+  assert.equal(await readFile(file, 'utf8'), '{ broken');
 }));
 
 test('ACP streams fragmented JSON-RPC, denies file requests, and cancels process trees', async () => fixture(async ({ root }) => {
@@ -84,7 +101,7 @@ test('ACP streams fragmented JSON-RPC, denies file requests, and cancels process
 
 test('ACP authentication, account models, per-turn selection, streaming and cleanup use one connection', async () => fixture(async ({ root, runtime }) => {
   const calls = [], launches = [];
-  const service = createAntigravity({ root, env: { GEMINI_API_KEY: 'ignored' }, openAcpImpl: input => {
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), env: { GEMINI_API_KEY: 'ignored' }, openAcpImpl: input => {
     launches.push(input);
     return { async request(method, params) {
       calls.push({ method, params });
@@ -118,7 +135,7 @@ test('Antigravity ACP connects to a temporary read-only project MCP server', asy
   let endpoint;
   const rpc = async (method, params) => (await fetch(endpoint, { method: 'POST', body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json();
   await writeFile(path.join(root, 'sample.txt'), 'project file');
-  const service = createAntigravity({ root, env: {}, openAcpImpl: input => ({ async request(method, params) {
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), env: {}, openAcpImpl: input => ({ async request(method, params) {
     if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
     if (method === 'session/new') {
       const [server] = params.mcpServers;
@@ -146,7 +163,7 @@ test('Antigravity ACP connects to a temporary read-only project MCP server', asy
 
 test('Google sign-in remains pending until account access is verified and validates remote callbacks', async () => fixture(async ({ root, runtime }) => {
   let authorize, finishSession, fetched;
-  const service = createAntigravity({ root, fetchImpl: async url => { fetched = url; return new Response('ok'); }, openAcpImpl: input => ({
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), fetchImpl: async url => { fetched = url; return new Response('ok'); }, openAcpImpl: input => ({
     async request(method) {
       if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
       if (method === 'authenticate') { input.onAuthorizationUrl(googleUrl); await new Promise(resolve => { authorize = resolve; }); }
@@ -179,13 +196,14 @@ test('Google sign-in remains pending until account access is verified and valida
 }));
 
 test('Antigravity API keys stay outside conversation data and public status', async () => fixture(async ({ root }) => {
-  const service = createAntigravity({ root });
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json') });
   await service.configure({ method: 'gemini-api-key', apiKey: 'private-api-key' });
   assert.equal((await service.status()).auth.hasApiKey, true);
   assert.ok(!JSON.stringify(await service.status()).includes('private-api-key'));
-  const profile = await prepareProfile(root, JSON.parse(await readFile(path.join(root, 'auth.json'))));
   // Configuration uses a single authoritative selected auth method.
-  assert.equal(profile.GEMINI_HOME, path.join(root, 'profile'));
+  assert.equal(runtimeEnvironment(JSON.parse(await readFile(path.join(root, 'auth.json'))), {}).GEMINI_API_KEY, 'private-api-key');
+  assert.equal(JSON.parse(await readFile(path.join(root, 'cli-settings.json'), 'utf8')).modelProvider, 'gemini');
+  await assert.rejects(service.configure({ method: 'agent-platform', apiKey: 'key' }), /project and location/);
   await service.close();
 }));
 
@@ -217,9 +235,9 @@ test('managed installation verifies the Google CLI checksum and replaces the leg
 test('native ACP advertises and selects Claude and Orchestrator account models', async () => fixture(async ({ root, runtime }) => {
   const models = [{ value: 'claude-opus-5-5', name: 'Claude Opus 5.5' }, { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' }];
   const selected = [];
-  const service = createAntigravity({ root, openAcpImpl: input => {
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), openAcpImpl: input => {
     assert.equal(input.args[0], 'acp');
-    assert.ok(input.args.includes('--sandbox'));
+    assert.deepEqual(input.args, ['acp', '--sandbox']);
     assert.equal(input.env.ANTIGRAVITY_HARNESS_PATH, undefined);
     assert.equal(input.env.SSH_CONNECTION, undefined);
     return { async request(method, params) {
@@ -277,7 +295,7 @@ test('ACP permission requests reach the user only for web tools, and only offere
   const asked = [], answers = [];
   const web = { toolCallId: 'w', kind: 'search', title: 'search_web: convoke', rawInput: { query: 'convoke' } };
   const options = [{ kind: 'allow_once', optionId: 'yes', name: 'Allow' }, { kind: 'reject_once', optionId: 'no', name: 'Deny' }, { kind: 'bogus', optionId: 'x' }];
-  const service = createAntigravity({ root, openAcpImpl: input => ({ async request(method) {
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), openAcpImpl: input => ({ async request(method) {
     if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
     if (method === 'session/new') return session;
     if (method === 'session/prompt') {
@@ -303,7 +321,7 @@ test('ACP permission requests reach the user only for web tools, and only offere
 
 test('an Antigravity turn can ask for a longer deadline than chat replies', async () => fixture(async ({ root, runtime }) => {
   const deadlines = [];
-  const service = createAntigravity({ root, timeoutMs: 180000, openAcpImpl: input => { deadlines.push(input.timeoutMs); return { async request(method) {
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), timeoutMs: 180000, openAcpImpl: input => { deadlines.push(input.timeoutMs); return { async request(method) {
     if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
     if (method === 'session/new') return session;
     if (method === 'session/prompt') { input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } } }); return { stopReason: 'end_turn' }; }
@@ -316,7 +334,7 @@ test('an Antigravity turn can ask for a longer deadline than chat replies', asyn
 
 test('Antigravity preserves the reply timeout phase after sanitizing the error', async () => fixture(async ({ root, runtime }) => {
   let closed = false;
-  const service = createAntigravity({ root, openAcpImpl: () => ({
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), openAcpImpl: () => ({
     async request(method) {
       if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
       if (method === 'session/new') return session;

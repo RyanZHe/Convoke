@@ -47,7 +47,7 @@ export async function readAntigravityCliUsage({ runtime, env = process.env, exec
     return unavailable('Select the official Antigravity CLI executable in Settings to check its quota.');
   }
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(ELECTRON_RUN_AS_NODE|AGY_CLI_DISABLE_AUTO_UPDATE|NO_COLOR)$/i.test(key)));
-  Object.assign(childEnv, { AGY_CLI_DISABLE_AUTO_UPDATE: '1', NO_COLOR: '1' });
+  Object.assign(childEnv, { AGY_CLI_DISABLE_AUTO_UPDATE: 'true', NO_COLOR: '1' });
   const run = async (args, timeout) => {
     const running = execFileImpl(file, args, { cwd: os.tmpdir(), env: childEnv, timeout, maxBuffer: 256 * 1024, windowsHide: true });
     running.child?.stdin?.end();
