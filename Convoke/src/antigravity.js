@@ -60,10 +60,17 @@ function nativeArguments(root) {
   return ['acp', '--gemini-dir', path.join(root, 'profile'), '--app-data-dir', 'antigravity-acp', '--include-default-customizations=false', '--sandbox'];
 }
 
-function configureNativeEnvironment(env, auth) {
+// The runtime keeps its Google sign-in in its own documented store (the OS keyring); Convoke does not
+// imitate a remote session or redirect credential storage.
+function configureNativeEnvironment(env) {
   env.AGY_CLI_DISABLE_AUTO_UPDATE = '1';
-  // Remote sessions let native ACP keep personal OAuth in the selected profile.
-  if (auth.method === 'oauth-personal') env.SSH_CONNECTION ||= '127.0.0.1 0 127.0.0.1 0';
+}
+
+// A sign-in link from the runtime: printed directly, or passed to Convoke's BROWSER helper.
+export function loginUrl(line) {
+  const text = line.trim(), helper = text.match(/__CONVOKE_AUTH_URL__(".*")/);
+  if (helper) { try { return JSON.parse(helper[1]); } catch { return null; } }
+  return text.match(/^https:\/\/accounts\.google\.com\/\S+$/)?.[0] || null;
 }
 
 // Each Convoke installation has its own Google profile; never use IDE/CLI tokens.
@@ -83,7 +90,7 @@ export async function prepareProfile(root, auth, env = process.env) {
   const helper = "process.stderr.on('error',()=>process.exit(0)).write('__CONVOKE_AUTH_URL__'+JSON.stringify(process.argv[1])+'\\n',()=>process.exit(0))";
   const browser = [executable, '-e', helper, '--', '%s'].map(quote).join(' ');
   if (browser.includes(process.platform === 'win32' ? ';' : ':') || /[\r\n\0]/.test(executable) || executable.includes('%s')) throw new Error('This Node runtime path cannot suppress Antigravity browser launches safely.');
-  const result = { ...childEnv, GEMINI_HOME: profile, AGY_ACP_FORCE_FILE_STORAGE: '1', PYTHONUNBUFFERED: '1', ELECTRON_RUN_AS_NODE: '1', BROWSER: browser, NO_COLOR: '1' };
+  const result = { ...childEnv, GEMINI_HOME: profile, PYTHONUNBUFFERED: '1', ELECTRON_RUN_AS_NODE: '1', BROWSER: browser, NO_COLOR: '1' };
   // Confirm Electron-as-Node also works in packaged builds before starting OAuth.
   await new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['-e', helper, '--', 'convoke-preflight'], { env: result, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -121,7 +128,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     const cwd = await mkdtemp(path.join(os.tmpdir(), 'convoke-agy-login-'));
     try {
       const childEnv = await prepareProfile(root, auth, env);
-      configureNativeEnvironment(childEnv, auth);
+      configureNativeEnvironment(childEnv);
       signal.throwIfAborted();
       await new Promise((resolve, reject) => {
         const child = spawn(installed.executablePath, [...nativeArguments(root), '--login'], { cwd, env: childEnv, signal, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -129,13 +136,16 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
         child.once('error', reject);
         child.once('close', code => code === 0 ? resolve() : reject(new Error('Google sign-in failed. Start a new sign-in and enter the code from the Antigravity page.')));
         for (const stream of [child.stdout, child.stderr]) createInterface({ input: stream }).on('line', line => {
-          const url = line.trim().match(/^https:\/\/accounts\.google\.com\/\S+$/)?.[0];
+          const url = loginUrl(line);
           if (!url) return;
           try {
-            const next = parseAuthorizationUrl(url, true);
+            // A local sign-in returns to the runtime's loopback listener; the code flow asks for a pasted code.
+            let next, codeLogin = false;
+            try { next = parseAuthorizationUrl(url); } catch { next = parseAuthorizationUrl(url, true); codeLogin = true; }
             if (authorization && authorization.authorizationUrl !== next.authorizationUrl) throw new Error('Google started more than one sign-in request.');
-            authorization = { ...next, submit: code => child.stdin.end(code + '\n') };
-            status = { ...status, phase: 'waiting', authorizationUrl: next.authorizationUrl, authorizationMode: 'code', message: 'Open the Google sign-in link, then enter the code shown on the Antigravity page.' };
+            authorization = codeLogin ? { ...next, submit: code => child.stdin.end(code + '\n') } : next;
+            status = { ...status, phase: 'waiting', authorizationUrl: next.authorizationUrl, authorizationMode: codeLogin ? 'code' : 'loopback',
+              message: codeLogin ? 'Open the Google sign-in link, then enter the code shown on the Antigravity page.' : 'Open the Google sign-in link to continue.' };
           } catch (error) { child.kill(); reject(error); }
         });
       });
@@ -150,7 +160,7 @@ export function createAntigravity({ root = antigravityRoot(), env = process.env,
     let rpc, owned;
     try {
       const childEnv = await prepareProfile(root, auth, env);
-      if (installed.native) configureNativeEnvironment(childEnv, auth);
+      if (installed.native) configureNativeEnvironment(childEnv);
       else {
         const harness = path.join(path.dirname(installed.executablePath), harnessFilename());
         if (!(await stat(harness).catch(() => null))?.isFile()) throw new Error('Antigravity ACP needs its matching localharness_external helper beside the executable.');
