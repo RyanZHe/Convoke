@@ -98,6 +98,81 @@ function toMap(entries) {
   return new Map(Object.entries(entries));
 }
 
+const ATTENTION_KEY = /^(?:error|goal|discuss_paused|worktrees|finished):[^\s]{1,400}$/;
+const ATTENTION_ROOM = /^[\w-]{1,80}$/;
+const FINISHED_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
+
+// The same key deriveAttentionItems uses, so a saved clear still matches after reload.
+export function finishedAttentionKey(conversationId, entry, fallbackMessageId = '') {
+  const messageId = (typeof entry?.messageId === 'string' && entry.messageId)
+    || (typeof fallbackMessageId === 'string' && fallbackMessageId)
+    || (entry?.finishedAt != null && entry.finishedAt !== '' ? String(entry.finishedAt) : '');
+  if (typeof conversationId !== 'string' || !conversationId || !messageId) return '';
+  return `finished:${conversationId}:${messageId}`;
+}
+
+function cleanFinishedEntry(entry) {
+  const conversationId = typeof entry?.conversationId === 'string' && ATTENTION_ROOM.test(entry.conversationId) ? entry.conversationId : '';
+  const messageId = typeof entry?.messageId === 'string' && entry.messageId.length > 0 && entry.messageId.length <= 80 && !/\s/.test(entry.messageId) ? entry.messageId : '';
+  if (!conversationId || !messageId) return null;
+  const finishedAt = typeof entry.finishedAt === 'number' ? entry.finishedAt : Date.parse(entry.finishedAt);
+  return {
+    conversationId,
+    messageId,
+    mode: FINISHED_MODES.has(entry.mode) ? entry.mode : 'ask',
+    runtimeId: typeof entry.runtimeId === 'string' && entry.runtimeId ? entry.runtimeId.slice(0, 40) : null,
+    agentName: typeof entry.agentName === 'string' && entry.agentName.trim() ? entry.agentName.trim().slice(0, 80) : 'Agent',
+    snippet: typeof entry.snippet === 'string' ? entry.snippet.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
+    finishedAt: Number.isFinite(finishedAt) ? finishedAt : 0,
+  };
+}
+
+// Keeps the last 200 clears and the unread finished runs that have not been cleared.
+export function normalizeAttentionInbox(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const dismissed = [];
+  const seen = new Set();
+  const keys = Array.isArray(source.dismissed) ? source.dismissed : [];
+  for (const key of keys) {
+    if (typeof key !== 'string' || !ATTENTION_KEY.test(key) || seen.has(key)) continue;
+    seen.add(key);
+    dismissed.push(key);
+  }
+  const kept = dismissed.slice(-200);
+  const cleared = new Set(kept);
+  const byRoom = new Map();
+  const list = Array.isArray(source.finished) ? source.finished : [];
+  for (const entry of list) {
+    const clean = cleanFinishedEntry(entry);
+    if (!clean || cleared.has(finishedAttentionKey(clean.conversationId, clean))) continue;
+    byRoom.set(clean.conversationId, clean);
+  }
+  return { dismissed: kept, finished: [...byRoom.values()].slice(-100) };
+}
+
+// Server copy and this browser's copy. A clear from either side stays cleared.
+export function mergeAttentionInbox(saved, local) {
+  const base = normalizeAttentionInbox(saved);
+  const extra = normalizeAttentionInbox(local);
+  return normalizeAttentionInbox({
+    dismissed: [...base.dismissed, ...extra.dismissed],
+    finished: [...base.finished, ...extra.finished],
+  });
+}
+
+// Visible cards plus finished runs hidden behind a higher-priority card.
+export function attentionClearKeys(items, finishedRooms) {
+  const keys = [];
+  for (const item of items || []) {
+    if (item?.dismissible && typeof item.key === 'string') keys.push(item.key);
+  }
+  for (const [conversationId, entry] of toMap(finishedRooms)) {
+    const key = finishedAttentionKey(conversationId, entry);
+    if (key) keys.push(key);
+  }
+  return [...new Set(keys)];
+}
+
 /**
  * Derives a prioritized list of "needs you" items across all non-archived conversations
  * and live operations.
@@ -282,8 +357,8 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     // 2e. Finished background run (unread). Suppressed if the same conversation already surfaced an error/pause/goal/worktree item.
     const finishedEntry = finished.get(room.id);
     if (finishedEntry && !hasHigherSignal) {
+      const key = finishedAttentionKey(room.id, finishedEntry, lastMsg?.id || '');
       const msgId = finishedEntry.messageId || lastMsg?.id || String(finishedEntry.finishedAt || '');
-      const key = `finished:${room.id}:${msgId}`;
       if (!dismissed.has(key)) {
         const who = finishedEntry.agentName || messageAgentName(lastMsg) || 'Agent';
         const modeLabel = finishedEntry.mode === 'fusion'

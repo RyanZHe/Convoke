@@ -21,7 +21,7 @@ import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, no
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
-import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification } from './attention-inbox.js';
+import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
 
 const $ = id => document.getElementById(id);
@@ -156,12 +156,21 @@ let notificationPrefs = normalizeNotificationPrefs(null, { isDesktop: isDesktopA
 try {
   notificationPrefs = normalizeNotificationPrefs(JSON.parse(localStorage.getItem('convoke-notification-prefs') || 'null'), { isDesktop: isDesktopApp });
 } catch {}
-const dismissedAttention = new Set();
-try {
-  const savedDismissed = JSON.parse(localStorage.getItem('convoke-attention-dismissed') || '[]');
-  if (Array.isArray(savedDismissed)) for (const key of savedDismissed.slice(-200)) if (typeof key === 'string') dismissedAttention.add(key);
-} catch {}
-const finishedRooms = new Map();
+function readStoredAttention() {
+  try {
+    return normalizeAttentionInbox({
+      dismissed: JSON.parse(localStorage.getItem('convoke-attention-dismissed') || '[]'),
+      finished: JSON.parse(localStorage.getItem('convoke-attention-finished') || '[]'),
+    });
+  } catch {
+    return normalizeAttentionInbox(null);
+  }
+}
+const storedAttention = readStoredAttention();
+const dismissedAttention = new Set(storedAttention.dismissed);
+const finishedRooms = new Map(storedAttention.finished.map(entry => [entry.conversationId, entry]));
+let attentionSavedStamp = '';
+let attentionSaveTimer = 0;
 const notifiedAttentionKeys = new Set();
 let attentionSeeded = false;
 let prevOperationsSnapshot = [];
@@ -1779,7 +1788,7 @@ function setRoom(id) {
     renderAttachmentTray();
   }
   currentRoomId = id;
-  if (id && id !== DRAFT_ID) finishedRooms.delete(id);
+  if (id && id !== DRAFT_ID && noteFinishedRead(id)) persistAttentionInbox({ immediate: true });
   restoreDraft();
   localStorage.setItem('teammates-room', id);
   currentMode = defaultMode();
@@ -3514,11 +3523,80 @@ function renderApprovals() {
 }
 
 // ─── Attention Inbox & Desktop Notifications ───
-function saveDismissedAttention() {
+function currentAttentionInbox() {
+  return normalizeAttentionInbox({
+    dismissed: [...dismissedAttention],
+    finished: [...finishedRooms.values()],
+  });
+}
+
+function writeLocalAttention(inbox) {
   try {
-    const entries = [...dismissedAttention].slice(-200);
-    localStorage.setItem('convoke-attention-dismissed', JSON.stringify(entries));
+    localStorage.setItem('convoke-attention-dismissed', JSON.stringify(inbox.dismissed));
+    localStorage.setItem('convoke-attention-finished', JSON.stringify(inbox.finished));
   } catch {}
+}
+
+function applyAttentionInbox(inbox) {
+  dismissedAttention.clear();
+  for (const key of inbox.dismissed) dismissedAttention.add(key);
+  finishedRooms.clear();
+  for (const entry of inbox.finished) finishedRooms.set(entry.conversationId, entry);
+}
+
+// Workspace copy wins across desktop launches. This browser's copy fills in a clear that has not been uploaded yet.
+function installAttentionFromServer(saved) {
+  const merged = mergeAttentionInbox(saved, currentAttentionInbox());
+  applyAttentionInbox(merged);
+  attentionSavedStamp = JSON.stringify(normalizeAttentionInbox(saved));
+  persistAttentionInbox();
+}
+
+function flushAttentionInbox(inbox, stamp, attempt) {
+  attentionSavedStamp = stamp;
+  void request('/api/attention-inbox', { method: 'PUT', body: JSON.stringify(inbox) }).catch(() => {
+    if (attentionSavedStamp !== stamp) return;
+    attentionSavedStamp = '';
+    if (attempt >= 1) return;
+    attentionSaveTimer = setTimeout(() => {
+      attentionSaveTimer = 0;
+      persistAttentionInbox({ immediate: true, attempt: attempt + 1 });
+    }, 1500);
+  });
+}
+
+function persistAttentionInbox({ immediate = false, attempt = 0 } = {}) {
+  const inbox = currentAttentionInbox();
+  writeLocalAttention(inbox);
+  const stamp = JSON.stringify(inbox);
+  if (stamp === attentionSavedStamp) return;
+  clearTimeout(attentionSaveTimer);
+  attentionSaveTimer = 0;
+  if (immediate) {
+    flushAttentionInbox(inbox, stamp, attempt);
+    return;
+  }
+  attentionSaveTimer = setTimeout(() => {
+    attentionSaveTimer = 0;
+    const latest = currentAttentionInbox();
+    const latestStamp = JSON.stringify(latest);
+    if (latestStamp === attentionSavedStamp) return;
+    flushAttentionInbox(latest, latestStamp, 0);
+  }, 200);
+}
+
+function saveDismissedAttention() {
+  persistAttentionInbox({ immediate: true });
+}
+
+// Opening or focusing a chat marks that finished run read and keeps the key.
+function noteFinishedRead(conversationId) {
+  const entry = finishedRooms.get(conversationId);
+  if (!entry) return false;
+  finishedRooms.delete(conversationId);
+  const key = finishedAttentionKey(conversationId, entry);
+  if (key) dismissedAttention.add(key);
+  return true;
 }
 
 function saveNotificationPrefs() {
@@ -3637,11 +3715,8 @@ function dismissAttentionKey(key) {
 }
 
 function dismissAllAttention() {
-  for (const item of latestAttention.items) {
-    if (!item.dismissible) continue;
-    dismissedAttention.add(item.key);
-    if (item.kind === 'finished') finishedRooms.delete(item.conversationId);
-  }
+  for (const key of attentionClearKeys(latestAttention.items, finishedRooms)) dismissedAttention.add(key);
+  finishedRooms.clear();
   saveDismissedAttention();
   syncAttention({ notify: false });
 }
@@ -3777,11 +3852,24 @@ function syncAttention({ notify = true } = {}) {
   const activeRoom = auxiliaryHash() ? null : room()?.id || null;
 
   // Detect any operations that finished since the last snapshot.
+  let attentionChanged = false;
   const completed = detectCompletedRuns(prevOperationsSnapshot, state);
   for (const done of completed) {
-    if (!done.failed && !done.discussPaused && (!focused || activeRoom !== done.conversationId)) {
-      finishedRooms.set(done.conversationId, done);
+    if (done.failed || done.discussPaused) continue;
+    const key = finishedAttentionKey(done.conversationId, done);
+    const alreadyRead = key && dismissedAttention.has(key);
+    const looking = focused && activeRoom === done.conversationId;
+    if (looking && key && !alreadyRead) {
+      dismissedAttention.add(key);
+      attentionChanged = true;
     }
+    if (looking || alreadyRead) {
+      if (finishedRooms.delete(done.conversationId)) attentionChanged = true;
+      continue;
+    }
+    const previous = finishedRooms.get(done.conversationId);
+    finishedRooms.set(done.conversationId, done);
+    if (!previous || previous.messageId !== done.messageId) attentionChanged = true;
   }
   prevOperationsSnapshot = (state.operations || []).map(op => ({
     conversationId: op.conversationId,
@@ -3790,14 +3878,18 @@ function syncAttention({ notify = true } = {}) {
     agents: (op.agents || []).map(a => ({ runtimeId: a.runtimeId, runtimeName: a.runtimeName, subagent: a.subagent })),
   }));
 
-  // Prune finished markers for rooms that are deleted, archived, currently running, or actively viewed while focused.
+  // Drop finished markers for rooms that are gone or running again. Viewing the room marks that run read.
   const activeRoomIds = new Set((state.conversations || []).filter(c => !c.archivedAt).map(c => c.id));
   const runningIds = new Set((state.operations || []).map(op => op.conversationId));
   for (const id of [...finishedRooms.keys()]) {
-    if (!activeRoomIds.has(id) || runningIds.has(id) || (focused && activeRoom === id)) {
+    if (!activeRoomIds.has(id) || runningIds.has(id)) {
       finishedRooms.delete(id);
+      attentionChanged = true;
+    } else if (focused && activeRoom === id && noteFinishedRead(id)) {
+      attentionChanged = true;
     }
   }
+  if (attentionChanged) persistAttentionInbox();
 
   latestAttention = deriveAttentionItems({ state, dismissedKeys: dismissedAttention, finishedRooms });
 
@@ -3896,7 +3988,22 @@ for (const [id, key] of [
 }
 window.addEventListener('focus', () => {
   const activeId = auxiliaryHash() ? null : room()?.id;
-  if (activeId && finishedRooms.delete(activeId)) syncAttention({ notify: false });
+  if (activeId && noteFinishedRead(activeId)) {
+    persistAttentionInbox({ immediate: true });
+    syncAttention({ notify: false });
+  }
+});
+window.addEventListener('pagehide', () => {
+  const inbox = currentAttentionInbox();
+  const stamp = JSON.stringify(inbox);
+  if (stamp === attentionSavedStamp) return;
+  attentionSavedStamp = stamp;
+  void fetch('/api/attention-inbox', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: stamp,
+    keepalive: true,
+  }).catch(() => {});
 });
 syncNotificationSettingsUI();
 async function pollChatProgress() {
@@ -5353,6 +5460,7 @@ try {
   currentRoomId = DRAFT_ID;
   currentMode = defaultMode();
   connectEvents();
+  installAttentionFromServer(state.attentionInbox);
   syncAttention({ notify: false });
   render();
   migrateLocalStars();

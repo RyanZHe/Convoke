@@ -7,6 +7,10 @@ import {
   detectCompletedRuns,
   shouldSendDesktopNotification,
   formatDesktopNotification,
+  finishedAttentionKey,
+  normalizeAttentionInbox,
+  mergeAttentionInbox,
+  attentionClearKeys,
 } from '../public/attention-inbox.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
@@ -191,6 +195,79 @@ test('desktop notification policy respects defaults, focus, categories, and dedu
   assert.equal(formatted.title, 'Approval needed · Web research');
   assert.match(formatted.body, /Gemini wants to search the web/);
   assert.equal(formatted.conversationId, 'c1');
+});
+
+test('clear read keeps a finished run hidden behind a higher-priority card', () => {
+  const state = {
+    conversations: [{ id: 'r1', title: 'Chat' }],
+    messages: [
+      { id: 'm1', conversationId: 'r1', senderId: 'you', body: 'Run it', createdAt: '2026-11-30T14:50:00Z' },
+      { id: 'm2', conversationId: 'r1', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'm1', kind: 'error', body: 'Rate limit', createdAt: '2026-11-30T14:51:00Z' },
+    ],
+    operations: [],
+  };
+  const finishedRooms = new Map([
+    ['r1', { conversationId: 'r1', messageId: 'm9', mode: 'ask', agentName: 'Claude', snippet: 'Earlier reply', finishedAt: NOW - 5000 }],
+  ]);
+  const visible = deriveAttentionItems({ state, finishedRooms, now: NOW });
+  assert.deepEqual(visible.items.map(item => item.kind), ['error']);
+
+  const keys = attentionClearKeys(visible.items, finishedRooms);
+  assert.ok(keys.includes(visible.items[0].key));
+  assert.ok(keys.includes(finishedAttentionKey('r1', finishedRooms.get('r1'))));
+
+  const cleared = deriveAttentionItems({ state, finishedRooms, dismissedKeys: keys, now: NOW });
+  assert.equal(cleared.items.length, 0);
+
+  const saved = normalizeAttentionInbox({ dismissed: keys, finished: [...finishedRooms.values()] });
+  assert.deepEqual(saved.dismissed, keys);
+  assert.equal(saved.finished.length, 0);
+  const restored = deriveAttentionItems({ state, finishedRooms: saved.finished, dismissedKeys: saved.dismissed, now: NOW });
+  assert.equal(restored.items.length, 0);
+});
+
+test('attention inbox merge keeps clears from either side and drops read runs', () => {
+  const saved = normalizeAttentionInbox({
+    dismissed: ['error:r1:m2'],
+    finished: [{ conversationId: 'r-old', messageId: 'm1', mode: 'ask', agentName: 'Codex', snippet: 'Done', finishedAt: NOW }],
+  });
+  const local = {
+    dismissed: ['finished:r-old:m1'],
+    finished: [{ conversationId: 'r-new', messageId: 'm4', mode: 'compare', agentName: 'Claude', snippet: 'Ready', finishedAt: NOW }],
+  };
+  const merged = mergeAttentionInbox(saved, local);
+  assert.ok(merged.dismissed.includes('error:r1:m2'));
+  assert.ok(merged.dismissed.includes('finished:r-old:m1'));
+  assert.deepEqual(merged.finished.map(entry => entry.conversationId), ['r-new']);
+  assert.equal(normalizeAttentionInbox({ dismissed: ['nope', 4], finished: [{ conversationId: 'bad id', messageId: 'm' }] }).dismissed.length, 0);
+});
+
+test('server stores cleared inbox items in the workspace', async () => {
+  const data = seededData();
+  const server = createApp({ store: { data, save() {} }, env: {} });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const saved = await fetch(`${base}/api/attention-inbox`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dismissed: ['error:r1:m2', 'finished:r-old:m1', 'not-a-key'],
+        finished: [
+          { conversationId: 'r-old', messageId: 'm1', mode: 'ask', agentName: 'Codex', snippet: 'Done', finishedAt: NOW },
+          { conversationId: 'r-new', messageId: 'm4', mode: 'compare', agentName: 'Claude', snippet: 'Ready', finishedAt: NOW },
+        ],
+      }),
+    });
+    assert.equal(saved.status, 200);
+    const body = await saved.json();
+    assert.deepEqual(body.attentionInbox.dismissed, ['error:r1:m2', 'finished:r-old:m1']);
+    assert.deepEqual(body.attentionInbox.finished.map(entry => entry.conversationId), ['r-new']);
+    const state = await (await fetch(`${base}/api/state`)).json();
+    assert.deepEqual(state.attentionInbox, body.attentionInbox);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test('server serves /attention-inbox.js with strict CSP', async () => {
