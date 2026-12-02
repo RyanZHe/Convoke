@@ -17,6 +17,7 @@ import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBy
 import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { installTerminalDrawer } from './terminal-drawer.js';
+import { installPhoneSharing } from './phone-sharing.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
@@ -43,6 +44,9 @@ function installWindowControls() {
   desktop.isMaximized().then(sync).catch(() => {});
 }
 installWindowControls();
+if (globalThis.convokeNavigation) {
+  installPhoneSharing({ request, rooms: () => state?.conversations || [], currentRoom: () => room()?.id, copyText });
+}
 // Ctrl/⌘+J terminal drawer under the chat, for conversations attached to a Git project.
 const terminalDrawer = installTerminalDrawer({ getRoom: () => room(), request, toast, onHide: () => { if (!$('draft').disabled) $('draft').focus({ preventScroll: true }); } });
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
