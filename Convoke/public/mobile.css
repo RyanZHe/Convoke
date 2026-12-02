@@ -1,0 +1,47 @@
+:root {
+  color-scheme: dark;
+  font: 100%/1.5 "Segoe UI Variable Text", Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  color: #ece9e2;
+  background: #1b1a18;
+  -webkit-text-size-adjust: 100%;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-width: 46rem;
+  margin: auto;
+  height: 100vh;
+  height: 100dvh;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+header, footer { padding: .875rem 1rem; }
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid #33312c;
+}
+.heading { min-width: 0; }
+.brand { font: 600 .875rem Georgia, serif; }
+.brand span { margin-right: .2rem; color: #e69579; }
+h1 { font-size: 1.05rem; font-weight: 600; margin: .25rem 0 0; overflow-wrap: anywhere; }
+#connection { flex-shrink: 0; font-size: .78rem; color: #e2b870; }
+#connection.connected { color: #7ec7a6; }
+#thread { padding: 1rem; overflow-y: auto; overscroll-behavior: contain; }
+#hint { color: #b8b1a6; }
+article { margin-bottom: 1.4rem; }
+article h2 { margin: 0 0 .3rem; font-size: .8rem; color: #b8b1a6; font-weight: 600; }
+article p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+article.user { width: fit-content; max-width: 92%; margin-left: auto; padding: .65rem .9rem; background: #2c2a26; border-radius: .85rem; }
+footer { border-top: 1px solid #33312c; }
+form { display: flex; align-items: flex-end; gap: .65rem; }
+textarea, button { font: inherit; }
+textarea { flex: 1; min-width: 0; resize: none; border: 1px solid #49453e; border-radius: .75rem; background: #252420; color: inherit; padding: .65rem .8rem; }
+button { min-height: 44px; padding: .4rem .9rem; border: 0; border-radius: .65rem; background: #b34f30; color: white; font-weight: 600; }
+button:disabled { background: #35322d; color: #b4afa6; }
+:focus-visible { outline: 2px solid #e69579; outline-offset: 2px; }
+#feedback { color: #efb3a8; font-size: .875rem; margin: 0 0 .6rem; }

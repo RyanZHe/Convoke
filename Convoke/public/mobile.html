@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1b1a18">
+  <meta name="referrer" content="no-referrer">
+  <title>Convoke</title>
+  <link rel="stylesheet" href="/mobile.css">
+  <script type="module" src="/mobile.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div class="heading">
+        <div class="brand"><span aria-hidden="true">✳</span> Convoke</div>
+        <h1 id="title">Mobile chat</h1>
+      </div>
+      <span id="connection" role="status">Connecting…</span>
+    </header>
+    <div id="thread" tabindex="0" aria-label="Conversation">
+      <p id="hint"></p>
+      <div id="messages"></div>
+      <article id="live" hidden>
+        <h2>Assistant</h2>
+        <p id="liveText" dir="auto"></p>
+      </article>
+    </div>
+    <footer>
+      <p id="feedback" role="alert" hidden></p>
+      <form id="composer">
+        <textarea id="draft" rows="2" maxlength="20000" aria-label="Message" placeholder="Message…" autocomplete="off" disabled></textarea>
+        <button type="submit" id="send" disabled>Send</button>
+      </form>
+    </footer>
+  </main>
+</body>
+</html>

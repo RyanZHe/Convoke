@@ -2779,6 +2779,10 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .dialog-header h2 { margin: 0; font-size: 17px; font-weight: 600; }
 .dialog-header .icon-button { width: 28px; height: 28px; padding: 0; }
 .dialog-help { font-size: 12.5px; line-height: 1.6; color: var(--theme-text-secondary); margin: 0; }
+#phoneSetup select { width: 100%; padding: 8px; background: var(--theme-canvas); color: var(--theme-text); border: 1px solid var(--theme-border); border-radius: 8px; }
+#phoneSetup .dialog-help, #phoneStatus { margin-top: 12px; }
+#phoneQr { display: block; max-width: 100%; height: auto; margin: 12px auto; image-rendering: pixelated; }
+#phoneError { color: var(--theme-danger-text); font-size: 13px; }
 .form-label { display: block; margin-bottom: 7px; margin-top: 15px; color: var(--theme-text-secondary); font-size: 12px; font-weight: 600; }
 .room-form input[type=text], .room-form input:not([type]) {
   width: 100%;

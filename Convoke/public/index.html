@@ -110,6 +110,10 @@
         </div>
         <p id="suggestPromptHelp" class="settings-help">Show a predicted next message in the empty composer turn. Tab uses it. Each is an extra cached request on your plan.</p>
       </section>
+      <section id="phoneSharingSettings" class="settings-content" aria-labelledby="phoneSharingTitle" hidden>
+        <div class="settings-section-title"><h2 id="phoneSharingTitle">Phone access</h2><button id="managePhoneSharing" type="button" class="secondary-button">Manage connection</button></div>
+        <p class="settings-help">Pair a phone on the same private network to chat from its browser.</p>
+      </section>
       <section id="notificationSettings" class="settings-content notification-settings" aria-labelledby="notificationSettingsTitle">
         <div class="settings-section-title">
           <h2 id="notificationSettingsTitle">Desktop notifications</h2>
@@ -496,6 +500,7 @@
   </dialog>
   <div id="conversationSortMenu" class="conversation-sort-menu" popover="auto" role="menu" aria-label="Sort conversations"></div>
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
+    <button id="openPhoneSharing" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" hidden>Chat on phone…</button>
     <button id="newProjectChat" type="button" role="menuitem" tabindex="-1" hidden>New chat in this project</button>
     <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button><button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
     <button id="compactRoom" type="button" role="menuitem" tabindex="-1">Compact conversation…</button>
@@ -512,6 +517,28 @@
     <button id="contextPinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="contextArchiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
   </div>
+  <dialog id="phoneSharingDialog" aria-labelledby="phoneDialogTitle">
+    <form method="dialog" class="room-form">
+      <div class="dialog-header"><h2 id="phoneDialogTitle">Chat on phone</h2><button class="secondary-button" value="close">Close</button></div>
+      <div id="phoneSetup" hidden>
+        <label class="form-label" for="phoneConversation">Conversation</label><select id="phoneConversation"></select>
+        <label class="form-label" for="phoneAddress">PC network address</label><select id="phoneAddress"></select>
+        <p id="phoneTransport" class="dialog-help"></p>
+      </div>
+      <p id="phoneStatus" class="dialog-help" role="status"></p>
+      <div id="phonePairing" hidden>
+        <canvas id="phoneQr" aria-label="Scan this code on your phone to pair"></canvas>
+        <label class="form-label" for="phoneLink">One-time pairing link</label>
+        <input id="phoneLink" type="text" readonly autocomplete="off" spellcheck="false">
+      </div>
+      <p id="phoneError" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="copyPhoneLink" type="button" class="secondary-button" hidden>Copy link</button>
+        <button id="stopPhoneSharing" type="button" class="secondary-button danger-button" hidden>Stop sharing</button>
+        <button id="startPhoneSharing" type="button" class="send-button" hidden>Start sharing</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast-stack" role="status" aria-live="polite" hidden></div>
 <dialog id="visualLightbox" class="visual-lightbox" aria-label="Visual preview">
   <div class="visual-lightbox-toolbar">

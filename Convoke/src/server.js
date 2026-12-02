@@ -35,6 +35,8 @@ import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
 import { createAttachmentStore, referencedAttachmentIds, MAX_ATTACHMENT_BYTES } from './attachments.js';
 import { createTerminalManager } from './terminals.js';
+import { createMobileLan, lanAddresses } from './mobile-lan.js';
+import { mobileChatRoom, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -60,6 +62,8 @@ const settledSynthesisInput = answer => answer?.kind === 'comparison' || Boolean
 const publicDir = path.join(__dirname, '..', 'public');
 const allowedAssets = new Map([['/', ['index.html', 'text/html; charset=utf-8']], ['/app.js', ['app.js', 'text/javascript; charset=utf-8']], ['/styles.css', ['styles.css', 'text/css; charset=utf-8']]]);
 allowedAssets.set('/response-versions.js', ['response-versions.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/phone-sharing.js', ['phone-sharing.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/vendor/qrcode.mjs', ['../node_modules/qrcode-generator/dist/qrcode.mjs', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/message-features.js', ['message-features.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/scroll-indicator.js', ['scroll-indicator.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/inline-visuals.js', ['inline-visuals.js', 'text/javascript; charset=utf-8']);
@@ -654,7 +658,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
@@ -706,6 +710,71 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const suggestingRooms = new Map();
   const operations = new Map();
   const runControllers = new Map();
+  let mobileRevision = 0;
+  const mobile = createMobileLanImpl({
+    env,
+    snapshot: id => mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id)),
+    send: sendMobileMessage,
+  });
+  async function prepareMobileRoom(id) {
+    const requireRoom = () => {
+      const room = mobileChatRoom(storage.data, id);
+      if (!room) throw Object.assign(new Error('Choose an unarchived Ask chat without a project, linked task, goal, research session, or scheduled loop.'), { statusCode: 409 });
+      return room;
+    };
+    requireRoom();
+    const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
+    return { room: requireRoom(), runtime: mobileRuntime(runtimes, storage.data, id) };
+  }
+  async function sendMobileMessage(id, input, isActive) {
+    if (typeof input !== 'string' || !input.trim() || input.length > MAX_MESSAGE_CHARS) throw Object.assign(new Error('Invalid message.'), { statusCode: 400 });
+    const { room, runtime } = await prepareMobileRoom(id);
+    if (closing || !isActive() || mobileChatRoom(storage.data, id) !== room) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
+    if (runningRooms.has(id)) throw Object.assign(new Error('A reply is already running.'), { statusCode: 409 });
+    const turn = addMessage(storage.data, id, 'you', input, 'message', { mode: 'ask', requestOptions: { mode: 'ask', runtimeId: runtime.id, webSearch: false } });
+    if (room.autoTitle && room.title === 'New chat') room.title = titleFromMessage(turn.body);
+    storage.save();
+    // Share the desktop's per-room lock, but let the PC finish even if the
+    // mobile browser suspends immediately after the message was accepted.
+    const controller = new AbortController();
+    const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id, phase: 'answer', approvals: [] };
+    runningRooms.add(id);
+    runControllers.set(id, controller);
+    operations.set(id, { conversationId: id, replyToId: turn.id, mode: 'ask', agents: [agent] });
+    pushState();
+    void runMobileReply(room, turn, runtime, agent, controller);
+  }
+  async function runMobileReply(room, turn, runtime, agent, controller) {
+    const id = room.id;
+    try {
+      // Only visible text goes into a fresh, tool-free SDK turn. The normal
+      // desktop path also dispatches commands, resumes agents and updates TODOs.
+      const history = mobileSnapshot(storage.data, id, null, true).messages.slice(-16);
+      const context = history.map(message => message.role + ': ' + message.text).join('\n\n');
+      const result = await trackedRun({
+        runtime, messages: buildAgentMessages(context), env, signal: controller.signal,
+        conversationId: id, turnId: turn.id, persistent: false,
+        onActivity: activity => { agent.activity = activity; scheduleOperationsPush(); },
+      });
+      controller.signal.throwIfAborted();
+      if (storage.data.conversations.includes(room)) {
+        saveReply(storage, id, 'local:' + runtime.id, result.content, 'message', {
+          runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id,
+          model: result.model || null, requestedModel: runtime.model || null,
+          usage: result.usage, usageRecordId: result.usageRecordId,
+        });
+      }
+    } catch (error) {
+      if (!closing && storage.data.conversations.includes(room)) {
+        saveReply(storage, id, 'local:' + runtime.id, 'Could not respond: ' + error.message, 'error', { runtimeId: runtime.id, replyToId: turn.id, mobileReplyFailed: true });
+      }
+    } finally {
+      operations.delete(id);
+      runningRooms.delete(id);
+      runControllers.delete(id);
+      pushState();
+    }
+  }
   const sseClients = new Set();
   const deletedUndo = new Map();
   const UNDO_TTL_MS = 30000;
@@ -733,18 +802,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const pushOperationsNow = () => {
     if (opsPushTimer) { clearTimeout(opsPushTimer); opsPushTimer = null; }
     emitSse('operations', { operations: [...operations.values()] });
+    mobile.publish();
   };
   const scheduleOperationsPush = () => {
-    if (opsPushTimer || !sseClients.size) return;
-    opsPushTimer = setTimeout(() => {
-      opsPushTimer = null;
-      emitSse('operations', { operations: [...operations.values()] });
-    }, 50);
+    if (opsPushTimer || (!sseClients.size && !mobile.status().active)) return;
+    opsPushTimer = setTimeout(pushOperationsNow, 50);
     opsPushTimer.unref?.();
   };
   const pushState = () => {
     if (opsPushTimer) { clearTimeout(opsPushTimer); opsPushTimer = null; }
     if (sseClients.size) emitSse('state', getState());
+    mobile.publish();
   };
   const closeSseClients = () => {
     if (opsPushTimer) { clearTimeout(opsPushTimer); opsPushTimer = null; }
@@ -1077,6 +1145,23 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (origin && req.method !== 'GET') {
         const host = req.headers.host;
         if (new URL(origin).host !== host || !origin.startsWith('http://')) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
+      }
+      if (pathname === '/api/mobile' || pathname.startsWith('/api/mobile/')) {
+        // Web-development mode intentionally has no desktop token.
+        if (!accessToken) return respond(res, 403, { error: 'Open Convoke on the desktop to manage phone sharing.' });
+        if (req.method === 'POST' && pathname === '/api/mobile/start') {
+          const revision = ++mobileRevision;
+          const { address, conversationId } = await readBody(req);
+          await prepareMobileRoom(conversationId);
+          if (closing || revision !== mobileRevision) return respond(res, 409, { error: 'Sharing settings changed. Try again.' });
+          await mobile.start({ address, conversationId });
+        } else if (req.method === 'POST' && pathname === '/api/mobile/stop') {
+          ++mobileRevision;
+          await mobile.stop();
+        } else if (req.method !== 'GET' || pathname !== '/api/mobile') {
+          return respond(res, 404, { error: 'Not found' });
+        }
+        return respond(res, 200, { addresses: lanAddresses(), ...mobile.status() });
       }
       if (req.method === 'GET' && pathname === '/artifact-frame') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': ARTIFACT_FRAME_CSP, 'Referrer-Policy': 'no-referrer' });
@@ -2186,15 +2271,16 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const originalClose = server.close.bind(server);
   server.close = callback => {
     stopGoalTimers();
+    const mobileStopped = mobile.stop();
     clearInterval(scheduleTimer);
     closeSseClients();
     clearAllUndo();
     terminals.closeAll();
-    return originalClose(callback);
+    return originalClose(error => { void Promise.resolve(mobileStopped).then(() => callback?.(error), failure => callback?.(failure)); });
   };
   server.avatars = avatars;
   server.terminals = terminals;
-  server.cancelRuns = () => { terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); todoBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return providers.close(); };
+  server.cancelRuns = () => { terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); todoBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), providers.close()]); };
   server.once('close', () => { terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of runControllers.values()) controller.abort(); subagentBroker.close(); todoBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }

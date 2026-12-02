@@ -1,0 +1,111 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createMobileLan } from '../src/mobile-lan.js';
+
+// Use loopback for transport tests; production enumerates only private LAN interfaces.
+const address = '127.0.0.1';
+const conversationId = 'room-1';
+const interfaces = () => [{ address, netmask: '255.255.255.255' }];
+
+async function fixture(t, options = {}) {
+  const sent = [];
+  const state = { messages: [] };
+  const lan = createMobileLan({
+    interfaces,
+    snapshot: id => id === conversationId ? state : null,
+    send: (id, body) => sent.push({ id, body }),
+    ...options,
+  });
+  t.after(() => lan.stop());
+  const { pairingUrl } = await lan.start({ address, conversationId });
+  const url = new URL(pairingUrl);
+  const token = new URLSearchParams(url.hash.slice(1)).get('token');
+  function post(path, input, headers = {}) {
+    return fetch(url.origin + path, {
+      method: 'POST',
+      headers: { Origin: url.origin, 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(input),
+    });
+  }
+  const pair = () => post('/mobile/pair', { token });
+  return { lan, sent, state, url, post, pair };
+}
+
+test('one phone redeems the link, sends text to the shared room and reads its snapshot', async t => {
+  const { lan, sent, state, url, post, pair } = await fixture(t);
+  assert.equal(url.search, '');
+  assert.equal((await fetch(url.origin + '/mobile/state')).status, 401);
+  const replies = await Promise.all([pair(), pair()]);
+  assert.deepEqual(replies.map(res => res.status).sort(), [200, 401]);
+  const { sessionToken } = await replies.find(res => res.ok).json();
+  const headers = { Authorization: 'Bearer ' + sessionToken };
+  assert.equal(lan.status().pairingUrl, null);
+  assert.equal(lan.status().paired, true);
+  assert.equal((await fetch(url.origin + '/mobile/state', { headers })).headers.get('cache-control'), 'no-store, no-transform');
+  assert.deepEqual(await (await fetch(url.origin + '/mobile/state', { headers })).json(), state);
+  assert.equal((await post('/mobile/messages', { body: 'Hello from phone' }, headers)).status, 202);
+  assert.deepEqual(sent, [{ id: conversationId, body: 'Hello from phone' }]);
+  assert.equal((await post('/mobile/messages', { body: 'No', conversationId: 'other' }, headers)).status, 400);
+  assert.equal((await post('/mobile/messages', { body: 'No' }, { ...headers, Origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await fetch(url.origin + '/api/state', { headers })).status, 404);
+  assert.equal(sent.length, 1);
+});
+
+test('SSE publishes initial and updated snapshots and desktop Stop closes the stream', async t => {
+  const { lan, state, pair, url } = await fixture(t);
+  const { sessionToken } = await (await pair()).json();
+  const res = await fetch(url.origin + '/mobile/events', { headers: { Authorization: 'Bearer ' + sessionToken } });
+  assert.equal(res.status, 200);
+  const reader = res.body.getReader();
+  async function frame() {
+    let result = '';
+    while (!result.includes('\n\n')) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      result += Buffer.from(chunk.value).toString();
+    }
+    return result;
+  }
+  assert.match(await frame(), /event: snapshot\ndata: {"messages":\[\]}/);
+  state.messages.push('done');
+  lan.publish();
+  assert.match(await frame(), /"messages":\["done"\]/);
+  await lan.stop();
+  assert.equal(lan.status().active, false);
+  assert.match(await frame(), /event: revoked\ndata: \{\}/);
+  // Abrupt close and graceful EOF both terminate a revoked stream.
+  assert.equal(await reader.read().then(chunk => chunk.done, () => true), true);
+});
+
+test('reconnecting beyond MAX_STREAMS evicts the oldest stream instead of blocking reconnects', async t => {
+  const { lan, state, pair, url } = await fixture(t);
+  const { sessionToken } = await (await pair()).json();
+  const headers = { Authorization: 'Bearer ' + sessionToken };
+  const readers = [];
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(url.origin + '/mobile/events', { headers });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const first = await reader.read();
+    assert.match(Buffer.from(first.value).toString(), /event: snapshot/);
+    readers.push(reader);
+  }
+  // Oldest stream was evicted; newest stream still receives published snapshots.
+  assert.equal(await readers[0].read().then(chunk => chunk.done, () => true), true);
+  state.messages.push('after-reconnect');
+  lan.publish();
+  const next = await readers[3].read();
+  assert.match(Buffer.from(next.value).toString(), /after-reconnect/);
+  for (const reader of readers) await reader.cancel().catch(() => {});
+});
+
+test('starting only binds a selected interface, and sharing ends when the room is withdrawn', async t => {
+  let shared = true;
+  const { lan } = await fixture(t, { snapshot: () => shared ? { messages: [] } : null });
+  await assert.rejects(lan.start({ address, conversationId }), /Stop mobile sharing/);
+  shared = false;
+  lan.publish();
+  assert.equal(lan.status().active, false);
+  await assert.rejects(lan.start({ address: '0.0.0.0', conversationId }), /private IPv4/);
+  await assert.rejects(lan.start({ address, conversationId }), /conversation/);
+});
