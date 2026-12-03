@@ -1,6 +1,6 @@
 // A step returns a candidate and its stable content key. Evaluation returns actionable
 // feedback, or an accepted value. Execution errors propagate to the caller.
-export async function runRevisionLoop({ propose, evaluate, signal, maxAttempts = 3 }) {
+export async function runRevisionLoop({ propose, evaluate, signal, maxAttempts = 3, onUnresolved }) {
   if (!Number.isSafeInteger(maxAttempts) || maxAttempts < 1) throw new Error('Invalid revision limit.');
   const seen = new Set();
   let previous;
@@ -9,7 +9,11 @@ export async function runRevisionLoop({ propose, evaluate, signal, maxAttempts =
     signal?.throwIfAborted();
     const candidate = await propose({ attempt, previous, feedback });
     signal?.throwIfAborted();
-    if (seen.has(candidate.key)) throw new Error(`Revision loop stopped at attempt ${attempt}: repeated candidate. Outstanding issue: ${feedback}`);
+    if (seen.has(candidate.key)) {
+      const reason = `Revision loop stopped at attempt ${attempt}: repeated candidate. Outstanding issue: ${feedback}`;
+      if (onUnresolved) return onUnresolved(candidate, reason);
+      throw new Error(reason);
+    }
     seen.add(candidate.key);
     const verdict = await evaluate(candidate, attempt);
     signal?.throwIfAborted();
@@ -20,5 +24,7 @@ export async function runRevisionLoop({ propose, evaluate, signal, maxAttempts =
     previous = candidate;
     feedback = verdict.feedback;
   }
-  throw new Error(`Revision limit reached after ${maxAttempts} attempts: ${feedback}`);
+  const reason = `Revision limit reached after ${maxAttempts} attempts: ${feedback}`;
+  if (onUnresolved) return onUnresolved(previous, reason);
+  throw new Error(reason);
 }

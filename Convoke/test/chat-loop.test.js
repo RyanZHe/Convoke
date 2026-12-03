@@ -14,7 +14,8 @@ for (const separate of [false, true]) test(`/loop revises with ${separate ? 'a s
       const input = JSON.parse(options.messages[1].content);
       assert.equal(input.goal, 'Write a release checklist with owners');
       assert.equal(options.runtime.id, separate && input.answer ? 'claude' : 'codex');
-      assert.equal(input.workerCapabilities.recurringScheduler, true);
+      assert.equal(input.runMode, 'single reviewed task');
+      assert.equal('recurringScheduler' in input.workerCapabilities, false);
       assert.equal(input.workerCapabilities.project?.access, separate ? 'ask' : undefined);
       assert.equal(options.project?.access, separate && !input.answer ? 'ask' : undefined);
       if (input.answer) {
@@ -51,4 +52,14 @@ test('a confirmed capability blocker returns the worker report without revision'
   } });
   assert.deepEqual(phases, ['draft', 'review']);
   assert.match(result.content, /Loop blocked[\s\S]*attach the project folder/);
+});
+
+test('an exhausted review delivers the worker report and the outstanding issue', async () => {
+  const { runChatLoop } = await import('../src/chat-loop.js');
+  let drafts = 0;
+  const result = await runChatLoop({ goal: 'Improve Auto routing', context: '', generate: async phase =>
+    phase === 'review' ? { content: '{"accepted":false,"feedback":"Clarify the fallback."}' }
+      : { content: `Draft ${++drafts}: routing fixed, tests passed.`, runtimeId: 'codex' } });
+  assert.match(result.content, /Draft 3: routing fixed, tests passed\.[\s\S]*Review incomplete[\s\S]*Clarify the fallback/);
+  assert.equal(result.runtimeId, 'codex');
 });

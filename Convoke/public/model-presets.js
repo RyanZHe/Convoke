@@ -328,6 +328,15 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
 // windows, so an agent running ahead of its quota pace is passed over for one with room to spare.
 // With a project folder the task edits files, so it is at least Standard work and needs an agent that can edit.
 // Returns null when no enabled agent qualifies (the server then uses its first enabled agent).
+export function routeChatAuto(options) {
+  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage } = options;
+  const eligible = webSearch && webSearchAgents
+    ? runtimes.filter(runtime => webSearchAgents.includes(runtime.id))
+    : runtimes;
+  return routeByCategory(options)
+    || routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage }), text);
+}
+
 export function routeTask({ runtimes, catalogs, benchmarks, title, notes = '', project = false, planUsage = null, now = Date.now() }) {
   const text = [title, notes].map(part => String(part || '').trim()).filter(Boolean).join('\n\n');
   const minTier = project ? 1 : 0;
