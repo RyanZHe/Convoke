@@ -1,4 +1,4 @@
-import { usagePacing } from './usage-pacing.js';
+import { matchesUsageModel, usagePacing, usageReportId } from './usage-pacing.js';
 import { limitTitle, resetText } from './usage-limits.js';
 
 const RUNTIME_NAMES = {
@@ -6,6 +6,7 @@ const RUNTIME_NAMES = {
   claude: 'Claude',
   'cursor-agent': 'Cursor',
   antigravity: 'Antigravity',
+  opencode: 'OpenCode',
 };
 
 const MENTION_ALIASES = {
@@ -14,6 +15,7 @@ const MENTION_ALIASES = {
   cursor: 'cursor-agent',
   'cursor-agent': 'cursor-agent',
   antigravity: 'antigravity',
+  opencode: 'opencode',
 };
 
 const MODEL_WEIGHTS = [
@@ -104,6 +106,7 @@ export function selectSynthesisForecastParticipants(runtimes = [], catalogs = {}
 }
 
 export function forecastWindowApplies(runtimeId, model, window) {
+  if (runtimeId === 'opencode') return Boolean(window) && matchesUsageModel(window, model);
   const id = String(window?.id || '').toLowerCase();
   const label = String(window?.label || '').toLowerCase();
   const bucket = String(window?.bucket || '').toLowerCase();
@@ -188,9 +191,10 @@ function parseDraftMentions(text = '') {
   return { all, ids };
 }
 
-function findPlanAgent(planUsage, runtimeId) {
+function findPlanAgent(planUsage, runtimeId, model = '') {
   if (!Array.isArray(planUsage)) return null;
-  const direct = planUsage.find(item => item?.runtimeId === runtimeId);
+  const reportId = usageReportId(runtimeId, model);
+  const direct = planUsage.find(item => item?.runtimeId === reportId);
   if (direct?.windows?.length) return direct;
   if (runtimeId === 'antigravity') {
     const cli = planUsage.find(item => item?.runtimeId === 'antigravity-cli');
@@ -400,7 +404,7 @@ export function estimateParallelUsage({
       roleNote = mentioned ? '@mentioned' : 'may reply or pass';
     }
 
-    const agentUsage = findPlanAgent(planUsage, runtimeId);
+    const agentUsage = findPlanAgent(planUsage, runtimeId, model);
     const rawWindows = Array.isArray(agentUsage?.windows)
       ? agentUsage.windows.filter(win => win && forecastWindowApplies(runtimeId, model, win))
       : [];
@@ -429,7 +433,7 @@ export function estimateParallelUsage({
       reason: primaryWindow?.reason || '',
       estimatedCostUsd,
       quotaAvailable: Boolean(primaryWindow),
-      quotaSourceNote: runtimeId === 'antigravity' && agentUsage?.runtimeId === 'antigravity-cli' ? 'Based on Antigravity CLI quota' : '',
+      quotaSourceNote: runtimeId === 'antigravity' && agentUsage?.runtimeId === 'antigravity-cli' ? 'Based on Antigravity CLI quota' : agentUsage?.runtimeId === 'openrouter' ? 'Based on OpenRouter key limits' : '',
     };
   });
 
@@ -507,8 +511,8 @@ export function recordQuotaObservation(calibration = {}, beforePlanUsage = [], a
 
   for (const agent of agents) {
     if (!agent?.runtimeId || !Number.isFinite(agent.units) || agent.units <= 0) continue;
-    const before = findPlanAgent(beforePlanUsage, agent.runtimeId);
-    const after = findPlanAgent(afterPlanUsage, agent.runtimeId);
+    const before = findPlanAgent(beforePlanUsage, agent.runtimeId, agent.model);
+    const after = findPlanAgent(afterPlanUsage, agent.runtimeId, agent.model);
     if (!before || !after || before.stale || after.stale) continue;
     for (const afterWin of after.windows || []) {
       if (!afterWin?.id || !forecastWindowApplies(agent.runtimeId, agent.model, afterWin)) continue;

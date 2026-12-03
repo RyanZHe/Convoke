@@ -7,8 +7,8 @@ import { CHAT_RUNTIME_IDS, validateCompareEfforts } from './local-agents.js';
 import { validateCompareModels } from './models.js';
 import { RICH_FORMATTING } from './providers.js';
 
-const DISCUSSION_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
-export const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity' };
+const DISCUSSION_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', opencode: 'OpenCode' };
+export const DISCUSSION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity', opencode: 'opencode' };
 export const ALLOWED_REACTIONS = ['👍', '❤️', '😂', '🎯', '💡', '👀'];
 // Agent messages allowed after each user message before the chat waits for the user again.
 const MAX_AGENT_MESSAGES = 8;

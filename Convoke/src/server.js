@@ -41,6 +41,8 @@ import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameFo
 import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage, mergeCodexRateLimitsUpdate } from './usage.js';
+import { readOpenCodePlanUsage } from './opencode-usage.js';
+import { readOpenRouterUsage } from './openrouter-usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 import { ANTIGRAVITY_CLI_USAGE_ID, readAntigravityCliUsage } from './antigravity-quota.js';
 import { createAntigravity, antigravityRoot } from './antigravity.js';
@@ -575,7 +577,10 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   }
   let project = null;
   if (room.project) {
-    if (!providerCapabilities(selectedRuntime)?.projectRead) throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. Switch to its native connection in Settings.`);
+    if (!providerCapabilities(selectedRuntime)?.projectRead) {
+      const hint = selectedRuntime.id === 'opencode' ? 'Choose a project-capable agent.' : 'Switch to its native connection in Settings.';
+      throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. ${hint}`);
+    }
     // The folder may have been moved or deleted since it was attached.
     try {
       project = validateProject(room.project);
@@ -638,7 +643,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     if (flag) {
       const name = flag[1].toLowerCase();
       const id = name === 'cursor' ? 'cursor-agent' : name;
-      if (!CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose codex, claude, cursor, or antigravity as the reviewer.');
+      if (!CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose codex, claude, cursor, antigravity, or opencode as the reviewer.');
       if (id === selectedRuntime.id) throw new Error('Choose a different reviewer or omit --reviewer for same-agent review.');
       reviewer = withWebSearch(selectChatRuntime(runtimes, id));
     }
@@ -658,7 +663,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false } = {}) {
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
@@ -932,7 +937,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const blockedAntigravityUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
     const antigravityCli = id === ANTIGRAVITY_CLI_USAGE_ID;
-    const name = antigravityCli ? 'Antigravity' : id === 'claude' ? 'Claude' : 'Cursor';
+    const name = { [ANTIGRAVITY_CLI_USAGE_ID]: 'Antigravity', claude: 'Claude', 'cursor-agent': 'Cursor', opencode: 'OpenCode', openrouter: 'OpenCode' }[id];
     const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
     if (antigravityCli && !runtime?.executablePath) {
       subscriptionUsage.delete(id);
@@ -941,13 +946,19 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
     if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
     if (antigravityCli && blockedAntigravityUsage.has(runtime.executablePath)) return blockedAntigravityUsage.get(runtime.executablePath);
-    const identity = async () => JSON.stringify([runtime.transport, antigravityCli ? runtime.executablePath : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    const identity = async () => JSON.stringify([runtime.transport, antigravityCli || id === 'opencode' || id === 'openrouter' ? runtime.executablePath : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = antigravityCli ? readAntigravityCliUsageImpl : nativeCursor ? () => providers.cursorAccount('usage') : id === 'claude' ? readClaudePlanUsageImpl : readCursorPlanUsageImpl;
+      const reader = nativeCursor ? () => providers.cursorAccount('usage') : {
+        [ANTIGRAVITY_CLI_USAGE_ID]: readAntigravityCliUsageImpl,
+        claude: readClaudePlanUsageImpl,
+        'cursor-agent': readCursorPlanUsageImpl,
+        opencode: readOpenCodePlanUsageImpl,
+        openrouter: readOpenRouterUsageImpl,
+      }[id];
       cached.task = Promise.resolve().then(() => reader({ runtime, env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
         cached.value = result;
       }).catch(cause => {
@@ -1341,11 +1352,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const refresh = url.searchParams.get('refresh') === '1';
         const antigravityRuntime = runtimes.find(runtime => runtime.id === 'antigravity');
+        const openCodeRuntime = runtimes.find(runtime => runtime.id === 'opencode');
         const agents = await Promise.all([
           getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
           ...(antigravityRuntime ? [getSubscriptionUsage(antigravityRuntime, ANTIGRAVITY_CLI_USAGE_ID, refresh)] : []),
+          // OpenRouter usage is read with the key saved in OpenCode.
+          ...(openCodeRuntime?.enabled ? [getSubscriptionUsage(openCodeRuntime, 'opencode', refresh), getSubscriptionUsage(openCodeRuntime, 'openrouter', refresh)] : []),
         ]);
         return respond(res, 200, { agents });
       }

@@ -1,4 +1,4 @@
-import { usagePacing } from './usage-pacing.js';
+import { matchesUsageModel, usagePacing, usageReportId } from './usage-pacing.js';
 
 // Resolve presets only against installed agents and discovered model IDs.
 export const MODEL_PRESETS = [
@@ -164,6 +164,7 @@ function normalizer(values, minSpan = 0) {
 
 const GENERIC_CODEX_TOKENS = new Set(['codex', 'gpt', 'openai', 'limit', 'usage']);
 function windowApplies(runtimeId, model, window) {
+  if (runtimeId === 'opencode') return matchesUsageModel(window, model);
   const id = String(window.id || '').toLowerCase();
   const label = String(window.label || '').toLowerCase();
   const bucket = String(window.bucket || '').toLowerCase();
@@ -223,7 +224,8 @@ function pacingFact(pacing) {
 
 // Summarizes the most constrained applicable quota window for a provider/model candidate.
 export function candidatePacing(planUsage, runtimeId, model = '', now = Date.now(), paceCache = null) {
-  const agent = Array.isArray(planUsage) ? planUsage.find(item => item?.runtimeId === runtimeId) : null;
+  const reportId = usageReportId(runtimeId, model);
+  const agent = Array.isArray(planUsage) ? planUsage.find(item => item?.runtimeId === reportId) : null;
   if (!agent || agent.stale || !Array.isArray(agent.windows) || !agent.windows.length) return null;
   const windows = agent.windows.filter(window => window && windowApplies(runtimeId, model, window));
   if (!windows.length) return null;

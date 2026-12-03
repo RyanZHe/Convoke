@@ -101,6 +101,19 @@ test('parsers extract completed answers and reject failures and incomplete resul
   assert.equal(parseAgentOutput('codex', jsonl).content, 'Hello');
   assert.throws(() => parseAgentOutput('codex', '{"type":"turn.failed","error":{"message":"Login required"}}'), /Login required/);
   assert.throws(() => parseAgentOutput('codex', '{"type":"turn.started"}'), /no completed answer/);
+  assert.equal(parseAgentOutput('opencode', [
+    { type: 'reasoning', part: { text: 'Internal' } },
+    { type: 'text', part: { text: 'Hello ' } },
+    { type: 'text', part: { text: 'there' } },
+  ].map(JSON.stringify).join('\n')).content, 'Hello there');
+  assert.throws(() => parseAgentOutput('opencode', '{"type":"error","error":{"message":"Model not found"}}'), /Model not found/);
+  assert.throws(() => parseAgentOutput('opencode', '{"type":"step_start"}'), /no readable answer/);
+  const openCode = parseAgentOutput('opencode', [
+    { type: 'text', part: { text: 'Done' } },
+    { type: 'step_finish', part: { cost: 0, tokens: { input: 10, output: 2, reasoning: 1, cache: { read: 4, write: 3 } } } },
+  ].map(JSON.stringify).join('\n'));
+  assert.deepEqual(openCode.usage, { input_tokens: 10, output_tokens: 2, reasoning_tokens: 1, cache_read_input_tokens: 4, cache_creation_input_tokens: 3 });
+  assert.equal(openCode.costUsd, 0);
   for (const id of ['claude', 'cursor-agent']) {
     assert.equal(parseAgentOutput(id, '{"type":"result","subtype":"success","result":"Hi"}').content, 'Hi');
     assert.throws(() => parseAgentOutput(id, '{"type":"result","is_error":true,"result":"Sign in"}'), /Sign in/);
@@ -205,6 +218,17 @@ test('explicit local routing preserves context and returns CLI failures without 
     assert.match((await response.json()).error, /Please sign in/);
     assert.ok(store.data.messages.some(m => m.kind === 'error' && m.runtimeId === 'codex'));
   }, [runtime('codex')], async () => { throw new Error('Please sign in'); });
+});
+
+test('Ask sends the full OpenCode identifier through the CLI connection', async () => {
+  const model = 'openrouter/google/gemma-4-31b-it:free';
+  await withApi(async ({ calls, send, store }) => {
+    assert.equal((await send({ body: 'Hello', runtimeId: 'opencode', model })).status, 200);
+    assert.equal(calls[0].runtime.transport, 'cli');
+    assert.equal(calls[0].runtime.model, model);
+    assert.equal(store.data.messages.at(-1).senderId, 'local:opencode');
+    assert.equal(store.data.messages.at(-1).requestedModel, model);
+  }, [{ ...runtime('opencode'), name: 'OpenCode', transport: 'cli' }]);
 });
 
 test('Ask honors the picked model in every chat; removed modes are rejected', async () => {

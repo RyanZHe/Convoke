@@ -1,6 +1,6 @@
 # Convoke
 
-A local conversation workspace for Codex, Claude, Cursor, and Antigravity ACP.
+A local conversation workspace for Codex, Claude, Cursor, Antigravity ACP, and OpenCode.
 
 - Ask: one response from the selected local runtime, with its model and thinking settings.
 - Compare: independent answers from at least two selected local runtimes, with one-click **Continue with &lt;Agent&gt;** and **Synthesize these answers** on completed comparisons.

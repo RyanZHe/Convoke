@@ -1,3 +1,14 @@
+export function matchesUsageModel(window, model) {
+  const id = String(model || '').toLowerCase();
+  if (window.modelPrefix && !id.startsWith(window.modelPrefix.toLowerCase())) return false;
+  if (window.modelSuffix && !id.endsWith(window.modelSuffix.toLowerCase())) return false;
+  if (Array.isArray(window.modelIds)) return window.modelIds.some(item => item.toLowerCase() === id);
+  return true;
+}
+
+// OpenCode sends OpenRouter models with the OpenRouter key, so that key's report sets their limits.
+export const usageReportId = (runtimeId, model) => runtimeId === 'opencode' && /^openrouter\//i.test(String(model || '')) ? 'openrouter' : runtimeId;
+
 // Compare usage with the elapsed share of a known reset window.
 export function usagePacing(window, now = Date.now()) {
   if (!Number.isFinite(window?.usedPercent) || !window.resetsAt) return null;
