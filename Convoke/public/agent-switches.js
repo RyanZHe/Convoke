@@ -1,7 +1,7 @@
 // Which agents answered each prompt in a conversation, and where the conversation switched agents.
 // Derived only from saved messages and the live operation, so it works for every existing chat.
 
-const SWITCH_AGENT_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity' };
+const SWITCH_AGENT_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', opencode: 'OpenCode' };
 const MODE_NAMES = { ask: 'Ask', compare: 'Compare', fusion: 'Synthesize', discuss: 'Discuss' };
 const name = id => SWITCH_AGENT_NAMES[id] || id;
 const list = ids => ids.length > 2 ? `${ids.slice(0, -1).map(name).join(', ')} and ${name(ids.at(-1))}` : ids.map(name).join(' and ');

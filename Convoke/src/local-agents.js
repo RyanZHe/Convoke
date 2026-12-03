@@ -3,17 +3,18 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivityTracker, finalizeActivity } from './activity.js';
+import { parseOpenCodeOutput, prepareOpenCodeChat } from './opencode.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 
 export const CHAT_RUNTIME_IDS = Object.keys(PROVIDER_CAPABILITIES);
 
 export function selectChatRuntime(runtimes, id = 'auto') {
-  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose Codex, Claude, Cursor, or Antigravity ACP for chat. Desktop apps cannot answer through the CLI adapter.');
+  if (id !== 'auto' && !CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose a supported chat agent. Desktop apps cannot answer through the CLI adapter.');
   const runtime = id === 'auto'
     ? CHAT_RUNTIME_IDS.map(key => runtimes.find(r => r.id === key)).find(r => r?.enabled)
     : runtimes.find(r => r.id === id);
   if (!runtime?.enabled || !runtime.executablePath && !(runtime.transport === 'native' && ['claude', 'cursor-agent'].includes(runtime.id))) throw new Error(id === 'auto'
-    ? 'No enabled local chat agent found. Install and sign in to Codex, Claude, Cursor, or Antigravity ACP, then enable it in Settings.'
+    ? 'No enabled local chat agent found. Install and sign in to a supported agent, then enable it in Settings.'
     : `${runtime?.name || id} is missing or disabled. Check Agent status and Settings.`);
   return runtime;
 }
@@ -57,6 +58,7 @@ export function agentArguments(id, { webSearch = false, project = null, platform
   if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', webSearch ? 'WebSearch,WebFetch' : '', ...(webSearch ? ['--allowedTools', 'WebSearch,WebFetch'] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
   // The runner creates an empty per-request directory; trust applies to that cwd only.
   if (id === 'cursor-agent') return ['-p', '--mode', 'ask', '--output-format', 'stream-json', '--trust'];
+  if (id === 'opencode') return ['run', '--standalone', '--format', 'json', '--archived', '--title', 'Convoke chat', '--agent', 'plan'];
   throw new Error('Unsupported local chat agent');
 }
 
@@ -110,6 +112,7 @@ export function parseAgentOutput(id, stdout) {
     if (!events.some(e => e.type === 'turn.completed') || !content?.trim()) throw new Error('Codex returned no completed answer. Check the CLI version and sign-in.');
     return { content, usage: events.find(e => e.type === 'turn.completed')?.usage || null, model: reportedModel(events) };
   }
+  if (id === 'opencode') return parseOpenCodeOutput(events);
   let result;
   try { result = JSON.parse(stdout); } catch { result = events.findLast(e => e.type === 'result'); }
   if (result?.is_error || (result?.subtype && result.subtype !== 'success')) throw new Error(String(result.result || result.errors?.join('; ') || 'Agent request failed').slice(0, 500));
@@ -177,6 +180,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         slotAcquired = true;
         const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'convoke-chat-')));
         const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
+        if (runtime.id === 'opencode') await prepareOpenCodeChat(cwd);
         const tracker = createActivityTracker(runtime.id, { root: project?.path });
         // The caller keeps this reference; the timeline grows in place as events arrive.
         if (tracker) onActivity?.(tracker.state);
@@ -190,6 +194,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         // Do not inherit Electron's Node mode or a parent CLI's nested-session marker.
         delete childEnv.ELECTRON_RUN_AS_NODE;
         delete childEnv.CLAUDECODE;
+        if (runtime.id === 'opencode') childEnv.PWD = cwd;
         const output = await new Promise((resolve, reject) => {
           if (signal?.aborted) return reject(new Error('Local chat cancelled'));
           const child = spawnImpl(command.file, command.args, {

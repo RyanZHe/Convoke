@@ -67,6 +67,16 @@ test('automatic selection excludes saved custom models from an unavailable catal
   assert.deepEqual(models.codex, []);
 });
 
+test('the OpenCode picker includes all 36 exact model IDs and keeps the free variants distinct', async () => {
+  const { opencode } = await discoverChatModels({ runtimes: [], readFileImpl: async () => '{}' });
+  const ids = opencode.map(model => model.id);
+  assert.equal(new Set(ids).size, 36);
+  assert.deepEqual(['opencode-go/', 'opencode/', 'openrouter/'].map(prefix => ids.filter(id => id.startsWith(prefix)).length), [18, 5, 13]);
+  assert.deepEqual(validateCompareModels({ opencode: 'openrouter/nvidia/nemotron-3.5-super-vl:free' }, ['opencode']), { opencode: 'openrouter/nvidia/nemotron-3.5-super-vl:free' });
+  assert.ok(ids.includes('openrouter/nvidia/nemotron-3.5-super-vl'));
+  assert.ok(ids.includes('openrouter/nvidia/nemotron-3.5-super-vl:free'));
+});
+
 test('comparison model IDs validate before reaching a CLI', () => {
   assert.deepEqual(validateCompareModels({ codex: 'test-model', claude: '' }, ['codex', 'claude']), { codex: 'test-model', claude: '' });
   for (const invalid of [null, [], { unknown: 'test' }, { codex: '--bad & command' }, { codex: 1 }, { codex: 'x'.repeat(151) }]) {

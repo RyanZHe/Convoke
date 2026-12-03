@@ -33,7 +33,8 @@ export function validateRuntimeSettings(runtimes, platform = process.platform) {
     if (platform === 'win32' && executablePath && !/\.(exe|cmd|bat)$/i.test(executablePath)) throw new Error('Choose an .exe, .cmd, or .bat executable');
     settings[runtime.id] = { enabled: runtime.enabled, executablePath };
     if (runtime.transport !== undefined && !['native', 'cli'].includes(runtime.transport)) throw new Error('Choose a native or CLI connection.');
-    if (runtime.transport === 'cli' && !['codex', 'claude', 'cursor-agent'].includes(runtime.id)) throw new Error('This provider has no CLI compatibility adapter.');
+    if (runtime.transport === 'cli' && !['codex', 'claude', 'cursor-agent', 'opencode'].includes(runtime.id)) throw new Error('This provider has no CLI compatibility adapter.');
+    if (runtime.id === 'opencode' && runtime.transport === 'native') throw new Error('OpenCode uses its CLI connection.');
     if (runtime.transport) settings[runtime.id].transport = runtime.transport;
     if (runtime.model !== undefined && (typeof runtime.model !== 'string' || runtime.model.length > 150 || (runtime.model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(runtime.model)))) throw new Error('Model must be a model ID using letters, numbers, dots, colons, slashes, underscores, or hyphens');
     if (runtime.model) settings[runtime.id].model = runtime.model;
@@ -100,7 +101,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
       }
     }
     if (override && !executablePath) error = 'The configured file is missing or not executable.';
-    const transport = preference?.transport || 'native';
+    const transport = runtime.id === 'opencode' ? 'cli' : preference?.transport || 'native';
     const bundledSdk = !override && transport === 'native' && ['claude', 'cursor-agent'].includes(runtime.id);
     const installed = Boolean(executablePath) || bundledSdk;
     return { ...runtime, transport, capabilities: providerCapabilities({ ...runtime, transport }), model: preference?.model || null, effort: preference?.effort || null, allowedModels: Array.isArray(preference?.allowedModels) ? [...preference.allowedModels] : null, installed, executablePath, configuredPath: override, enabled: installed && (preference?.enabled ?? true), selected: preference?.enabled ?? installed, source: override ? 'manual' : bundledSdk && !executablePath ? 'bundled-sdk' : 'automatic', error: installed ? null : error };

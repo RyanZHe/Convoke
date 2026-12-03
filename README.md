@@ -1,6 +1,6 @@
 # Convoke Workspace — working starter
 
-A local workspace for chatting with Codex, Claude, Cursor, and Antigravity ACP, comparing their answers, and working in project folders.
+A local workspace for chatting with Codex, Claude, Cursor, Antigravity ACP, and OpenCode, comparing their answers, and working in project folders.
 
 ## Goals
 
@@ -69,7 +69,13 @@ These images are derivatives of those designs, so they carry the same terms: **n
 | Cursor | Official Cursor SDK | Separate SDK sign-in in Settings, or `CURSOR_API_KEY` | Conversational only |
 | Antigravity | Official Google ACP runtime | Same sign-in as the Antigravity CLI | Conversational only |
 
-**Settings > Connection** offers **Native integration** or explicit **CLI compatibility** for Codex, Claude, and Cursor. Compatibility mode uses existing CLI authentication and fresh sessions. There is no automatic fallback. Codex still needs its executable installed; Claude and Cursor SDKs are bundled. Cursor SDK does not use the selected Agent CLI executable. OpenCode and Gemini CLI remain discovery-only. WSL installations are not scanned.
+**Settings > Connection** offers **Native integration** or explicit **CLI compatibility** for Codex, Claude, and Cursor. Compatibility mode uses existing CLI authentication and fresh sessions. There is no automatic fallback. Codex still needs its executable installed; Claude and Cursor SDKs are bundled. Cursor SDK does not use the selected Agent CLI executable. Gemini CLI remains discovery-only. WSL installations are not scanned.
+
+**OpenCode** uses the installed OpenCode 2 CLI and its existing provider sign-ins. When the CLI is detected and enabled, select **OpenCode** in the chat model picker. The list includes 36 models across OpenCode Go, OpenCode Console, and OpenRouter. Use [OpenCode’s `/connect` command](https://opencode.ai/docs/cli/providers/) to connect the providers you use. Each Convoke turn runs in a fresh chat session with local tools disabled. OpenCode archives the session in its own history.
+
+**OpenCode usage** shows the Go 5-hour, weekly, and monthly limits and any Console budgets reported by the active workspace in **Usage → Limits**. OpenCode uses its existing CLI sign-in for this check. Convoke records the tokens and cost reported for individual OpenCode replies in **Usage → Tokens** and **Usage → Cost**, including replies routed through OpenRouter. [OpenCode Go usage limits](https://opencode.ai/docs/console/go/#usage)
+
+**OpenRouter usage** shows the daily free-model request allowance and any credit limits or budgets on your OpenRouter key in **Usage → Limits**. OpenRouter reports usage only for an API key. Convoke reads the key you connected in OpenCode, sends it only to OpenRouter, and does not store it. Your OpenRouter credit balance is not shown because OpenRouter requires a management key to read it. [OpenRouter limits](https://openrouter.ai/docs/api-reference/limits)
 
 For native Codex and Cursor, open Settings and use **Sign in**; complete the displayed browser link on the computer running Convoke. Sign out removes the provider's saved login. A Cursor environment API key still overrides SDK browser sign-in. Revoke a Cursor SDK-minted key from the provider dashboard if needed; local sign-out only forgets it.
 

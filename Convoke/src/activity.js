@@ -258,6 +258,10 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     // Returns true when the timeline changed.
     push(event) {
       if (!event || typeof event !== 'object') return false;
+      if (runtimeId === 'opencode') {
+        if (event.type !== 'text' || typeof event.part?.text !== 'string' || !event.part.text.trim()) return false;
+        return Boolean(add({ kind: 'text', text: boundedText(event.part.text) }));
+      }
       try { return runtimeId === 'codex' ? codex(event) : claude(event); } catch { return false; }
     },
   };

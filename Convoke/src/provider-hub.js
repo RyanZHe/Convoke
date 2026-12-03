@@ -122,7 +122,10 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         slotAcquired = true;
         if (runtime.transport === 'cli') {
           const files = turnAttachments(history, { turnId, startIndex: discussion?.startIndex });
-          if (files.some(item => item.kind === 'image')) throw new Error(`${runtime.name} cannot read images through its CLI compatibility connection. Switch it to the native connection in Settings, or choose another agent.`);
+          if (files.some(item => item.kind === 'image')) {
+            const hint = runtime.id === 'opencode' ? 'Choose another agent.' : 'Switch it to the native connection in Settings, or choose another agent.';
+            throw new Error(`${runtime.name} cannot read images through its CLI connection. ${hint}`);
+          }
           if (!files.length) return await legacyRunner.run(options);
           const last = options.messages.at(-1);
           return await legacyRunner.run({ ...options, messages: [...options.messages.slice(0, -1), { ...last, content: await inlineTextAttachments(last.content, files, attachmentStore) }] });

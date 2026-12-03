@@ -4,11 +4,138 @@ import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { normalizeClaudePlanUsage, normalizeCursorPlanUsage, cursorSession, readClaudePlanUsage, readCursorPlanUsage, readCursorDatabaseToken, writeClaudeCredentials } from '../src/subscription-usage.js';
+import { normalizeOpenCodeUsage, readOpenCodePlanUsage } from '../src/opencode-usage.js';
+import { normalizeOpenRouterUsage, readOpenRouterUsage } from '../src/openrouter-usage.js';
+import { candidatePacing } from '../public/model-presets.js';
+import { forecastWindowApplies } from '../public/usage-forecast.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
 const response = data => new Response(JSON.stringify(data));
 const token = (user = 'user_test', expires = Date.now() / 1000 + 3600) => `header.${Buffer.from(JSON.stringify({ sub: `auth0|${user}`, exp: expires })).toString('base64url')}.signature`;
+
+test('OpenCode Go windows and Console budgets stay scoped to the models they cover', () => {
+  const now = Date.parse('2026-12-03T12:00:00Z');
+  const reset = now + 3 * 3600000;
+  const report = normalizeOpenCodeUsage({
+    workspace: { id: 'private-workspace', name: 'Offline fixture' },
+    go: { rolling: { percent: 37, resetsAt: reset }, weekly: { percent: 0 }, monthly: { percent: 100, limited: true } },
+    budgets: [
+      { id: 'general', limit: 40, spent: 5, coverage: 'all', resetsAt: reset },
+      { id: 'individual', limit: 20, spent: 12, per: 'model', models: [
+        { providerID: 'opencode', modelID: 'test-a', spent: 12 },
+        { providerID: 'opencode', modelID: 'test-b', spent: 2 },
+      ] },
+    ],
+  }, new Date(now));
+  assert.deepEqual(report.windows.map(window => window.usedPercent), [37, 0, 100, 12.5, 60, 10]);
+  assert.equal(report.windows[0].resetsAt, '2026-12-03T15:00:00.000Z');
+  assert.ok(!JSON.stringify(report).includes('private-workspace'));
+  const scoped = report.windows.filter(window => forecastWindowApplies('opencode', 'opencode/test-b', window));
+  assert.deepEqual(scoped.map(window => window.usedPercent), [12.5, 10]);
+  assert.equal(candidatePacing([report], 'opencode', 'openrouter/test/model', now), null);
+  assert.equal(candidatePacing([report], 'opencode', 'opencode-go/test', now).exhausted, true);
+  assert.equal(normalizeOpenCodeUsage(null).status, 'unavailable');
+});
+
+test('OpenCode reads usage through the installed CLI without issuing a chat turn or exposing raw errors', async () => {
+  const runtime = { id: 'opencode', executablePath: process.execPath };
+  const report = await readOpenCodePlanUsage({ runtime, env: { ELECTRON_RUN_AS_NODE: '1' }, execFileImpl: async (file, args, options) => {
+    assert.equal(file, process.execPath);
+    assert.deepEqual(args, ['api', 'experimental.usage.limits', '--standalone']);
+    assert.equal(options.env.ELECTRON_RUN_AS_NODE, undefined);
+    return { stdout: JSON.stringify({ data: { workspace: { id: 'private-id' }, go: { rolling: { percent: 42 } }, budgets: [] } }) };
+  } });
+  assert.equal(report.windows[0].usedPercent, 42);
+  await assert.rejects(readOpenCodePlanUsage({ runtime, execFileImpl: async () => { throw new Error('private CLI output'); } }), error => error.code === 'response' && !error.message.includes('private'));
+});
+
+test('OpenRouter free requests and credit budgets apply only to OpenRouter models', () => {
+  const now = new Date('2026-12-03T18:00:00Z');
+  const report = normalizeOpenRouterUsage({
+    label: 'sk-or-v1-private', workspace_id: 'private-workspace',
+    free_model_daily_requests: { used: 250, limit: 1000, remaining: 750 },
+    budgets: [
+      { scope: 'key_limit', budget_id: 'private-budget', limit_usd: 50, spend_usd: 12.5, reset_interval: 'monthly', resets_at: '2027-01-01T00:00:00.000Z' },
+      { scope: 'workspace', limit_usd: 10, spend_usd: 9, reset_interval: 'weekly', resets_at: '2026-12-07T00:00:00.000Z' },
+      { scope: 'guardrail', limit_usd: null, spend_usd: 1, reset_interval: null },
+    ],
+  }, now);
+  assert.deepEqual(report.windows.map(window => [window.label, window.usedPercent]), [['Daily free requests', 25], ['Monthly key limit', 25], ['Weekly workspace budget', 90]]);
+  assert.equal(report.windows[0].resetsAt, '2026-12-04T00:00:00.000Z');
+  assert.equal(report.windows[1].startsAt, '2026-12-01T00:00:00.000Z');
+  assert.ok(!JSON.stringify(report).includes('private'));
+  const applies = model => report.windows.filter(window => forecastWindowApplies('opencode', model, window)).map(window => window.id);
+  assert.deepEqual(applies('openrouter/test/model:free'), ['free-daily', 'budget-0', 'budget-1']);
+  assert.deepEqual(applies('openrouter/test/model'), ['budget-0', 'budget-1']);
+  assert.deepEqual(applies('opencode-go/test'), []);
+  assert.equal(candidatePacing([report], 'opencode', 'openrouter/test/model', now.getTime()).label, 'Weekly workspace budget');
+  assert.equal(candidatePacing([report], 'opencode', 'opencode-go/test', now.getTime()), null);
+  const spent = normalizeOpenRouterUsage({ budgets: [{ scope: 'key_limit', limit_usd: 5, spend_usd: 5, reset_interval: 'daily', resets_at: '2026-12-04T00:00:00Z' }] }, now);
+  assert.equal(candidatePacing([spent], 'opencode', 'openrouter/test/model:free', now.getTime()).exhausted, true);
+  assert.equal(normalizeOpenRouterUsage({}).status, 'unavailable');
+});
+
+test('OpenRouter usage reuses the key saved in OpenCode and keeps it out of reports and errors', async () => {
+  const runtime = { id: 'opencode', executablePath: process.execPath };
+  const secret = 'sk-or-v1-offline-secret';
+  const exported = JSON.stringify([{ id: 'cred_test', integrationID: 'openrouter', label: 'OpenRouter', active: true, value: { type: 'key', key: secret } }]);
+  const execFileImpl = async (file, args, options) => {
+    assert.deepEqual(args, ['auth', 'export', 'openrouter', '--standalone']);
+    assert.equal(options.cwd, os.tmpdir());
+    return { stdout: exported };
+  };
+  const report = await readOpenRouterUsage({ runtime, execFileImpl, fetchImpl: async (url, options) => {
+    assert.equal(url, 'https://openrouter.ai/api/v1/key');
+    assert.equal(options.headers.Authorization, `Bearer ${secret}`);
+    return response({ data: { free_model_daily_requests: { used: 5, limit: 50, remaining: 45 }, budgets: [] } });
+  } });
+  assert.equal(report.windows[0].usedPercent, 10);
+  assert.match(report.accountKey, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(report).includes(secret));
+  const failure = (fetchImpl, exec = execFileImpl) => readOpenRouterUsage({ runtime, execFileImpl: exec, fetchImpl }).then(() => assert.fail('expected a failure'), error => error);
+  const rejected = await failure(async () => new Response('{}', { status: 401 }));
+  assert.equal(rejected.code, 'auth');
+  assert.equal(rejected.accountKey, report.accountKey);
+  assert.equal((await failure(async () => { throw new Error(secret); })).code, 'network');
+  assert.equal((await failure(async () => new Response('{}', { status: 429 }))).code, 'rate_limit');
+  assert.equal((await failure(async () => response({ unexpected: true }))).code, 'response');
+  const noRequest = () => assert.fail('no request without a key');
+  assert.equal((await failure(noRequest, async () => ({ stdout: '[]' }))).code, 'credentials');
+  const broken = await failure(noRequest, async () => { throw Object.assign(new Error(secret), { stdout: exported }); });
+  assert.equal(broken.code, 'response');
+  for (const error of [rejected, broken]) assert.ok(!error.message.includes(secret));
+});
+
+test('the usage API caches the enabled OpenCode and OpenRouter reports and refreshes them on request', async () => {
+  let calls = 0;
+  let routerCalls = 0;
+  let enabled = true;
+  const server = createApp({
+    store: { data: seededData(), save() {} }, env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'opencode', transport: 'cli', executablePath: process.execPath, enabled }] }),
+    readOpenCodePlanUsageImpl: async () => normalizeOpenCodeUsage({ go: { rolling: { percent: ++calls } } }),
+    readOpenRouterUsageImpl: async () => ({ ...normalizeOpenRouterUsage({ free_model_daily_requests: { used: ++routerCalls, limit: 100 } }), accountKey: 'private-fingerprint' }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const get = async (refresh = false) => (await (await fetch(`http://127.0.0.1:${server.address().port}/api/usage${refresh ? '?refresh=1' : ''}`)).json()).agents;
+  const find = (agents, id) => agents.find(agent => agent.runtimeId === id);
+  try {
+    assert.equal(find(await get(), 'opencode').windows[0].usedPercent, 1);
+    const cached = await get();
+    assert.equal(find(cached, 'opencode').windows[0].usedPercent, 1);
+    assert.equal(find(cached, 'openrouter').windows[0].usedPercent, 1);
+    assert.ok(!JSON.stringify(cached).includes('private-fingerprint'));
+    const refreshed = await get(true);
+    assert.equal(find(refreshed, 'opencode').windows[0].usedPercent, 2);
+    assert.equal(find(refreshed, 'openrouter').windows[0].usedPercent, 2);
+    enabled = false;
+    const disabled = await get();
+    assert.equal(find(disabled, 'opencode'), undefined);
+    assert.equal(find(disabled, 'openrouter'), undefined);
+    assert.deepEqual([calls, routerCalls], [2, 2]);
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
 
 test('Claude OAuth quotas use percentages directly and reject unknown values', () => {
   const report = normalizeClaudePlanUsage({ five_hour: { utilization: 0, resets_at: '2026-11-06T10:00:00Z' }, seven_day: { utilization: 32.5 }, seven_day_sonnet: { utilization: '50' }, seven_day_opus: { utilization: null } });
