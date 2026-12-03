@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPrompt, routeByCategory, candidatePacing, WORK_CATEGORIES } from '../public/model-presets.js';
+import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, WORK_CATEGORIES } from '../public/model-presets.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
 const entry = (name, { intelligence = 50, coding = null, domains = {}, outputSpeed = 100, firstToken = 1, priceInput = 1, priceOutput = 4 } = {}) =>
@@ -75,6 +75,14 @@ test('Auto respects project folders, web search, and spent plans', () => {
 test('Auto falls back to presets when no enabled model has scores', () => {
   assert.equal(routeByCategory({ runtimes, catalogs, benchmarks: {}, text: 'hi' }), null);
   assert.equal(routeByCategory({ runtimes: runtimes.map(runtime => ({ ...runtime, enabled: false })), catalogs, benchmarks, text: 'hi' }), null);
+});
+
+test('Auto preset fallback respects an explicit web search selection', () => {
+  const options = { runtimes, catalogs, text: 'What is 2+2?', webSearchAgents: ['claude'] };
+  for (const scores of [{}, { codex: benchmarks.codex }]) {
+    assert.equal(routeChatAuto({ ...options, benchmarks: scores, webSearch: true }).runtimeId, 'claude');
+    assert.equal(routeChatAuto({ ...options, benchmarks: scores, webSearch: false }).runtimeId, 'codex');
+  }
 });
 
 test('model signatures ignore vendor, thinking level, and word order', () => {

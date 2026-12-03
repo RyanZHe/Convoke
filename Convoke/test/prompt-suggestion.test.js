@@ -10,6 +10,44 @@ test('suggestions are cleaned to one plain line', () => {
   assert.equal(sanitizeSuggestion('z'.repeat(400)).length, 280);
 });
 
+test('improve-prompt rewrites drafts independently of chat turns', async t => {
+  const messages = [
+    { id: 'q', conversationId: 'room', senderId: 'you', body: 'Auto picks the wrong fallback.', kind: 'message' },
+    { id: 'q2', conversationId: 'other', senderId: 'you', body: 'Unrelated conversation.', kind: 'message' },
+  ];
+  const store = { data: { conversations: [{ id: 'room', type: 'chat', title: 'Routing' }], messages, tasks: [] }, save() {} };
+  const calls = [];
+  const app = createApp({
+    store,
+    env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, executablePath: '/codex' }] }),
+    runLocalAgentImpl: async options => {
+      calls.push(options);
+      return { content: 'Investigate how Auto chooses its fallback.\nVerify the fix with routing tests.' };
+    },
+  });
+  await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => app.close(resolve)));
+  const improve = payload => fetch(`http://127.0.0.1:${app.address().port}/api/improve-prompt`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  assert.equal((await improve({ draft: '   ' })).status, 400);
+  assert.equal(calls.length, 0);
+
+  const reply = await improve({ draft: 'improve the auto functionality', conversationId: 'room', runtimeId: 'codex' });
+  assert.equal(reply.status, 200);
+  assert.equal((await reply.json()).prompt, 'Investigate how Auto chooses its fallback.\nVerify the fix with routing tests.');
+  assert.equal(calls[0].persistent, false);
+  assert.equal(calls[0].project, undefined);
+  assert.deepEqual(JSON.parse(calls[0].messages[1].content), {
+    draft: 'improve the auto functionality', context: 'User: Auto picks the wrong fallback.',
+  });
+
+  assert.equal((await improve({ draft: 'draft a checklist' })).status, 200);
+  assert.equal(JSON.parse(calls[1].messages[1].content).context, '');
+  assert.equal(store.data.messages.length, 2);
+});
+
 test('suggest-prompt predicts the next message only after an agent reply', async () => {
   const calls = [];
   const store = {

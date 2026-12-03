@@ -5,7 +5,7 @@ import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usa
 import { renderContextMeter } from './context-meter.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
-import { MODEL_PRESETS, resolveModelPresets, routePreset, routeByCategory, routeTask } from './model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routeChatAuto, routeTask } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { mountSvgMarkup } from './inline-visuals.js';
@@ -82,6 +82,7 @@ $('toggleWideView')?.addEventListener('click', () => {
   try { localStorage.setItem('convoke-reading-prefs', JSON.stringify(readingPrefs)); } catch {}
   applyReadingPrefs();
 });
+let improvingPrompt = false;
 // Suggest next prompt: after an agent replies, ask for the likely next user message and show it
 // as ghost text in the empty composer. Tab accepts it. Off by default since each one is a request.
 let suggestPromptOn = false;
@@ -932,8 +933,9 @@ function autoRoute() {
   const text = $('draft').value;
   // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
   // Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
-  return routeByCategory({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project: projectApplies(), webSearch: webSearchSelections[room()?.id] === true, webSearchAgents: WEB_SEARCH_AGENTS, planUsage })
-    || routePreset(resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies(), planUsage }), text);
+  const webSearch = webSearchSelections[room()?.id] === true;
+  const project = projectApplies();
+  return routeChatAuto({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project, webSearch, webSearchAgents: WEB_SEARCH_AGENTS, planUsage });
 }
 function chatEffort(id, roomId = room()?.id) {
   if (!id || !THINKING_LEVELS[id]) return '';
@@ -3350,8 +3352,14 @@ function syncOperationState() {
 }
 const SEND_ICON = '<span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span>';
 function syncSendButton() {
-  syncDraftCommand();
+  const command = syncDraftCommand();
   const selected = room();
+  const input = $('draft');
+  const improve = $('improvePrompt');
+  improve.disabled = improvingPrompt || !selected || Boolean(selected.archivedAt) ||
+    !((command ? command.body : input.value).trim()) || Boolean(command?.warning);
+  improve.setAttribute('aria-busy', String(improvingPrompt));
+  improve.title = improvingPrompt ? 'Improving prompt…' : 'Improve prompt using your agent';
   const running = roomBusy(selected?.id);
   const interject = canInterject(selected?.id);
   const comparing = multiAgent();
@@ -4273,6 +4281,51 @@ function renderMessageAttachments(parent, attachments) {
 }
 $('closeImageViewer').onclick = () => $('imageViewer').close();
 $('imageViewer').addEventListener('click', event => { if (event.target === $('imageViewer')) $('imageViewer').close(); });
+$('improvePrompt').addEventListener('click', async () => {
+  const input = $('draft');
+  const selected = room();
+  const mode = currentMode;
+  const original = input.value;
+  const command = mode === 'ask' ? parseSlashCommand(original) : null;
+  const draft = (command ? command.body : original).trim();
+  if (improvingPrompt || !selected || selected.archivedAt || !draft || command?.warning) return;
+  const prefix = command ? original.slice(0, command.prefixLength).replace(/[ \t]*$/, ' ') : '';
+  const isCurrent = () => room()?.id === selected.id && !room()?.archivedAt && currentMode === mode;
+  const setDraft = value => {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const runtimeId = multiAgent() ? 'auto' : autoRoute()?.runtimeId ?? chatRuntimeId;
+  improvingPrompt = true;
+  syncSendButton();
+  try {
+    const { prompt } = await request('/api/improve-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ draft, runtimeId, conversationId: selected.draft ? undefined : selected.id }),
+    });
+    if (!isCurrent() || input.value !== original) return;
+    const improved = prefix + prompt;
+    const improvedCommand = parseSlashCommand(improved);
+    if (improved.length > input.maxLength ||
+        (command ? improvedCommand?.prefixLength !== prefix.length || improvedCommand?.warning : improvedCommand)) {
+      throw new Error('The rewrite could not be applied without changing the command or exceeding the draft limit.');
+    }
+    if (improved === original) { toast('The agent returned the same prompt.'); return; }
+    mentionController?.close();
+    setDraft(improved);
+    toast('Prompt improved', {
+      actionLabel: 'Undo',
+      onAction: () => {
+        if (isCurrent() && input.value === improved) setDraft(original);
+      },
+    });
+  } catch (error) {
+    if (isCurrent()) toast(error.message, { tone: 'error' });
+  } finally {
+    improvingPrompt = false;
+    syncSendButton();
+  }
+});
 $('composerForm').addEventListener('submit', async event => {
   event.preventDefault();
   if (composerFiles.some(item => item.status === 'uploading')) { toast('Wait for the files to finish attaching.'); return; }
@@ -5507,6 +5560,7 @@ function syncDraftCommand() {
   const selected = room();
   const canRunNow = Boolean(parsed.instant && parsed.readyToRun && !parsed.warning && selected && !selected.archivedAt && (parsed.command === '/goal' || parsed.command === '/research' || !roomBusy(selected.id)));
   runBtn.hidden = !canRunNow;
+  return parsed;
 }
 $('commandDraftRun')?.addEventListener('click', () => {
   mentionController?.close();

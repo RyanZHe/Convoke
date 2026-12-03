@@ -1397,6 +1397,8 @@ details[open] > summary.activity-row::after { content: '▾'; }
   color: var(--theme-text-secondary);
 }
 .attach-button:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
+.improve-prompt-button:disabled { opacity: .4; cursor: default; background: transparent; }
+.improve-prompt-button[aria-busy="true"] { opacity: 1; color: var(--theme-accent-text); cursor: progress; }
 .attach-button:focus-visible,
 .attachment-remove:focus-visible,
 .attachment-thumb:focus-visible,
