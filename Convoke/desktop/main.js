@@ -809,7 +809,8 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (document.querySelectorAll('.compare-agent-chip').length !== 3) throw new Error('Removed agent cannot be re-added');
       console.log('Compare participant display, add/remove, selection persistence, and selected-agent routing passed');
       document.getElementById('openSettings').click();
-      await waitFor(() => document.querySelectorAll('.runtime-model input').length === 4, 'Chat model settings missing');
+      // One Chat model field per chat agent: Codex, Claude, Cursor, Antigravity, OpenCode Go, OpenCode Zen, OpenRouter.
+      await waitFor(() => document.querySelectorAll('.runtime-model input').length === 7, 'Chat model settings missing');
       const googleSetup = document.querySelector('[data-runtime="antigravity"] .antigravity-setup');
       if (!googleSetup || !googleSetup.textContent.includes('Install or update ACP runtime')) throw new Error('Antigravity setup controls missing');
       const connectionChoices = document.querySelectorAll('[name="transport"]');

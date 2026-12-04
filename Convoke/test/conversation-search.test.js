@@ -49,6 +49,8 @@ test('sidebar history hides empty scoped chats until they have content', () => {
 
   assert.deepEqual(ids(filterConversations(rooms)), ['named', 'notes']);
   assert.deepEqual(ids(filterConversations(rooms, [], 'new chat')), ['named', 'notes']);
+  assert.deepEqual(ids(filterConversations(rooms, [], '', { openId: 'folder' })), ['folder', 'named', 'notes']);
+  assert.deepEqual(ids(filterConversations(rooms, [], 'unrelated', { openId: 'folder' })), []);
   const history = [{ conversationId: folderChat.id, senderId: 'you', body: 'First message' }];
   assert.deepEqual(ids(filterConversations(rooms, history)), ['folder', 'named', 'notes']);
   assert.deepEqual(ids(filterConversations(rooms, history, 'first message')), ['folder']);
