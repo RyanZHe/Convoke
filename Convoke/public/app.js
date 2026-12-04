@@ -1979,7 +1979,7 @@ function folderBadgeHue(name) {
 // Polling refreshes navigation often while an agent works. Rebuilding the whole list
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
 let navStructureKey = '';
-function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch)) {
+function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId })) {
   const times = conversationActivityTimes();
   const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
   const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
@@ -2068,7 +2068,7 @@ function renderNavigation() {
   $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
   syncConversationSortControl();
   const times = conversationActivityTimes();
-  const conversations = filterConversations(state.conversations, state.messages, conversationSearch);
+  const conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId });
   const searching = Boolean(conversationSearch.trim());
   const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
   const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);

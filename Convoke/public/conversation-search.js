@@ -1,5 +1,6 @@
 // Filter sidebar history and search titles and individual message bodies.
-export function filterConversations(conversations = [], messages = [], query = '') {
+// `openId` keeps the open chat listed even while it is still empty.
+export function filterConversations(conversations = [], messages = [], query = '', { openId } = {}) {
   const term = query.trim().toLowerCase();
   const conversationIdsWithMessages = new Set();
   const matchingIds = new Set();
@@ -10,7 +11,7 @@ export function filterConversations(conversations = [], messages = [], query = '
     }
   }
   return conversations.filter(conversation => {
-    const emptyScopedChat = (conversation.folderId || conversation.project?.path)
+    const emptyScopedChat = conversation.id !== openId && (conversation.folderId || conversation.project?.path)
       && conversation.autoTitle && conversation.title === 'New chat'
       && !conversation.discussion?.notes?.trim() && !conversationIdsWithMessages.has(conversation.id);
     if (emptyScopedChat) return false;
