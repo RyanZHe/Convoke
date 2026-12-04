@@ -2836,6 +2836,65 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .field-optional { font-weight: 500; color: var(--theme-text-muted); text-transform: none; letter-spacing: 0; }
 
 #editPromptDialog .room-form { width: min(640px, 90vw); }
+.improve-prompt-dialog .room-form { width: min(600px, 92vw); max-height: min(86vh, 860px); display: flex; flex-direction: column; }
+.improve-draft {
+  flex-shrink: 0;
+  margin: 14px 0 0;
+  padding: 9px 12px;
+  max-height: 6.6em;
+  overflow: auto;
+  border-left: 3px solid var(--theme-accent-border);
+  border-radius: 0 9px 9px 0;
+  background: var(--theme-canvas);
+  color: var(--theme-text-secondary);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.improve-questions { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin-top: 4px; padding: 0 2px 2px; }
+.improve-question { min-width: 0; margin: 18px 0 0; padding: 0; border: 0; }
+.improve-question:disabled { opacity: .6; }
+.improve-question legend { margin-bottom: 9px; padding: 0; color: var(--theme-text); font-size: 13px; font-weight: 600; line-height: 1.45; }
+.improve-question-kind { margin-left: 6px; color: var(--theme-text-muted); font-size: 11px; font-weight: 500; }
+.improve-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.improve-option { position: relative; display: inline-flex; max-width: 100%; }
+.improve-option input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.improve-option span {
+  padding: 6px 12px;
+  border: 1px solid var(--theme-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--theme-text);
+  font-size: 12.5px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.improve-option:hover span { background: var(--theme-surface-raised); border-color: var(--theme-border-strong); }
+.improve-option input:checked + span { background: var(--theme-accent-surface); border-color: var(--theme-accent-solid); color: var(--theme-accent-text); }
+.improve-option input[type=checkbox]:checked + span::before { content: '✓ '; }
+.improve-option input:focus-visible + span { outline: 2px solid var(--theme-accent-border); outline-offset: 2px; }
+.improve-questions input.improve-other { margin-top: 8px; padding: 8px 11px; font-size: 12.5px; }
+.improve-text {
+  width: 100%;
+  min-height: 2.8em;
+  resize: vertical;
+  padding: 8px 11px;
+  border: 1px solid var(--theme-border);
+  border-radius: 9px;
+  background: var(--theme-canvas);
+  color: var(--theme-text);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.improve-status { display: flex; align-items: center; gap: 10px; margin: 20px 0 6px; color: var(--theme-text-secondary); font-size: 12.5px; }
+.improve-spinner { flex-shrink: 0; width: 14px; height: 14px; border: 2px solid var(--theme-border-strong); border-top-color: var(--theme-accent-text); border-radius: 50%; animation: improve-spin .8s linear infinite; }
+@keyframes improve-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .improve-spinner { animation-duration: 2.4s; } }
+.improve-error { flex-shrink: 0; margin: 14px 0 0; color: var(--theme-danger-text); font-size: 12.5px; line-height: 1.5; }
+.improve-prompt-dialog .dialog-actions { flex-shrink: 0; }
 #editPromptBody, #reviewInput, #roomNotesText {
   width: 100%;
   max-height: 50vh;

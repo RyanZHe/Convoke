@@ -3379,7 +3379,7 @@ function syncSendButton() {
   improve.disabled = improvingPrompt || !selected || Boolean(selected.archivedAt) ||
     !((command ? command.body : input.value).trim()) || Boolean(command?.warning);
   improve.setAttribute('aria-busy', String(improvingPrompt));
-  improve.title = improvingPrompt ? 'Improving prompt…' : 'Improve prompt using your agent';
+  improve.title = improvingPrompt ? 'Improving prompt…' : 'Improve prompt: answer a few questions about your draft';
   const running = roomBusy(selected?.id);
   const interject = canInterject(selected?.id);
   const comparing = multiAgent();
@@ -4301,49 +4301,179 @@ function renderMessageAttachments(parent, attachments) {
 }
 $('closeImageViewer').onclick = () => $('imageViewer').close();
 $('imageViewer').addEventListener('click', event => { if (event.target === $('imageViewer')) $('imageViewer').close(); });
-$('improvePrompt').addEventListener('click', async () => {
+// Improve prompt: the agent asks a few questions about the draft, then rewrites it with the answers.
+let improveSession = null;
+const lastCheckedRadio = new WeakMap();
+function setImprovePhase(phase) {
+  improveSession.phase = phase;
+  const apply = $('applyImprovePrompt');
+  apply.disabled = phase !== 'ready';
+  apply.setAttribute('aria-busy', String(phase !== 'ready'));
+  apply.textContent = phase === 'writing' ? 'Writing prompt…' : 'Improve prompt';
+  for (const group of $('improveQuestions').querySelectorAll('fieldset')) group.disabled = phase === 'writing';
+}
+function showImproveError(message) {
+  $('improvePromptError').textContent = message;
+  $('improvePromptError').hidden = false;
+}
+function renderImproveQuestions(questions) {
+  const box = $('improveQuestions');
+  box.replaceChildren();
+  if (!questions.length) {
+    child(box, 'p', 'improve-status', 'Your draft is already specific. Improve its wording as written, or cancel.');
+    return;
+  }
+  for (const item of questions) {
+    const group = child(box, 'fieldset', 'improve-question');
+    group.dataset.questionId = item.id;
+    const legend = child(group, 'legend', '', item.question);
+    if (item.type === 'multiple') child(legend, 'span', 'improve-question-kind', 'Choose any');
+    if (item.type === 'text') {
+      const answer = child(group, 'textarea', 'improve-text');
+      Object.assign(answer, { rows: 2, maxLength: 4000, placeholder: 'Your answer (optional)' });
+      continue;
+    }
+    const options = child(group, 'div', 'improve-options');
+    for (const option of item.options) {
+      const label = child(options, 'label', 'improve-option');
+      const input = child(label, 'input');
+      Object.assign(input, { type: item.type === 'single' ? 'radio' : 'checkbox', name: `improve-${item.id}`, value: option });
+      child(label, 'span', '', option);
+    }
+    const other = child(group, 'input', 'improve-other');
+    Object.assign(other, { type: 'text', maxLength: 500, placeholder: 'Other (optional)' });
+    other.setAttribute('aria-label', `Other answer: ${item.question}`);
+  }
+}
+function improveAnswers(session) {
+  return [...$('improveQuestions').querySelectorAll('fieldset.improve-question')].map(group => {
+    const item = session.questions.find(question => question.id === group.dataset.questionId);
+    if (item.type === 'text') return { question: item.question, answer: group.querySelector('textarea').value.trim() };
+    const picked = [...group.querySelectorAll('input:checked')].map(input => input.value);
+    const other = group.querySelector('.improve-other').value.trim();
+    if (item.type === 'single') return { question: item.question, answer: other || picked[0] || '' };
+    return { question: item.question, answer: other ? [...picked, other] : picked };
+  }).filter(entry => entry.answer.length);
+}
+function applyImprovedPrompt(session, prompt) {
   const input = $('draft');
-  const selected = room();
-  const mode = currentMode;
-  const original = input.value;
-  const command = mode === 'ask' ? parseSlashCommand(original) : null;
-  const draft = (command ? command.body : original).trim();
-  if (improvingPrompt || !selected || selected.archivedAt || !draft || command?.warning) return;
-  const prefix = command ? original.slice(0, command.prefixLength).replace(/[ \t]*$/, ' ') : '';
-  const isCurrent = () => room()?.id === selected.id && !room()?.archivedAt && currentMode === mode;
+  const current = room();
+  const unchanged = () => room()?.id === session.roomId && !room()?.archivedAt && currentMode === session.mode;
+  if (current?.id !== session.roomId || current.archivedAt || currentMode !== session.mode || input.value !== session.original) {
+    throw new Error('The conversation or draft changed while the prompt was being improved. Close this and try again.');
+  }
+  const improved = session.prefix + prompt;
+  const improvedCommand = parseSlashCommand(improved);
+  if (improved.length > input.maxLength ||
+      (session.command ? improvedCommand?.prefixLength !== session.prefix.length || improvedCommand?.warning : improvedCommand)) {
+    throw new Error('The rewrite could not be applied without changing the command or exceeding the draft limit.');
+  }
+  if (improved === session.original) { toast('The agent returned the same prompt.'); return; }
   const setDraft = value => {
     input.value = value;
     input.dispatchEvent(new Event('input', { bubbles: true }));
   };
-  const runtimeId = multiAgent() ? 'auto' : autoRoute()?.runtimeId ?? chatRuntimeId;
+  setDraft(improved);
+  toast('Prompt improved', {
+    actionLabel: 'Undo',
+    onAction: () => { if (unchanged() && input.value === improved) setDraft(session.original); },
+  });
+}
+async function loadImproveQuestions(session) {
+  try {
+    const { questions } = await request('/api/improve-prompt/questions', { method: 'POST', body: JSON.stringify(session.body), signal: session.controller.signal });
+    if (improveSession !== session) return;
+    session.questions = questions;
+    renderImproveQuestions(questions);
+  } catch (error) {
+    if (improveSession !== session) return;
+    $('improveQuestions').replaceChildren();
+    showImproveError(`${error.message.replace(/\.?$/, '.')} You can still improve the draft as written.`);
+  }
+  setImprovePhase('ready');
+  ($('improveQuestions').querySelector('input, textarea') || $('applyImprovePrompt')).focus();
+}
+$('improvePrompt').addEventListener('click', () => {
+  const input = $('draft');
+  const selected = room();
+  const original = input.value;
+  const command = currentMode === 'ask' ? parseSlashCommand(original) : null;
+  const draft = (command ? command.body : original).trim();
+  if (improvingPrompt || !selected || selected.archivedAt || !draft || command?.warning) return;
+  improveSession = {
+    roomId: selected.id,
+    mode: currentMode,
+    original,
+    command,
+    prefix: command ? original.slice(0, command.prefixLength).replace(/[ \t]*$/, ' ') : '',
+    body: { draft, runtimeId: multiAgent() ? 'auto' : autoRoute()?.runtimeId ?? chatRuntimeId, conversationId: selected.draft ? undefined : selected.id },
+    controller: new AbortController(),
+    questions: [],
+    phase: 'asking',
+  };
   improvingPrompt = true;
   syncSendButton();
+  mentionController?.close();
+  $('improvePromptDraft').textContent = draft;
+  $('improvePromptError').hidden = true;
+  const status = child($('improveQuestions'), 'div', 'improve-status');
+  child(status, 'span', 'improve-spinner').setAttribute('aria-hidden', 'true');
+  child(status, 'span', '', 'Reading your draft…');
+  setImprovePhase('asking');
+  $('improvePromptDialog').showModal();
+  loadImproveQuestions(improveSession);
+});
+$('closeImprovePrompt').onclick = $('cancelImprovePrompt').onclick = () => $('improvePromptDialog').close();
+$('improvePromptDialog').addEventListener('close', () => {
+  improveSession?.controller.abort();
+  improveSession = null;
+  improvingPrompt = false;
+  $('improveQuestions').replaceChildren();
+  syncSendButton();
+  $('draft').focus();
+});
+// A single-choice answer can be cleared by clicking it again, and typing "Other" replaces it.
+$('improveQuestions').addEventListener('click', event => {
+  const radio = event.target;
+  if (radio.type !== 'radio') return;
+  const group = radio.closest('fieldset');
+  if (lastCheckedRadio.get(group) === radio) { radio.checked = false; lastCheckedRadio.delete(group); }
+});
+$('improveQuestions').addEventListener('change', event => {
+  const radio = event.target;
+  if (radio.type !== 'radio' || !radio.checked) return;
+  const group = radio.closest('fieldset');
+  lastCheckedRadio.set(group, radio);
+  group.querySelector('.improve-other').value = '';
+});
+$('improveQuestions').addEventListener('input', event => {
+  if (!event.target.classList.contains('improve-other') || !event.target.value.trim()) return;
+  const group = event.target.closest('fieldset');
+  for (const radio of group.querySelectorAll('input[type=radio]:checked')) radio.checked = false;
+  lastCheckedRadio.delete(group);
+});
+// Enter in a field doesn't send the answers early; Ctrl/Cmd+Enter does from anywhere.
+$('improvePromptForm').addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  if (event.ctrlKey || event.metaKey) { event.preventDefault(); $('improvePromptForm').requestSubmit(); }
+  else if (event.target.tagName === 'INPUT') event.preventDefault();
+});
+$('improvePromptForm').addEventListener('submit', async event => {
+  event.preventDefault();
+  const session = improveSession;
+  if (!session || session.phase !== 'ready') return;
+  const answers = improveAnswers(session);
+  $('improvePromptError').hidden = true;
+  setImprovePhase('writing');
   try {
-    const { prompt } = await request('/api/improve-prompt', {
-      method: 'POST',
-      body: JSON.stringify({ draft, runtimeId, conversationId: selected.draft ? undefined : selected.id }),
-    });
-    if (!isCurrent() || input.value !== original) return;
-    const improved = prefix + prompt;
-    const improvedCommand = parseSlashCommand(improved);
-    if (improved.length > input.maxLength ||
-        (command ? improvedCommand?.prefixLength !== prefix.length || improvedCommand?.warning : improvedCommand)) {
-      throw new Error('The rewrite could not be applied without changing the command or exceeding the draft limit.');
-    }
-    if (improved === original) { toast('The agent returned the same prompt.'); return; }
-    mentionController?.close();
-    setDraft(improved);
-    toast('Prompt improved', {
-      actionLabel: 'Undo',
-      onAction: () => {
-        if (isCurrent() && input.value === improved) setDraft(original);
-      },
-    });
+    const { prompt } = await request('/api/improve-prompt', { method: 'POST', body: JSON.stringify({ ...session.body, answers }), signal: session.controller.signal });
+    if (improveSession !== session) return;
+    applyImprovedPrompt(session, prompt);
+    $('improvePromptDialog').close();
   } catch (error) {
-    if (isCurrent()) toast(error.message, { tone: 'error' });
-  } finally {
-    improvingPrompt = false;
-    syncSendButton();
+    if (improveSession !== session) return;
+    showImproveError(error.message);
+    setImprovePhase('ready');
   }
 });
 $('composerForm').addEventListener('submit', async event => {
