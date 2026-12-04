@@ -102,6 +102,31 @@ test('a failed retry keeps the successful version selected and saves the error a
   assert.equal(store.data.conversations.length, 1);
 });
 
+test('Auto failover retries a failed Ask prompt on the agent, model, and thinking level it names', async t => {
+  const { store, calls, resets, post } = await fixture(t, async ({ runtime }) => {
+    if (runtime.id === 'codex') throw new Error('Model is hosted outside your region');
+    return { content: 'Answer from ' + runtime.id, runtimeId: runtime.id };
+  }, ['codex', 'claude']);
+  const failure = await post('messages', { body: 'Prompt', runtimeId: 'codex', model: 'gpt-test', effort: 'high' });
+  assert.equal(failure.status, 424);
+  const [prompt, error] = store.data.messages;
+  assert.deepEqual([error.kind, error.senderId, error.replyToId], ['error', 'local:codex', prompt.id]);
+  // The override is validated like a new message and changes nothing when rejected.
+  const before = structuredClone(store.data);
+  assert.equal((await post(`messages/${prompt.id}/retry`, { runtimeId: 'unknown-agent' })).status, 400);
+  assert.equal((await post(`messages/${prompt.id}/retry`, { runtimeId: 'claude', model: 'not a model id' })).status, 400);
+  assert.deepEqual(store.data, before);
+  assert.deepEqual(resets, []);
+  const retried = await post(`messages/${prompt.id}/retry`, { runtimeId: 'claude', model: 'opus', effort: 'max' });
+  assert.equal(retried.status, 200);
+  assert.deepEqual([calls[1].runtime.id, calls[1].runtime.model, calls[1].runtime.effort], ['claude', 'opus', 'max']);
+  assert.deepEqual(activeMessages(retried.state.messages).map(m => m.body), ['Prompt', 'Answer from claude']);
+  // A plain retry of the new version keeps the agent the failover chose.
+  const visiblePrompt = activeMessages(retried.state.messages)[0];
+  assert.equal((await post(`messages/${visiblePrompt.id}/retry`)).status, 200);
+  assert.equal(calls[2].runtime.id, 'claude');
+});
+
 test('Discuss retry reads through the original prompt and preserves later turns', async t => {
   let reply = 'First discussion response';
   const { store, calls, post } = await fixture(t, async ({ runtime, history }) => ({

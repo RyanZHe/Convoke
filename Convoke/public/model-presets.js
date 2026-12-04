@@ -43,10 +43,33 @@ export function routePreset(presets, text, route = routePrompt) {
   return [...presets.keys()].sort((a, b) => Math.abs(a - want) - Math.abs(b - want) || a - b).map(index => presets[index]).find(Boolean) || null;
 }
 
-export function resolveModelPresets(runtimes, catalogs, { project = false, planUsage = null, now = Date.now() } = {}) {
+// Models Auto skips for now, as { runtimeId, model }. A blank model covers the whole agent.
+const blockedAgent = (blocked, runtimeId) => Array.isArray(blocked) && blocked.some(item => item?.runtimeId === runtimeId && !item.model);
+const blockedModel = (blocked, runtimeId, model) => Array.isArray(blocked) && blocked.some(item => item?.runtimeId === runtimeId && (!item.model || item.model === model));
+// The model that answered the conversation's last Auto message.
+const isPrevious = (previous, runtimeId, model) => Boolean(previous && previous.runtimeId === runtimeId && (previous.model || '') === (model || ''));
+// Staying on the current model keeps the agent's context and style. Another model has to be clearly better:
+// about three intelligence points on a quality-heavy category, or two preference ranks within a preset.
+const STICKY_BONUS = 0.1;
+const PRESET_STICKY_BONUS = 0.24;
+
+// Auto failover: a model that just failed is skipped for a while. A second failure on another model of
+// the same agent points at the agent itself (sign-in, plan, or region), so then the whole agent is skipped.
+export const AUTO_BLOCK_MS = 30 * 60 * 1000;
+export function recordAutoFailure(blocks, runtimeId, model = '', now = Date.now()) {
+  const active = activeAutoBlocks(blocks, now);
+  const agentFailing = active.some(block => block.runtimeId === runtimeId && block.model !== (model || ''));
+  return [...active, { runtimeId, model: agentFailing ? '' : model || '', until: now + AUTO_BLOCK_MS }];
+}
+export function activeAutoBlocks(blocks, now = Date.now()) {
+  return (Array.isArray(blocks) ? blocks : []).filter(block => block?.runtimeId && block.until > now);
+}
+
+export function resolveModelPresets(runtimes, catalogs, { project = false, planUsage = null, now = Date.now(), previous = null, blocked = null } = {}) {
   const enabled = runtimes.filter(runtime => runtime.enabled
     && (!project || (runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)))
-    && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0));
+    && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0)
+    && !blockedAgent(blocked, runtime.id));
   const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
   const paceCache = hasUsage ? new Map() : null;
   return MODEL_PRESETS.map((preset, presetIndex) => {
@@ -56,6 +79,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
       const candidates = (catalogs[id] || []).filter(model => pattern.test(model.label + ' ' + model.id));
       for (const candidate of candidates) {
         if (id === 'cursor-agent' && (candidate.fast || !(candidate.effort === preset.effort || preset.label === 'Light' && candidate.effort === ''))) continue;
+        if (blockedModel(blocked, id, candidate.id)) continue;
         const pacing = hasUsage ? candidatePacing(planUsage, id, candidate.id, now, paceCache) : null;
         if (pacing?.exhausted) continue;
         matches.push({ runtimeId: id, model: candidate.id, effort: THINKING_RUNTIMES.has(id) ? preset.effort : '', pacing, rank });
@@ -64,10 +88,10 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
     }
     if (matches.length) {
       let chosen = matches[0];
-      if (hasUsage && matches.length > 1) {
+      if ((hasUsage || previous) && matches.length > 1) {
         let bestScore = -Infinity;
         for (const match of matches) {
-          const score = -match.rank * 0.12 + pacingAdjustment(match.pacing, presetIndex);
+          const score = -match.rank * 0.12 + pacingAdjustment(match.pacing, presetIndex) + (isPrevious(previous, match.runtimeId, match.model) ? PRESET_STICKY_BONUS : 0);
           if (score > bestScore + 1e-9) { bestScore = score; chosen = match; }
         }
       }
@@ -88,6 +112,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
         ? (runtime.model && runtime.allowedModels.includes(runtime.model) ? runtime.model : catalogs[runtime.id]?.[0]?.id || '')
         : (runtime.model || '');
       if (Array.isArray(runtime.allowedModels) && !fallbackModel) return false;
+      if (blockedModel(blocked, runtime.id, fallbackModel)) return false;
       if (hasUsage && candidatePacing(planUsage, runtime.id, fallbackModel, now, paceCache)?.exhausted) return false;
       return true;
     });
@@ -97,6 +122,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
       for (const id of ['opencode-go', 'opencode-zen', 'openrouter']) {
         if (!enabled.some(agent => agent.id === id)) continue;
         for (const candidate of catalogs[id] || []) {
+          if (blockedModel(blocked, id, candidate.id)) continue;
           const pacing = candidatePacing(planUsage, id, candidate.id, now, paceCache);
           if (!pacing?.exhausted) return { ...preset, runtimeId: id, model: candidate.id, effort: '', pacing };
         }
@@ -151,10 +177,25 @@ const RESEARCH = /\b(latest|current|recent|news|research|sources?|cite|citations
 const WRITING = /\b(draft|rewrite|reword|proofread|polish|email|letter|essay|blog|article|cover letter|tone|summari[sz]e|translate|paraphrase|tagline|copywriting|headline|bio|speech|story|poem)\b/i;
 
 // Which category the draft belongs to, and how hard it is (0 Light … 3 Ultra, as in routePrompt).
-export function classifyPrompt(text, { project = false, webSearch = false } = {}) {
+// `previous` is the conversation's last Auto route ({ category, tier }), so short follow-ups keep its level.
+export function classifyPrompt(text, { project = false, webSearch = false, previous = null } = {}) {
   const prompt = String(text || '').trim();
-  const tier = routePrompt(prompt);
   const words = prompt ? prompt.split(/\s+/).length : 0;
+  return continueConversation(classifyDraft(prompt, words, { project, webSearch }), words, previous);
+}
+
+// A short follow-up ("yes, do it") continues the conversation's work instead of starting a quick question,
+// and a short message about the same work keeps the level the conversation reached. Long drafts stand alone.
+function continueConversation(classified, words, previous) {
+  if (!previous || !WORK_CATEGORIES[previous.category] || !Number.isInteger(previous.tier) || words >= 25) return classified;
+  const tier = Math.min(3, Math.max(classified.tier, previous.tier));
+  if (classified.category === 'quick') return { category: previous.category, tier, continued: true };
+  if (classified.category === previous.category && tier > classified.tier) return { ...classified, tier, continued: true };
+  return classified;
+}
+
+function classifyDraft(prompt, words, { project, webSearch }) {
+  const tier = routePrompt(prompt);
   const code = CODE.test(prompt) || CODING_WORDS.test(prompt);
   // Inside a project folder the agent works on files, so the work is coding unless something is broken.
   if (FAILURE.test(prompt) && (code || project)) return { category: 'debugging', tier };
@@ -175,7 +216,9 @@ const known = value => value !== null && value !== undefined;
 // AA's blended price weights input three times output.
 const blendedPrice = entry => known(entry.priceInput) && known(entry.priceOutput) ? (3 * entry.priceInput + entry.priceOutput) / 4 : null;
 // The score that measures quality for this category, and its name. Missing domain scores fall back to intelligence.
+// AA's free tier no longer reports a coding index, so coding work uses the engineering index when it is missing.
 function quality(entry, score) {
+  if (score === 'coding' && !known(entry.coding) && known(entry.domains?.engineering)) return { name: 'engineering', value: entry.domains.engineering };
   const value = score === 'intelligence' ? null : score === 'coding' ? entry.coding : entry.domains?.[score];
   return known(value) ? { name: score, value } : { name: 'intelligence', value: entry.intelligence };
 }
@@ -303,9 +346,11 @@ function candidatesFor(runtime, catalog, scores, tier) {
 // The model Auto sends this draft to, or null when no usable model has scores (Auto then uses presets).
 // `exhausted` lists agents whose plan limit is reached; `planUsage` supplies per-window quota pacing.
 // `minTier` raises the difficulty floor (0 Light … 3 Ultra) for work known to be harder than its text suggests.
-export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [], planUsage = null, now = Date.now(), minTier = 0 }) {
+// `previous` is the conversation's last Auto route ({ category, tier, runtimeId, model }); `blocked` lists models
+// that just failed, as { runtimeId, model } with a blank model for the whole agent.
+export function routeByCategory({ runtimes, catalogs, benchmarks, text, project = false, webSearch = false, webSearchAgents = null, exhausted = [], planUsage = null, now = Date.now(), minTier = 0, previous = null, blocked = null }) {
   if (!benchmarks || !Object.keys(benchmarks).length) return null;
-  const classified = classifyPrompt(text, { project, webSearch });
+  const classified = classifyPrompt(text, { project, webSearch, previous });
   const { category } = classified;
   const tier = Math.min(3, Math.max(classified.tier, minTier));
   const profile = WORK_CATEGORIES[category];
@@ -313,11 +358,13 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0)
     && (!project || (runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)))
     && (!webSearch || supportsSearch(runtime, webSearchAgents))
-    && !exhausted.includes(runtime.id));
+    && !exhausted.includes(runtime.id)
+    && !blockedAgent(blocked, runtime.id));
   const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
   const paceCache = hasUsage ? new Map() : null;
   const candidates = usable
     .flatMap(runtime => candidatesFor(runtime, catalogs[runtime.id] || [], benchmarks[runtime.id], tier))
+    .filter(item => !blockedModel(blocked, item.runtimeId, item.model))
     .map(item => ({ ...item, pacing: hasUsage ? candidatePacing(planUsage, item.runtimeId, item.model, now, paceCache) : null }))
     .filter(item => !item.pacing?.exhausted);
   if (!candidates.length) return null;
@@ -334,7 +381,8 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   let best = null;
   for (const item of candidates) {
     const speed = (tps(item.entry.outputSpeed) + 1 - wait(item.entry.firstToken)) / 2;
-    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(candidatePrice(item)) + pacingAdjustment(item.pacing, tier);
+    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(candidatePrice(item)) + pacingAdjustment(item.pacing, tier)
+      + (isPrevious(previous, item.runtimeId, item.model) ? STICKY_BONUS : 0);
     if (!best || value > best.value + 1e-9) best = { ...item, value };
   }
   const { entry } = best;
@@ -348,7 +396,7 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   ].filter(Boolean);
   return {
     label: profile.label, category, tier, runtimeId: best.runtimeId, model: best.model, effort: best.effort, benchmark: entry.name, pacing: best.pacing || null,
-    description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.`,
+    description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}${classified.continued ? ' to continue this conversation' : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.`,
   };
 }
 
@@ -356,11 +404,17 @@ function supportsSearch(runtime, webSearchAgents) {
   return webSearchAgents ? webSearchAgents.includes(runtime.id) : runtime.capabilities?.webSearch ?? ['codex', 'claude'].includes(runtime.id);
 }
 
+// `basis` is the work the route was based on ({ category, tier }). The app saves it with the model as the
+// conversation's `previous` route for the next message.
 export function routeChatAuto(options) {
-  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage, exhausted = [], now } = options;
+  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage, exhausted = [], now, previous = null, blocked = null } = options;
+  const { category, tier } = classifyPrompt(text, { project, webSearch, previous });
+  const basis = { category, tier };
+  const routed = routeByCategory(options);
+  if (routed) return { ...routed, basis };
   const eligible = runtimes.filter(runtime => !exhausted.includes(runtime.id) && (!webSearch || supportsSearch(runtime, webSearchAgents)));
-  return routeByCategory(options)
-    || routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage, now }), text);
+  const preset = routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage, now, previous, blocked }), text, () => tier);
+  return preset ? { ...preset, basis } : null;
 }
 
 export function routeTask({ runtimes, catalogs, benchmarks, title, notes = '', project = false, planUsage = null, now = Date.now() }) {

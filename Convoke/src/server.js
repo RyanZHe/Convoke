@@ -2149,7 +2149,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           compareRuntimeIds: retryPrompt.comparisonRuntimeIds, compareModels: retryPrompt.compareModels,
         } : null);
         const editingPrompt = promptAction?.[3] === 'edit';
-        const options = retryPrompt ? { ...retryOptions, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask', replyToMessageId: retryPrompt.replyToMessageId } : payload;
+        // Auto's failover retries a failed Ask prompt on its next pick: the agent, model, and thinking level it names.
+        const failover = retryPrompt && !editingPrompt && (retryPrompt.mode || 'ask') === 'ask' && typeof payload?.runtimeId === 'string'
+          ? { runtimeId: payload.runtimeId, model: payload.model ?? '', effort: payload.effort ?? '' } : null;
+        const options = retryPrompt ? { ...retryOptions, ...failover, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask', replyToMessageId: retryPrompt.replyToMessageId } : payload;
         const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', replyToMessageId, reviewTree } = options;
         const discussion = mode === 'discuss' && !retryPrompt ? room.discussion : null;
         const { worktrees = discussion?.worktrees ?? false, webSearch = discussion?.webSearch ?? false,

@@ -5,7 +5,7 @@ import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usa
 import { renderContextMeter } from './context-meter.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
-import { MODEL_PRESETS, resolveModelPresets, routeChatAuto, routeTask } from './model-presets.js';
+import { MODEL_PRESETS, resolveModelPresets, routeChatAuto, routeTask, recordAutoFailure, activeAutoBlocks } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { mountSvgMarkup } from './inline-visuals.js';
@@ -929,18 +929,33 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-chat-efforts')); if
 // Auto per chat: { [conversationId]: true }. Each message is sent with the preset its text is routed to.
 let autoRouteSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoRouteSelections = saved; } catch {}
+// Auto's last route per chat: { [conversationId]: { category, tier, runtimeId, model } }. Short follow-ups keep
+// its level of work, and Auto stays on its model unless another is clearly better.
+let autoLastRoutes = {};
+try { const saved = JSON.parse(localStorage.getItem('convoke-auto-last')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoLastRoutes = saved; } catch {}
+function rememberAutoRoute(conversationId, routed) {
+  if (!conversationId || !routed?.basis) return;
+  autoLastRoutes[conversationId] = { ...routed.basis, runtimeId: routed.runtimeId, model: routed.model || '' };
+  try { localStorage.setItem('convoke-auto-last', JSON.stringify(autoLastRoutes)); } catch {}
+}
+// Models that failed under Auto in this session, skipped until their block expires: [{ runtimeId, model, until }].
+let autoBlocks = [];
 // The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
 function autoRouteEnabled() {
   return Boolean(state && !multiAgent() && autoRouteSelections[room()?.id] === true);
 }
+// By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
+function routeAuto(conversationId, text, { project = false, webSearch = false } = {}) {
+  return routeChatAuto({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project, webSearch, webSearchAgents: WEB_SEARCH_AGENTS, planUsage,
+    previous: autoLastRoutes[conversationId] || null, blocked: activeAutoBlocks(autoBlocks) });
+}
+// Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
+function autoRouteOptions() {
+  return { project: projectApplies(), webSearch: webSearchSelections[room()?.id] === true };
+}
 function autoRoute() {
   if (!autoRouteEnabled()) return null;
-  const text = $('draft').value;
-  // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
-  // Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
-  const webSearch = webSearchSelections[room()?.id] === true;
-  const project = projectApplies();
-  return routeChatAuto({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project, webSearch, webSearchAgents: WEB_SEARCH_AGENTS, planUsage });
+  return routeAuto(room()?.id, $('draft').value, autoRouteOptions());
 }
 function chatEffort(id, roomId = room()?.id) {
   if (!id || !THINKING_LEVELS[id]) return '';
@@ -4401,6 +4416,7 @@ $('composerForm').addEventListener('submit', async event => {
   const mode = currentMode;
   // The draft is cleared below, so Auto's choice for this message is read here.
   const routed = autoRoute();
+  const autoOptions = routed ? autoRouteOptions() : null;
   const runtimeId = routed?.runtimeId ?? chatRuntimeId;
   if (mode === 'ask' && autoRouteEnabled() && !routed) {
     toast('Auto could not find an available model for this message.', { tone: 'error' });
@@ -4423,9 +4439,12 @@ $('composerForm').addEventListener('submit', async event => {
   if (projectBlocked()) { renderCompareAgents(); return; }
   const worktrees = worktreeMode();
   const payload = { ...(worktrees || mode === 'discuss' ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  // If Auto's pick fails, the prompt is retried on its next pick for the same text and settings.
+  const autoFailover = mode === 'ask' && routed ? { text: typed, options: autoOptions, runtimeId, model, attempt: 0 } : undefined;
   if (roomBusy(selected.id)) {
+    if (autoFailover) rememberAutoRoute(selected.id, routed);
     const queue = messageQueues.get(selected.id) || [];
-    queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
+    queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), autoFailover, typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
     messageQueues.set(selected.id, queue);
     $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(selected.id);
     saveDraft(); growComposer(); renderQueueTray(); syncSendButton();
@@ -4436,8 +4455,9 @@ $('composerForm').addEventListener('submit', async event => {
     catch (error) { toast(error.message); return; }
   }
   const conversationId = room().id;
+  if (autoFailover) rememberAutoRoute(conversationId, routed);
   $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(conversationId);
-  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId) });
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId), autoFailover });
 });
 function runLabelFor(mode, working, targetRoom, runtimeId) {
   const activeRuntime = runtimeId === 'auto' ? resolvedRuntime()?.id : runtimeId;
@@ -4450,10 +4470,42 @@ function runLabelFor(mode, working, targetRoom, runtimeId) {
 async function dispatchQueuedItem(conversationId, item) {
   const targetRoom = state?.conversations?.find(c => c.id === conversationId);
   if (!targetRoom || targetRoom.archivedAt) return;
-  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, item.payload, { working: item.working, label: item.label });
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, item.payload, { working: item.working, label: item.label, autoFailover: item.autoFailover });
+}
+// Auto failover: after its pick fails, skip that model for a while and retry the prompt on the next pick.
+// Returns the retry to run, or null when Auto is off, the retry limit is reached, or nothing else can answer.
+const AUTO_FAILOVER_LIMIT = 2;
+function planAutoFailover(conversationId, failover, knownIds) {
+  if (!failover || !knownIds) return null;
+  // Only a failed agent run saves an error reply from that agent. A rejected request or a command error
+  // (saved by the system) says nothing about the model, so it is not retried.
+  const messages = roomMessages(conversationId);
+  const failed = messages.findLast(message => message.kind === 'error' && message.replyToId && !knownIds.has(message.id) && message.senderId === `local:${failover.runtimeId}`);
+  if (!failed) return null;
+  autoBlocks = recordAutoFailure(autoBlocks, failover.runtimeId, failover.model);
+  if (failover.attempt >= AUTO_FAILOVER_LIMIT || autoRouteSelections[conversationId] !== true) return null;
+  // Another agent should not continue in a folder the failed one already changed.
+  if (failed.activity?.changedFiles?.length) return null;
+  // Every attempt retries the original prompt, so the first answer that works becomes the visible one.
+  const promptId = failover.promptId || failed.replyToId;
+  if (!messages.some(message => message.id === promptId && message.senderId === 'you')) return null;
+  const next = routeAuto(conversationId, failover.text, failover.options);
+  if (!next) return null;
+  rememberAutoRoute(conversationId, next);
+  const effort = THINKING_LEVELS[next.runtimeId]?.includes(next.effort) ? next.effort : '';
+  return {
+    url: `/api/conversations/${conversationId}/messages/${promptId}/retry`,
+    payload: { runtimeId: next.runtimeId, model: next.model || '', effort },
+    failover: { ...failover, runtimeId: next.runtimeId, model: next.model || '', promptId, attempt: failover.attempt + 1 },
+  };
+}
+function autoModelName(runtimeId, model) {
+  return [chatRuntimeNames[runtimeId] || runtimeId, model ? modelName(runtimeId, model) : ''].filter(Boolean).join(' · ');
 }
 async function runPromptRequest(conversationId, url, payload, options = {}) {
-  const { working = false, label = '', onSuccess } = typeof options === 'boolean' ? { working: options } : options;
+  const { working = false, label = '', onSuccess, autoFailover } = typeof options === 'boolean' ? { working: options } : options;
+  const knownIds = autoFailover ? new Set(roomMessages(conversationId).map(message => message.id)) : null;
+  let retry = null;
   const beforePlanUsage = Array.isArray(planUsage) ? structuredClone(planUsage) : [];
   const forecastSnapshot = currentUsageForecast ? {
     agents: currentUsageForecast.items.map(item => ({ runtimeId: item.runtimeId, model: item.model, units: item.units })),
@@ -4470,9 +4522,14 @@ async function runPromptRequest(conversationId, url, payload, options = {}) {
   } catch (error) {
     failed = true;
     stopped = error.name === 'AbortError';
-    toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message, { tone: stopped ? 'default' : 'error' });
+    retry = stopped ? null : planAutoFailover(conversationId, autoFailover, knownIds);
+    if (retry) toast(`${autoModelName(autoFailover.runtimeId, autoFailover.model)} could not respond (${error.message}). Auto is retrying with ${autoModelName(retry.payload.runtimeId, retry.payload.model)}.`, { tone: 'error' });
+    else toast(stopped ? working ? 'Stopped. Changes already made in the folder are kept.' : 'Stopped.' : error.message, { tone: stopped ? 'default' : 'error' });
   } finally {
-    activeRuns.delete(conversationId);
+    // A failover keeps the chat busy until its retry starts, so nothing else is sent in between and Stop cancels it.
+    const retryLabel = retry ? runLabelFor('ask', working, state?.conversations?.find(c => c.id === conversationId), retry.payload.runtimeId) : '';
+    if (retry) activeRuns.set(conversationId, { abortController: new AbortController(), label: retryLabel, working, startedAt: Date.now(), stopping: false });
+    else activeRuns.delete(conversationId);
     await refreshChatProgress();
     // After a stop, the server needs a moment to end the agent process and record the outcome.
     for (let attempt = 0; stopped && attempt < 25 && state.operations?.some(operation => operation.conversationId === conversationId); attempt++) {
@@ -4498,7 +4555,15 @@ async function runPromptRequest(conversationId, url, payload, options = {}) {
         renderUsageForecast();
       }
     });
-    if (!stopped) {
+    // The retry runs before queued messages; it sends the next one when it finishes.
+    if (retry && activeRuns.get(conversationId)?.abortController.signal.aborted) {
+      activeRuns.delete(conversationId);
+      syncRoomControls(conversationId);
+      syncFallbackPoll();
+      if (room()?.id === conversationId) render();
+    } else if (retry) {
+      void runPromptRequest(conversationId, retry.url, retry.payload, { working, label: retryLabel, autoFailover: retry.failover });
+    } else if (!stopped) {
       const queue = messageQueues.get(conversationId);
       if (queue?.length) {
         const next = queue.shift();
@@ -4657,7 +4722,7 @@ async function promptAction(prompt, action) {
   render();
   try {
     const { room: branch } = await request(url, { method: 'POST', body: '{}' });
-    for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
+    for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [autoLastRoutes, 'convoke-auto-last'], [webSearchSelections, 'convoke-web-search']]) {
       if (!Object.hasOwn(selections, source.id)) continue;
       selections[branch.id] = structuredClone(selections[source.id]);
       localStorage.setItem(key, JSON.stringify(selections));
