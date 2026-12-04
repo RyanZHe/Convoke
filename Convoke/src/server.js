@@ -19,7 +19,7 @@ import { contextUsage, migrateTokenUsage, recordTokenUsage, tokenAnalytics, vali
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation, titleFromMessage } from './core.js';
@@ -38,10 +38,11 @@ import { createTerminalManager } from './terminals.js';
 import { createMobileLan, lanAddresses } from './mobile-lan.js';
 import { mobileChatRoom, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
-import { detectRuntimes, validateRuntimeSettings } from './runtimes.js';
+import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage, mergeCodexRateLimitsUpdate } from './usage.js';
-import { readOpenCodePlanUsage } from './opencode-usage.js';
+import { readOpenCodePlanUsage, splitOpenCodeUsage } from './opencode-usage.js';
+import { OPENCODE_PROVIDERS, isOpenCodeRuntime, openCodeModel } from './opencode.js';
 import { readOpenRouterUsage } from './openrouter-usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 import { ANTIGRAVITY_CLI_USAGE_ID, readAntigravityCliUsage } from './antigravity-quota.js';
@@ -98,7 +99,7 @@ allowedAssets.set('/theme.js', ['theme.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/themes.css', ['themes.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
 allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
-for (const name of ['openai', 'claude', 'cursor', 'gemini']) {
+for (const name of ['openai', 'claude', 'cursor', 'gemini', 'opencode', 'openrouter']) {
   allowedAssets.set(`/icons/${name}.svg`, [`icons/${name}.svg`, 'image/svg+xml']);
 }
 // Desktop avatars: one small window per agent loads this page with its own sprite strip.
@@ -106,7 +107,9 @@ allowedAssets.set('/pet', ['pet.html', 'text/html; charset=utf-8']);
 allowedAssets.set('/pet.css', ['pet.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/pet.js', ['pet.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/pet-mood.js', ['pet-mood.js', 'text/javascript; charset=utf-8']);
-for (const id of CHAT_RUNTIME_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.webp`, 'image/webp']);
+// Only agents with a sprite get a desktop avatar.
+const AVATAR_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(publicDir, 'pet', `${id}.webp`)));
+for (const id of AVATAR_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.webp`, 'image/webp']);
 // The bottom terminal drawer: each terminal runs in its own same-origin frame (see TERMINAL_FRAME_CSP).
 allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
@@ -578,7 +581,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   let project = null;
   if (room.project) {
     if (!providerCapabilities(selectedRuntime)?.projectRead) {
-      const hint = selectedRuntime.id === 'opencode' ? 'Choose a project-capable agent.' : 'Switch to its native connection in Settings.';
+      const hint = isOpenCodeRuntime(selectedRuntime.id) ? 'Choose a project-capable agent.' : 'Switch to its native connection in Settings.';
       throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. ${hint}`);
     }
     // The folder may have been moved or deleted since it was attached.
@@ -643,7 +646,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     if (flag) {
       const name = flag[1].toLowerCase();
       const id = name === 'cursor' ? 'cursor-agent' : name;
-      if (!CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose codex, claude, cursor, antigravity, or opencode as the reviewer.');
+      if (!CHAT_RUNTIME_IDS.includes(id)) throw new Error('Choose codex, claude, cursor, antigravity, opencode-go, opencode-zen, or openrouter as the reviewer.');
       if (id === selectedRuntime.id) throw new Error('Choose a different reviewer or omit --reviewer for same-agent review.');
       reviewer = withWebSearch(selectChatRuntime(runtimes, id));
     }
@@ -667,6 +670,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
+  migrateOpenCodeSettings(storage.data.runtimeSettings);
   restoreDiscussionRooms(storage.data);
   storage.save();
   const refreshModelPrices = createPricingRefresh({ store: storage, fetchImpl });
@@ -892,11 +896,16 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     // Every enabled chat agent has an avatar, in the order the app lists agents.
     async agents() {
       const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-      return CHAT_RUNTIME_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled).map(runtime => ({ id: runtime.id, name: runtime.name }));
+      return AVATAR_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled).map(runtime => ({ id: runtime.id, name: runtime.name }));
     },
   };
   const publicAvatarSettings = () => { const { enabled, size, interactions, expressions } = avatars.settings(); return { enabled, size, interactions, expressions }; };
   const getState = () => ({ ...publicState(), operations: [...operations.values()] });
+  // Each OpenCode provider agent always runs a model from its own provider.
+  const openCodeDefaults = runtimes => Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => {
+    const configured = runtimes.find(runtime => runtime.id === id)?.model;
+    return [id, { id: openCodeModel(id, configured), source: configured ? 'settings' : 'provider' }];
+  }));
   async function discoverRawModels(runtimes, { synthesis = false } = {}) {
     const models = await discoverChatModelsImpl({ runtimes, env, includeConfigured: !synthesis });
     // Native catalogs are read without submitting a model prompt. CLI compatibility keeps its own catalog.
@@ -937,7 +946,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const blockedAntigravityUsage = new Map();
   async function getSubscriptionUsage(runtime, id, refresh) {
     const antigravityCli = id === ANTIGRAVITY_CLI_USAGE_ID;
-    const name = { [ANTIGRAVITY_CLI_USAGE_ID]: 'Antigravity', claude: 'Claude', 'cursor-agent': 'Cursor', opencode: 'OpenCode', openrouter: 'OpenCode' }[id];
+    const name = { [ANTIGRAVITY_CLI_USAGE_ID]: 'Antigravity', claude: 'Claude', 'cursor-agent': 'Cursor', opencode: 'OpenCode', openrouter: 'OpenRouter' }[id];
     const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
     if (antigravityCli && !runtime?.executablePath) {
       subscriptionUsage.delete(id);
@@ -1352,15 +1361,18 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
         const refresh = url.searchParams.get('refresh') === '1';
         const antigravityRuntime = runtimes.find(runtime => runtime.id === 'antigravity');
-        const openCodeRuntime = runtimes.find(runtime => runtime.id === 'opencode');
-        const agents = await Promise.all([
+        // OpenCode Go and Zen limits come from one OpenCode account report.
+        const openCodeAgents = runtimes.filter(runtime => ['opencode-go', 'opencode-zen'].includes(runtime.id) && runtime.enabled);
+        const openRouterRuntime = runtimes.find(runtime => runtime.id === 'openrouter');
+        const agents = (await Promise.all([
           getCodexUsage(runtimes.find(runtime => runtime.id === 'codex'), refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'claude'), 'claude', refresh),
           getSubscriptionUsage(runtimes.find(runtime => runtime.id === 'cursor-agent'), 'cursor-agent', refresh),
           ...(antigravityRuntime ? [getSubscriptionUsage(antigravityRuntime, ANTIGRAVITY_CLI_USAGE_ID, refresh)] : []),
+          ...(openCodeAgents.length ? [getSubscriptionUsage(openCodeAgents[0], 'opencode', refresh).then(report => splitOpenCodeUsage(report).filter(part => openCodeAgents.some(runtime => runtime.id === part.runtimeId)))] : []),
           // OpenRouter usage is read with the key saved in OpenCode.
-          ...(openCodeRuntime?.enabled ? [getSubscriptionUsage(openCodeRuntime, 'opencode', refresh), getSubscriptionUsage(openCodeRuntime, 'openrouter', refresh)] : []),
-        ]);
+          ...(openRouterRuntime?.enabled ? [getSubscriptionUsage(openRouterRuntime, 'openrouter', refresh)] : []),
+        ])).flat();
         return respond(res, 200, { agents });
       }
       if (req.method === 'GET' && pathname === '/api/pet') {
@@ -1410,7 +1422,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }));
         // Scores for Auto refresh in the background at most daily; this reply never waits for them.
         void refreshBenchmarks().catch(() => {});
-        return respond(res, 200, { models, discoveredModels, defaults: { claude, 'cursor-agent': cursor }, benchmarks: matchBenchmarks(models, storage.data.modelBenchmarks?.models), benchmarkInfo: benchmarkInfo(storage.data, env) });
+        return respond(res, 200, { models, discoveredModels, defaults: { claude, 'cursor-agent': cursor, ...openCodeDefaults(catalog.runtimes) }, benchmarks: matchBenchmarks(models, storage.data.modelBenchmarks?.models), benchmarkInfo: benchmarkInfo(storage.data, env) });
       }
       if (req.method === 'GET' && pathname === '/api/settings/benchmarks') {
         return respond(res, 200, benchmarkInfo(storage.data, env));

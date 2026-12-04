@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { isOpenCodeRuntime } from './opencode.js';
 
 // Live activity is shown as one ordered timeline per agent:
 //   { kind: 'text', text }                                             what the agent said along the way
@@ -258,7 +259,7 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     // Returns true when the timeline changed.
     push(event) {
       if (!event || typeof event !== 'object') return false;
-      if (runtimeId === 'opencode') {
+      if (isOpenCodeRuntime(runtimeId)) {
         if (event.type !== 'text' || typeof event.part?.text !== 'string' || !event.part.text.trim()) return false;
         return Boolean(add({ kind: 'text', text: boundedText(event.part.text) }));
       }

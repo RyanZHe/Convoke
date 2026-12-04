@@ -4,7 +4,7 @@ import { promisify, stripVTControlCharacters } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { agentCommand, CHAT_RUNTIME_IDS } from './local-agents.js';
-import { openCodeModels } from './opencode.js';
+import { OPENCODE_PROVIDERS, openCodeModels } from './opencode.js';
 
 // Claude aliases always resolve to the latest model in each family; availability depends on the plan.
 const CLAUDE_MODELS = [
@@ -99,7 +99,7 @@ export function applyAllowedModels(catalogs, runtimes, options = {}) {
 
 // Catalog discovery never submits a prompt or reads authentication files.
 export async function discoverChatModels({ runtimes, env = process.env, home = os.homedir(), readFileImpl = readFile, execFileImpl = promisify(execFile), includeConfigured = true }) {
-  const models = { antigravity: [], codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [], opencode: openCodeModels() };
+  const models = { antigravity: [], codex: [], claude: CLAUDE_MODELS.map(model => ({ ...model })), 'cursor-agent': [], ...Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => [id, openCodeModels(id)])) };
   await Promise.all([
     (async () => {
       if (runtimes.find(runtime => runtime.id === 'codex')?.transport === 'native') return;

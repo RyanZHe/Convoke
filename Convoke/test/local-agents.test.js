@@ -101,14 +101,14 @@ test('parsers extract completed answers and reject failures and incomplete resul
   assert.equal(parseAgentOutput('codex', jsonl).content, 'Hello');
   assert.throws(() => parseAgentOutput('codex', '{"type":"turn.failed","error":{"message":"Login required"}}'), /Login required/);
   assert.throws(() => parseAgentOutput('codex', '{"type":"turn.started"}'), /no completed answer/);
-  assert.equal(parseAgentOutput('opencode', [
+  assert.equal(parseAgentOutput('opencode-go', [
     { type: 'reasoning', part: { text: 'Internal' } },
     { type: 'text', part: { text: 'Hello ' } },
     { type: 'text', part: { text: 'there' } },
   ].map(JSON.stringify).join('\n')).content, 'Hello there');
-  assert.throws(() => parseAgentOutput('opencode', '{"type":"error","error":{"message":"Model not found"}}'), /Model not found/);
-  assert.throws(() => parseAgentOutput('opencode', '{"type":"step_start"}'), /no readable answer/);
-  const openCode = parseAgentOutput('opencode', [
+  assert.throws(() => parseAgentOutput('openrouter', '{"type":"error","error":{"message":"Model not found"}}'), /Model not found/);
+  assert.throws(() => parseAgentOutput('opencode-zen', '{"type":"step_start"}'), /no readable answer/);
+  const openCode = parseAgentOutput('openrouter', [
     { type: 'text', part: { text: 'Done' } },
     { type: 'step_finish', part: { cost: 0, tokens: { input: 10, output: 2, reasoning: 1, cache: { read: 4, write: 3 } } } },
   ].map(JSON.stringify).join('\n'));
@@ -220,15 +220,37 @@ test('explicit local routing preserves context and returns CLI failures without 
   }, [runtime('codex')], async () => { throw new Error('Please sign in'); });
 });
 
-test('Ask sends the full OpenCode identifier through the CLI connection', async () => {
+test('Ask sends the full OpenRouter identifier through the OpenCode CLI connection', async () => {
   const model = 'openrouter/google/gemma-4-31b-it:free';
   await withApi(async ({ calls, send, store }) => {
-    assert.equal((await send({ body: 'Hello', runtimeId: 'opencode', model })).status, 200);
+    assert.equal((await send({ body: 'Hello', runtimeId: 'openrouter', model })).status, 200);
     assert.equal(calls[0].runtime.transport, 'cli');
     assert.equal(calls[0].runtime.model, model);
-    assert.equal(store.data.messages.at(-1).senderId, 'local:opencode');
+    assert.equal(store.data.messages.at(-1).senderId, 'local:openrouter');
     assert.equal(store.data.messages.at(-1).requestedModel, model);
-  }, [{ ...runtime('opencode'), name: 'OpenCode', transport: 'cli' }]);
+  }, [{ ...runtime('openrouter'), name: 'OpenRouter', transport: 'cli' }]);
+});
+
+test('each OpenCode provider agent runs a model from its own provider', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-opencode-test-'));
+  const fixture = path.join(dir, 'opencode.cjs');
+  await writeFile(fixture, `process.stdin.resume(); process.stdin.on('end', () => console.log(JSON.stringify({ type: 'text', part: { text: 'ok' } })));`);
+  let args;
+  const runner = createLocalRunner({ spawnImpl: (file, argv, options) => { args = argv; return spawn(process.execPath, [fixture, ...argv], options); }, timeoutMs: 5000 });
+  const run = (id, model) => runner.run({ runtime: { id, name: id, transport: 'cli', enabled: true, executablePath: process.execPath, model }, messages: [{ role: 'user', content: 'Hi' }], env: process.env });
+  const modelArg = () => args[args.indexOf('--model') + 1];
+  try {
+    const result = await run('openrouter', '');
+    assert.equal(modelArg(), 'openrouter/google/gemma-4-31b-it:free', 'no choice uses the provider default, not OpenCode\'s own');
+    assert.equal(result.model, 'openrouter/google/gemma-4-31b-it:free');
+    await run('openrouter', 'x-test/model');
+    assert.equal(modelArg(), 'openrouter/x-test/model', 'a bare ID is sent to this provider');
+    await run('opencode-zen', 'opencode/test-model');
+    assert.equal(modelArg(), 'opencode/test-model');
+    await run('opencode-go', '');
+    assert.match(modelArg(), /^opencode-go\//);
+    assert.deepEqual(args.slice(0, 2), ['run', '--standalone']);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test('Ask honors the picked model in every chat; removed modes are rejected', async () => {

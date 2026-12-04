@@ -150,7 +150,10 @@ let currentRoomId = localStorage.getItem('teammates-room') || 'new';
 let currentMode = 'ask';
 // Compare and Discuss both send to a chosen list of agents, each with its own model.
 const multiAgent = () => currentMode === 'compare' || currentMode === 'discuss';
-const MENTION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity', opencode: 'opencode' };
+const andList = names => new Intl.ListFormat('en', { type: 'conjunction' }).format(names);
+const MENTION_ALIASES = { codex: 'codex', claude: 'claude', 'cursor-agent': 'cursor', antigravity: 'antigravity', 'opencode-go': 'opencode-go', 'opencode-zen': 'opencode-zen', openrouter: 'openrouter' };
+// Each OpenCode model provider is its own agent, run through the OpenCode CLI.
+const OPENCODE_AGENTS = ['opencode-go', 'opencode-zen', 'openrouter'];
 // Concurrency is tracked per conversation so other chats and New Chat remain usable while an agent replies.
 const activeRuns = new Map();
 const messageQueues = new Map();
@@ -774,7 +777,7 @@ function renderPlanUsage() {
   setUsageLimits(planUsage, { loading: Boolean(usageTask) && !planUsage.length });
   const cards = $('planUsageCards'); cards.replaceChildren();
   for (const agent of planUsage) {
-    const name = { 'antigravity-cli': 'Antigravity CLI', openrouter: 'OpenRouter' }[agent.runtimeId] || chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
+    const name = agent.runtimeId === 'antigravity-cli' ? 'Antigravity CLI' : chatRuntimeNames[agent.runtimeId] || agent.runtimeId;
     const card = child(cards, 'button', 'usage-card');
     card.type = 'button'; card.dataset.usageAgent = agent.runtimeId;
     card.setAttribute('popovertarget', 'planUsage');
@@ -819,12 +822,8 @@ function renderPlanUsage() {
         svg.append(marker);
       }
     }
-    const glyph = { opencode: '◈', openrouter: '⇄' }[agent.runtimeId];
-    if (glyph) child(dial, 'span', 'usage-agent-icon', glyph).setAttribute('aria-hidden', 'true');
-    else {
-      const icon = child(dial, 'img', 'usage-agent-icon');
-      icon.src = `/icons/${COMPANY_ICONS[agent.runtimeId] || 'gemini'}.svg`; icon.alt = '';
-    }
+    const icon = child(dial, 'img', 'usage-agent-icon');
+    icon.src = `/icons/${COMPANY_ICONS[agent.runtimeId] || 'gemini'}.svg`; icon.alt = '';
     if (agent.stale) card.classList.add('usage-is-stale');
     card.title = name;
     card.setAttribute('aria-label', `${name} usage${agent.stale ? ', stale' : ''}`);
@@ -862,7 +861,7 @@ function renderPlanUsage() {
       }
       if (agent.updatedAt) child(detail, 'small', 'usage-bar-source', `${agent.source || 'Agent report'} / ${new Date(agent.updatedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`);
       if (agent.stale || !agent.windows.length) {
-        const status = child(detail, 'small', 'usage-bar-status', ['antigravity-cli', 'opencode', 'openrouter'].includes(agent.runtimeId) && agent.reason ? agent.reason : agent.stale ? 'Stale' : 'Unavailable');
+        const status = child(detail, 'small', 'usage-bar-status', ['antigravity-cli', ...OPENCODE_AGENTS].includes(agent.runtimeId) && agent.reason ? agent.reason : agent.stale ? 'Stale' : 'Unavailable');
         status.title = agent.reason || '';
       }
     };
@@ -881,7 +880,7 @@ function loadPlanUsage(refresh = false) {
       const result = await request(`/api/usage${refresh ? '?refresh=1' : ''}`);
       if (generation !== usageGeneration) return;
       planUsage = result.agents; planUsageLoadedAt = Date.now(); renderPlanUsage(); setUsageLimits(planUsage);
-      if (state && !roomBusy() && autoRoute()) renderSinglePicker();
+      if (autoRouteEnabled() && !roomBusy()) renderSinglePicker();
       $('planUsageUpdated').hidden = true;
       $('planUsageUpdated').textContent = `Checked ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`;
     } catch { $('planUsageUpdated').hidden = false; $('planUsageUpdated').textContent = 'Could not check plan usage. Try Refresh.'; setUsageLimits(planUsage, { error: 'Could not check plan limits. Try Refresh.' }); }
@@ -918,8 +917,8 @@ setInterval(() => { if (windowInUse()) loadPlanUsage(); }, PLAN_USAGE_POLL_MS);
 addEventListener('focus', () => { if (Date.now() - planUsageLoadedAt >= PLAN_USAGE_POLL_MS) loadPlanUsage(); });
 // Keep the sidebar's relative times current while nothing else re-renders it.
 setInterval(() => { if (state && !document.hidden) renderNavigation(); }, 60000);
-const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', opencode: 'OpenCode' };
-const COMPANY_ICONS = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', cursor: 'cursor', antigravity: 'gemini', 'antigravity-desktop': 'gemini', gemini: 'gemini' };
+const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', openrouter: 'OpenRouter' };
+const COMPANY_ICONS = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', cursor: 'cursor', antigravity: 'gemini', 'antigravity-desktop': 'gemini', gemini: 'gemini', 'opencode-go': 'opencode', 'opencode-zen': 'opencode', openrouter: 'openrouter' };
 const agentCompany = id => COMPANY_ICONS[String(id || '').replace(/^(local|model):/, '')] || null;
 // Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
 const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
@@ -931,8 +930,11 @@ try { const saved = JSON.parse(localStorage.getItem('convoke-chat-efforts')); if
 let autoRouteSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoRouteSelections = saved; } catch {}
 // The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
+function autoRouteEnabled() {
+  return Boolean(state && !multiAgent() && autoRouteSelections[room()?.id] === true);
+}
 function autoRoute() {
-  if (!state || multiAgent() || autoRouteSelections[room()?.id] !== true) return null;
+  if (!autoRouteEnabled()) return null;
   const text = $('draft').value;
   // By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
   // Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
@@ -1055,6 +1057,7 @@ function defaultModelTitle(id) {
     return `From your Cursor CLI config, ~/.cursor/cli-config.json (${configured.id}). ${configured.premium ? 'Covered by the Premium quota.' : 'Not in the Premium list, so billing varies.'}`;
   }
   if (!configured) return id === 'claude' ? 'No model set in Claude settings; Claude picks one for your plan.' : '';
+  if (OPENCODE_AGENTS.includes(id)) return configured.source === 'settings' ? `Your default for ${chatRuntimeNames[id]} in Settings (${configured.id}).` : `Convoke's starting model for ${chatRuntimeNames[id]} (${configured.id}). Set your own default in Settings.`;
   return configured.source === 'env' ? `From ANTHROPIC_MODEL (${configured.id}).` : `From "model" in your Claude settings.json (${configured.id}).`;
 }
 // Adds model options, nesting choices that name a group (e.g. Cursor's Grok 4.7 variants) under an optgroup.
@@ -1138,7 +1141,7 @@ function renderWebSearchToggle() {
   const { supported, unsupported } = webSearchTargets();
   toggle.disabled = roomBusy() || !supported.length || (currentMode === 'discuss' && discussionSaves.has(room()?.id));
   toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
-  const skipped = unsupported.map(id => chatRuntimeNames[id]).join(' and ');
+  const skipped = andList(unsupported.map(id => chatRuntimeNames[id]));
   toggle.title = !supported.length
     ? `${skipped || 'This agent'} can't search the web through this connection. Choose Codex, Claude, Cursor SDK, or Antigravity to use web search.`
     : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
@@ -1170,7 +1173,7 @@ function restoreChatRuntime(roomId) {
 }
 function resolvedRuntime() {
   const routed = autoRoute();
-  if (routed) return chatRuntimes.find(r => r.id === routed.runtimeId);
+  if (autoRouteEnabled()) return chatRuntimes.find(r => r.id === routed?.runtimeId);
   if (chatRuntimeId !== 'auto') return chatRuntimes.find(r => r.id === chatRuntimeId);
   return Object.keys(chatRuntimeNames).map(id => chatRuntimes.find(r => r.id === id)).find(r => r?.enabled);
 }
@@ -1192,15 +1195,16 @@ function positionModelPopover() {
 function renderModelSlider() {
   const presets = modelPresets();
   const id = resolvedRuntime()?.id;
-  const selected = presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
-  const preset = presets[selected];
   const routed = autoRoute();
-  const auto = Boolean(routed);
+  const auto = autoRouteEnabled();
   const byCategory = Boolean(routed?.category);
+  const selected = auto && !byCategory ? MODEL_PRESETS.findIndex(preset => preset.label === routed?.label)
+    : presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
+  const preset = auto && !byCategory ? routed : presets[selected];
   const label = auto ? ['Auto', byCategory ? routed.label : preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
   const isBusy = roomBusy();
   const disabled = isBusy || !presets.some(Boolean);
-  $('autoRouteToggle').disabled = disabled;
+  $('autoRouteToggle').disabled = isBusy || (!auto && !presets.some(Boolean));
   $('autoRouteToggle').setAttribute('aria-pressed', String(auto));
   // Auto owns the agent, model, and thinking level, so the manual fields are put away.
   $('modelCustomDetails').hidden = auto;
@@ -1219,7 +1223,8 @@ function renderModelSlider() {
   $('singleAgentPicker').dataset.level = String(Math.max(0, selected));
   const model = chatModel(id);
   $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${byCategory ? routed.description : `${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`}`;
-  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Enable Codex, Claude, or Antigravity ACP in Settings, or choose a Cursor model under Custom.' : 'Uses your agent subscription · availability depends on your plan';
+  $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Check enabled agents and available models in Settings.' : 'Usage and limits depend on the selected provider and model.';
+  if (auto && !routed) $('modelPresetDescription').textContent = 'Auto could not find an available model for this message.';
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
@@ -1251,7 +1256,7 @@ $('autoRouteToggle').onclick = () => {
   renderCompareAgents(); renderInspector(); renderPlanUsage();
 };
 // Auto follows the draft, so the pill and picker show where the message will go as it is written.
-$('draft').addEventListener('input', () => { if (autoRoute()) renderCompareAgents(); });
+$('draft').addEventListener('input', () => { if (autoRouteEnabled()) renderCompareAgents(); });
 MODEL_PRESETS.forEach((preset, index) => {
   const button = child($('modelSliderStops'), 'button', 'model-slider-stop', preset.label);
   button.type = 'button'; button.onclick = () => applyModelPreset(index);
@@ -1427,7 +1432,7 @@ function renderCompareAgents() {
     child(modelLabel, 'span', 'sr-only', `${chatRuntimeNames[id]} model`);
     const modelSelect = child(modelLabel, 'select', 'compare-model-select');
     modelSelect.dataset.agent = id; modelSelect.setAttribute('aria-label', `${chatRuntimeNames[id]} model`);
-    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', antigravity: 'Models supplied by your Antigravity account. Sign in and refresh models in Settings.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.', opencode: 'OpenCode Go, OpenCode Console, and OpenRouter models. Access depends on your OpenCode sign-ins.' }[id];
+    modelSelect.title = { codex: 'Options from the local Codex model catalog, saved settings, and custom model IDs.', antigravity: 'Models supplied by your Antigravity account. Sign in and refresh models in Settings.', claude: 'Claude model aliases, saved settings, and custom model IDs. Availability depends on your account.', 'cursor-agent': 'Premium quota: Grok 4.7, Grok 4.6, Grok 4.5, and Composer 2.5. Available variants are discovered from Cursor CLI. Other models require prepaid credit.', 'opencode-go': 'OpenCode Go models, covered by your Go subscription. Runs through the OpenCode CLI.', 'opencode-zen': 'OpenCode Zen models, billed to your OpenCode balance. Runs through the OpenCode CLI.', openrouter: 'OpenRouter models, using the OpenRouter key connected in OpenCode. Free models end in (free).' }[id];
     if (id === 'cursor-agent' && runtime?.transport === 'native') modelSelect.title = 'Models available to the Cursor SDK account. Availability and billing depend on that account.';
     modelSelect.disabled = configuring || !runtime?.enabled;
     const cursorSplit = id === 'cursor-agent' && fillCursorModelSelect(modelSelect, model, 'Custom model (billing varies)…');
@@ -1496,8 +1501,9 @@ function renderCompareAgents() {
   picker.disabled = configuring || !available.length;
   picker.parentElement.hidden = !available.length;
   const missing = ids.some(id => !chatRuntimes.find(r => r.id === id)?.enabled);
-  const webSkipped = webSearchOn() ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
-  $('compareAgentHint').textContent = worktreeMode() && ids.length < 2 ? 'Enable two agents with project-folder access in Settings to use worktrees.' : missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${webSkipped.join(' and ')} will answer without web search.` : ''}`;
+  // Only worth noting when another selected agent will search.
+  const webSkipped = webSearchOn() && ids.some(id => WEB_SEARCH_AGENTS.includes(id)) ? ids.filter(id => !WEB_SEARCH_AGENTS.includes(id)).map(id => chatRuntimeNames[id]) : [];
+  $('compareAgentHint').textContent = worktreeMode() && ids.length < 2 ? 'Enable two agents with project-folder access in Settings to use worktrees.' : missing ? 'Remove unavailable agents or enable them in Settings.' : ids.length < 2 ? discussing ? 'Add at least two agents to start a discussion.' : 'Add at least two agents to compare their answers.' : `${ids.length} agents ${discussing ? 'are in this chat' : 'will respond side by side'}.${webSkipped.length ? ` ${andList(webSkipped)} will answer without web search.` : ''}`;
   $('compareAgentHint').hidden = !missing && ids.length >= 2 && !webSkipped.length;
   renderWebSearchToggle();
   syncSendButton();
@@ -2127,17 +2133,11 @@ function renderNavigation() {
     child(button, 'span', 'item-name', c.title);
     button.onclick = () => setRoom(c.id);
   }
-  // The Agent status button shows each chat agent's logo, dimmed when that agent can't be used.
-  const strip = $('agentAvailability'); strip.replaceChildren();
+  // The Agent status button lists each chat agent's availability in its tooltip.
   const lines = [];
   for (const [id, name] of Object.entries(chatRuntimeNames)) {
     const runtime = chatRuntimes.find(r => r.id === id);
-    const status = runtime?.enabled ? 'available' : runtime?.installed ? 'disabled' : 'not found';
-    const company = agentCompany(id);
-    const logo = child(strip, company ? 'img' : 'span', 'company-icon agent-logo' + (runtime?.enabled ? '' : ' unavailable'), company ? '' : runtime?.icon || '◈');
-    if (company) { logo.src = `/icons/${company}.svg`; logo.alt = ''; logo.dataset.company = company; }
-    else logo.setAttribute('aria-hidden', 'true');
-    lines.push(`${name}: ${status}`);
+    lines.push(`${name}: ${runtime?.enabled ? 'available' : runtime?.installed ? 'disabled' : 'not found'}`);
   }
   const statusLabel = ['Agent status', ...lines].join('\n');
   $('openStatus').title = statusLabel; $('openStatus').setAttribute('aria-label', `Agent status. ${lines.join(', ')}`);
@@ -4402,6 +4402,10 @@ $('composerForm').addEventListener('submit', async event => {
   // The draft is cleared below, so Auto's choice for this message is read here.
   const routed = autoRoute();
   const runtimeId = routed?.runtimeId ?? chatRuntimeId;
+  if (mode === 'ask' && autoRouteEnabled() && !routed) {
+    toast('Auto could not find an available model for this message.', { tone: 'error' });
+    return;
+  }
   if (mode === 'ask' && !routed && !$('chatCustomModel').hidden) {
     const value = $('chatCustomModel').value.trim();
     if (!validModelId(value)) { $('chatCustomModel').setCustomValidity('Enter a valid model ID.'); $('chatCustomModel').reportValidity(); return; }
@@ -4691,7 +4695,7 @@ mentionController = installMentionAutocomplete({
         alias: MENTION_ALIASES[r.id] || r.id,
         label: chatRuntimeNames[r.id] || r.id,
         company: agentCompany(r.id),
-        icon: agentCompany(r.id) ? `/icons/${agentCompany(r.id)}.svg` : '',
+        icon: `/icons/${agentCompany(r.id)}.svg`,
         hint: `Review with ${chatRuntimeNames[r.id] || r.id}`,
       }));
   },
@@ -4702,7 +4706,7 @@ mentionController = installMentionAutocomplete({
       alias: MENTION_ALIASES[id] || id,
       label: chatRuntimeNames[id] || id,
       company: agentCompany(id),
-      icon: agentCompany(id) ? `/icons/${agentCompany(id)}.svg` : '',
+      icon: `/icons/${agentCompany(id)}.svg`,
       hint: 'Requires a reply',
     }));
     if (list.length) list.push({ alias: 'all', label: 'Everyone', hint: 'Require all agents to reply' });
@@ -5017,7 +5021,7 @@ async function refreshAgentStatus() {
     const result = await request('/api/settings/runtimes');
     updateChatRuntimes(result);
     const cards = $('agentStatusCards'); cards.replaceChildren();
-    const priority = ['codex', 'claude', 'cursor', 'cursor-agent', 'antigravity', 'gemini', 'opencode', 'antigravity-desktop'];
+    const priority = ['codex', 'claude', 'cursor', 'cursor-agent', 'antigravity', 'gemini', ...OPENCODE_AGENTS, 'antigravity-desktop'];
     for (const id of priority) {
       const runtime = result.runtimes.find(r => r.id === id);
       if (!runtime) continue;
@@ -5332,14 +5336,20 @@ function renderRuntimeSettings() {
     }
     if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
     if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
-    if (runtime.id === 'opencode') child(card, 'p', 'runtime-caption', 'Uses your OpenCode CLI sign-ins for fresh chat sessions. Connect model providers in OpenCode with /connect.');
+    const openCodeCaption = {
+      'opencode-go': 'Runs OpenCode Go models through the OpenCode CLI, using your OpenCode sign-in.',
+      'opencode-zen': 'Runs OpenCode Zen models through the OpenCode CLI, billed to your OpenCode balance.',
+      openrouter: 'Runs OpenRouter models through the OpenCode CLI, using the OpenRouter key you connected there with /connect.',
+    }[runtime.id];
+    if (openCodeCaption) child(card, 'p', 'runtime-caption', `${openCodeCaption} Each reply starts a fresh session.`);
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
       renderRuntimeModelsSection(card, runtime);
       const modelField = child(card, 'label', 'settings-field runtime-model');
       child(modelField, 'span', '', 'Chat model');
       const modelInput = child(modelField, 'input'); modelInput.name = 'model'; modelInput.value = runtime.model || ''; modelInput.maxLength = 150;
-      modelInput.placeholder = 'CLI default';
-      child(modelField, 'small', '', 'Optional model ID passed to this agent. Leave blank to use its default.');
+      const openCode = OPENCODE_AGENTS.includes(runtime.id);
+      modelInput.placeholder = openCode ? 'Provider default' : 'CLI default';
+      child(modelField, 'small', '', openCode ? 'Optional model ID from this provider. Leave blank to use the default shown in the model picker.' : 'Optional model ID passed to this agent. Leave blank to use its default.');
       const effortField = child(card, 'label', 'settings-field runtime-model');
       child(effortField, 'span', '', 'Thinking level');
       const effortSelect = child(effortField, 'select'); effortSelect.name = 'effort';
@@ -5348,7 +5358,7 @@ function renderRuntimeSettings() {
       for (const level of levels) { const option = child(effortSelect, 'option', '', THINKING_LABELS[level]); option.value = level; }
       effortSelect.value = runtime.effort || '';
       effortSelect.disabled = !levels.length;
-      child(effortField, 'small', '', runtime.id === 'opencode'
+      child(effortField, 'small', '', OPENCODE_AGENTS.includes(runtime.id)
         ? 'OpenCode uses the selected model’s default thinking settings.'
         : runtime.id === 'antigravity'
         ? 'Antigravity manages thinking through its model settings. Convoke does not override it.'

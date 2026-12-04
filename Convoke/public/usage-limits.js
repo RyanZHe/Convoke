@@ -6,8 +6,9 @@ const PROVIDERS = {
   claude: { name: 'Claude', icon: 'claude', color: '#df805c' },
   'cursor-agent': { name: 'Cursor', icon: 'cursor', color: '#72b3bc' },
   'antigravity-cli': { name: 'Antigravity CLI', icon: 'gemini', color: '#9c85d7' },
-  opencode: { name: 'OpenCode', color: '#7ab99c' },
-  openrouter: { name: 'OpenRouter', color: '#d0a85e' },
+  'opencode-go': { name: 'OpenCode Go', icon: 'opencode', color: '#7ab99c' },
+  'opencode-zen': { name: 'OpenCode Zen', icon: 'opencode', color: '#c48fb0' },
+  openrouter: { name: 'OpenRouter', icon: 'openrouter', color: '#d0a85e' },
 };
 const ORDER = Object.keys(PROVIDERS);
 const NAMES = { '5-hour': 'Session', weekly: 'Weekly', 'monthly included': 'Overall', 'monthly shared pool': 'Shared pool', 'monthly auto': 'Auto', 'monthly api models': 'API models', 'monthly requests': 'Requests' };

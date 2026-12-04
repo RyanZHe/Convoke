@@ -19,13 +19,13 @@ export function normalizeOpenCodeUsage(data, now = new Date()) {
   const windows = goWindows.flatMap(([id, label, windowDurationMins]) => {
     const value = data?.go?.[id];
     if (!nonnegative(value?.percent) || value.percent > 100) return [];
-    return [{ id: `go-${id}`, label, bucket: 'OpenCode Go', modelPrefix: 'opencode-go/',
+    return [{ id: `go-${id}`, label, bucket: 'OpenCode Go',
       windowDurationMins, usedPercent: value.limited ? 100 : value.percent, resetsAt: resetTime(value.resetsAt) }];
   });
   for (const budget of Array.isArray(data?.budgets) ? data.budgets : []) {
     if (typeof budget?.id !== 'string' || !nonnegative(budget.limit) || !nonnegative(budget.spent)) continue;
     const models = (Array.isArray(budget.models) ? budget.models : []).filter(budgetModelId);
-    const common = { bucket: 'OpenCode Console', resetsAt: resetTime(budget.resetsAt) };
+    const common = { bucket: 'OpenCode Zen', resetsAt: resetTime(budget.resetsAt) };
     const label = budget.shared ? 'Monthly shared budget' : 'Monthly budget';
     const usedPercent = spent => budget.limit > 0 ? Math.min(100, spent / budget.limit * 100) : 100;
     if (budget.per === 'model' && models.length) {
@@ -35,8 +35,8 @@ export function normalizeOpenCodeUsage(data, now = new Date()) {
         windows.push({ ...common, id: `budget-${budget.id}-${id}`, label: `${label} (${model.name || id})`, modelIds: [id], usedPercent: usedPercent(model.spent) });
       }
     } else {
-      // The Console can report a workspace budget without identifying the models it covers.
-      const scope = budget.coverage === 'all' ? { modelPrefix: 'opencode/' } : { modelIds: models.map(budgetModelId) };
+      // The console can report a workspace budget without identifying the models it covers.
+      const scope = budget.coverage === 'all' ? {} : { modelIds: models.map(budgetModelId) };
       windows.push({ ...common, ...scope, id: `budget-${budget.id}`, label, usedPercent: usedPercent(budget.spent) });
     }
   }
@@ -46,8 +46,24 @@ export function normalizeOpenCodeUsage(data, now = new Date()) {
     windows,
     updatedAt: now.toISOString(),
     source: 'OpenCode account usage',
-    ...(windows.length ? {} : { reason: data?.workspace ? 'This OpenCode account reported no Go allowance or Console budgets.' : 'Connect your OpenCode account in the CLI, then refresh Usage.' }),
+    ...(windows.length || data?.workspace ? {} : { reason: 'Connect your OpenCode account in the CLI, then refresh Usage.' }),
   };
+}
+
+const PARTS = [
+  ['opencode-go', 'go-', 'OpenCode reported no Go limits for this account.'],
+  ['opencode-zen', 'budget-', 'No OpenCode Zen budgets are set. Add one in the OpenCode console to track spending here.'],
+];
+// OpenCode Go and Zen are separate agents, so each gets its own part of the account report.
+export function splitOpenCodeUsage(report) {
+  const { reason, stale, ...rest } = report || {};
+  const all = Array.isArray(report?.windows) ? report.windows : [];
+  return PARTS.map(([runtimeId, prefix, empty]) => {
+    const windows = all.filter(window => String(window.id).startsWith(prefix));
+    if (windows.length) return { ...rest, runtimeId, windows, status: 'available', ...(stale ? { stale, reason } : {}) };
+    // An account report with limits only for the other part says nothing went wrong here.
+    return { ...rest, runtimeId, windows, status: 'unavailable', reason: all.length ? empty : reason || empty };
+  });
 }
 
 // Runs a read-only OpenCode command on a private server, outside any project folder.

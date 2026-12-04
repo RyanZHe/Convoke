@@ -1,11 +1,23 @@
-import { matchesUsageModel, usagePacing, usageReportId } from './usage-pacing.js';
+import { matchesUsageModel, usagePacing } from './usage-pacing.js';
 
 // Resolve presets only against installed agents and discovered model IDs.
 export const MODEL_PRESETS = [
-  { label: 'Light', effort: 'low', description: 'For quick questions and everyday tasks.', models: [['codex', /sol/i], ['claude', /haiku/i], ['cursor-agent', /composer/i]] },
-  { label: 'Standard', effort: 'medium', description: 'A balance of reasoning and usage.', models: [['claude', /opus/i], ['codex', /sol/i], ['claude', /sonnet/i], ['cursor-agent', /grok/i]] },
-  { label: 'High', effort: 'high', description: 'More thinking for complex tasks. Higher usage.', models: [['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i]] },
-  { label: 'Ultra', effort: 'max', description: 'Maximum thinking for thorough answers. Highest usage.', models: [['claude', /fable/i], ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i]] },
+  { label: 'Light', effort: 'low', description: 'For quick questions and everyday tasks.', models: [
+    ['codex', /sol/i], ['claude', /haiku/i], ['cursor-agent', /composer/i],
+    ['opencode-go', /flash/i], ['openrouter', /lightning|flash|mini\b/i], ['opencode-zen', /ember/i],
+  ] },
+  { label: 'Standard', effort: 'medium', description: 'A balance of reasoning and usage.', models: [
+    ['claude', /opus/i], ['codex', /sol/i], ['claude', /sonnet/i], ['cursor-agent', /grok/i],
+    ['opencode-go', /glm-5\.4/i], ['opencode-zen', /muse-spark/i], ['openrouter', /gemma-4/i],
+  ] },
+  { label: 'High', effort: 'high', description: 'More thinking for complex tasks. Higher usage.', models: [
+    ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i],
+    ['opencode-go', /kimi.*pro|deepseek.*pro/i], ['opencode-zen', /mistral-large/i], ['openrouter', /gpt-oss-120b/i],
+  ] },
+  { label: 'Ultra', effort: 'max', description: 'Maximum thinking for thorough answers. Highest usage.', models: [
+    ['claude', /fable/i], ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i],
+    ['opencode-go', /qwen.*max/i], ['opencode-zen', /muse-wonder/i], ['openrouter', /nemotron.*ultra/i],
+  ] },
 ];
 
 // Auto mode: which preset a prompt deserves, as an index into MODEL_PRESETS (0 Light … 3 Ultra).
@@ -42,7 +54,7 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
         if (id === 'cursor-agent' && (candidate.fast || !(candidate.effort === preset.effort || preset.label === 'Light' && candidate.effort === ''))) continue;
         const pacing = hasUsage ? candidatePacing(planUsage, id, candidate.id, now, paceCache) : null;
         if (pacing?.exhausted) continue;
-        matches.push({ runtimeId: id, model: candidate.id, effort: id === 'cursor-agent' ? '' : preset.effort, pacing, rank });
+        matches.push({ runtimeId: id, model: candidate.id, effort: THINKING_RUNTIMES.has(id) ? preset.effort : '', pacing, rank });
         break;
       }
     }
@@ -75,7 +87,18 @@ export function resolveModelPresets(runtimes, catalogs, { project = false, planU
       if (hasUsage && candidatePacing(planUsage, runtime.id, fallbackModel, now, paceCache)?.exhausted) return false;
       return true;
     });
-    if (!runtime) return null;
+    if (!runtime) {
+      // Give unranked models a Standard fallback. Auto can pick the nearest available tier.
+      if (preset.label !== 'Standard') return null;
+      for (const id of ['opencode-go', 'opencode-zen', 'openrouter']) {
+        if (!enabled.some(agent => agent.id === id)) continue;
+        for (const candidate of catalogs[id] || []) {
+          const pacing = candidatePacing(planUsage, id, candidate.id, now, paceCache);
+          if (!pacing?.exhausted) return { ...preset, runtimeId: id, model: candidate.id, effort: '', pacing };
+        }
+      }
+      return null;
+    }
     const model = Array.isArray(runtime.allowedModels)
       ? (runtime.model && runtime.allowedModels.includes(runtime.model) ? runtime.model : catalogs[runtime.id]?.[0]?.id || '')
       : (runtime.model || '');
@@ -143,7 +166,6 @@ export function classifyPrompt(text, { project = false, webSearch = false } = {}
 }
 
 const TIER_EFFORTS = ['low', 'medium', 'high', 'max'];
-const RUNTIME_ORDER = ['codex', 'claude', 'cursor-agent', 'antigravity'];
 const THINKING_RUNTIMES = new Set(['codex', 'claude']);
 const known = value => value !== null && value !== undefined;
 // AA's blended price weights input three times output.
@@ -164,7 +186,6 @@ function normalizer(values, minSpan = 0) {
 
 const GENERIC_CODEX_TOKENS = new Set(['codex', 'gpt', 'openai', 'limit', 'usage']);
 function windowApplies(runtimeId, model, window) {
-  if (runtimeId === 'opencode') return matchesUsageModel(window, model);
   const id = String(window.id || '').toLowerCase();
   const label = String(window.label || '').toLowerCase();
   const bucket = String(window.bucket || '').toLowerCase();
@@ -199,7 +220,8 @@ function windowApplies(runtimeId, model, window) {
     const tokens = bucket.split(/[^a-z0-9.]+/).filter(token => token && !GENERIC_CODEX_TOKENS.has(token));
     return !tokens.length || tokens.every(token => m.includes(token));
   }
-  return true;
+  // Other providers scope a window to models by ID when it does not cover the whole agent.
+  return matchesUsageModel(window, model);
 }
 
 const PACE_WEIGHTS = [0.35, 0.28, 0.20, 0.12];
@@ -224,8 +246,7 @@ function pacingFact(pacing) {
 
 // Summarizes the most constrained applicable quota window for a provider/model candidate.
 export function candidatePacing(planUsage, runtimeId, model = '', now = Date.now(), paceCache = null) {
-  const reportId = usageReportId(runtimeId, model);
-  const agent = Array.isArray(planUsage) ? planUsage.find(item => item?.runtimeId === reportId) : null;
+  const agent = Array.isArray(planUsage) ? planUsage.find(item => item?.runtimeId === runtimeId) : null;
   if (!agent || agent.stale || !Array.isArray(agent.windows) || !agent.windows.length) return null;
   const windows = agent.windows.filter(window => window && windowApplies(runtimeId, model, window));
   if (!windows.length) return null;
@@ -284,10 +305,10 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   const { category } = classified;
   const tier = Math.min(3, Math.max(classified.tier, minTier));
   const profile = WORK_CATEGORIES[category];
-  const usable = RUNTIME_ORDER.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled
+  const usable = runtimes.filter(runtime => runtime?.enabled
     && !(Array.isArray(runtime.allowedModels) && runtime.allowedModels.length === 0)
     && (!project || (runtime.capabilities?.projectRead ?? ['codex', 'claude'].includes(runtime.id)))
-    && (!webSearch || !webSearchAgents || webSearchAgents.includes(runtime.id))
+    && (!webSearch || supportsSearch(runtime, webSearchAgents))
     && !exhausted.includes(runtime.id));
   const hasUsage = Array.isArray(planUsage) && planUsage.length > 0;
   const paceCache = hasUsage ? new Map() : null;
@@ -304,16 +325,17 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   const q = normalizer(qualities, maxQuality > 1 ? 20 : 0.2);
   const tps = normalizer(candidates.map(item => item.entry.outputSpeed));
   const wait = normalizer(candidates.map(item => item.entry.firstToken));
-  const price = normalizer(candidates.map(item => blendedPrice(item.entry)));
+  const candidatePrice = item => item.runtimeId === 'openrouter' && item.model.endsWith(':free') ? 0 : blendedPrice(item.entry);
+  const price = normalizer(candidates.map(candidatePrice));
   let best = null;
   for (const item of candidates) {
     const speed = (tps(item.entry.outputSpeed) + 1 - wait(item.entry.firstToken)) / 2;
-    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(blendedPrice(item.entry)) + pacingAdjustment(item.pacing, tier);
+    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(candidatePrice(item)) + pacingAdjustment(item.pacing, tier);
     if (!best || value > best.value + 1e-9) best = { ...item, value };
   }
   const { entry } = best;
   const score = quality(entry, profile.score);
-  const cost = blendedPrice(entry);
+  const cost = candidatePrice(best);
   const facts = [
     `${score.name} score ${Math.round(score.value)}`,
     entry.outputSpeed ? `${Math.round(entry.outputSpeed)} tokens/s` : '',
@@ -326,17 +348,15 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   };
 }
 
-// Auto agent for a queued TODO. Complexity comes from the task title and notes; pace from plan quota
-// windows, so an agent running ahead of its quota pace is passed over for one with room to spare.
-// With a project folder the task edits files, so it is at least Standard work and needs an agent that can edit.
-// Returns null when no enabled agent qualifies (the server then uses its first enabled agent).
+function supportsSearch(runtime, webSearchAgents) {
+  return webSearchAgents ? webSearchAgents.includes(runtime.id) : runtime.capabilities?.webSearch ?? ['codex', 'claude'].includes(runtime.id);
+}
+
 export function routeChatAuto(options) {
-  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage } = options;
-  const eligible = webSearch && webSearchAgents
-    ? runtimes.filter(runtime => webSearchAgents.includes(runtime.id))
-    : runtimes;
+  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage, exhausted = [], now } = options;
+  const eligible = runtimes.filter(runtime => !exhausted.includes(runtime.id) && (!webSearch || supportsSearch(runtime, webSearchAgents)));
   return routeByCategory(options)
-    || routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage }), text);
+    || routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage, now }), text);
 }
 
 export function routeTask({ runtimes, catalogs, benchmarks, title, notes = '', project = false, planUsage = null, now = Date.now() }) {

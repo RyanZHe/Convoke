@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, parseCursorModels, parseCursorVariant, readCursorDefaultModel, validateCompareModels } from '../src/models.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
+import { OPENCODE_PROVIDERS } from '../src/opencode.js';
+import { migrateOpenCodeSettings } from '../src/runtimes.js';
 import { readClaudeDefaultModel } from '../src/local-agents.js';
 
 test('model discovery uses visible cached Codex models and read-only Cursor catalog output', async () => {
@@ -67,14 +69,31 @@ test('automatic selection excludes saved custom models from an unavailable catal
   assert.deepEqual(models.codex, []);
 });
 
-test('the OpenCode picker includes all 36 exact model IDs and keeps the free variants distinct', async () => {
-  const { opencode } = await discoverChatModels({ runtimes: [], readFileImpl: async () => '{}' });
-  const ids = opencode.map(model => model.id);
-  assert.equal(new Set(ids).size, 36);
-  assert.deepEqual(['opencode-go/', 'opencode/', 'openrouter/'].map(prefix => ids.filter(id => id.startsWith(prefix)).length), [18, 5, 13]);
-  assert.deepEqual(validateCompareModels({ opencode: 'openrouter/nvidia/nemotron-3.5-super-vl:free' }, ['opencode']), { opencode: 'openrouter/nvidia/nemotron-3.5-super-vl:free' });
-  assert.ok(ids.includes('openrouter/nvidia/nemotron-3.5-super-vl'));
-  assert.ok(ids.includes('openrouter/nvidia/nemotron-3.5-super-vl:free'));
+test('OpenCode Go, OpenCode Zen, and OpenRouter each list only their own models, keeping free variants distinct', async () => {
+  const models = await discoverChatModels({ runtimes: [], readFileImpl: async () => '{}' });
+  const lists = Object.entries(OPENCODE_PROVIDERS).map(([id, { prefix, defaultModel }]) => {
+    const ids = models[id].map(model => model.id);
+    assert.ok(ids.every(model => model.startsWith(prefix)), id);
+    assert.ok(ids.includes(defaultModel), `${id} default is in its list`);
+    return ids;
+  });
+  assert.deepEqual(lists.map(ids => ids.length), [18, 5, 13]);
+  assert.equal(new Set(lists.flat()).size, 36);
+  assert.equal(models.opencode, undefined);
+  assert.deepEqual(validateCompareModels({ openrouter: 'openrouter/nvidia/nemotron-3.5-super-vl:free' }, ['openrouter']), { openrouter: 'openrouter/nvidia/nemotron-3.5-super-vl:free' });
+  assert.ok(lists[2].includes('openrouter/nvidia/nemotron-3.5-super-vl'));
+  assert.ok(lists[2].includes('openrouter/nvidia/nemotron-3.5-super-vl:free'));
+});
+
+test('settings saved for the single OpenCode agent carry over to each provider agent', () => {
+  const settings = { codex: { enabled: true, executablePath: '' }, opencode: { enabled: false, executablePath: 'C:\\tools\\opencode.exe', model: 'openrouter/test/model', allowedModels: ['opencode-go/a', 'openrouter/b'] } };
+  assert.equal(migrateOpenCodeSettings(settings), true);
+  assert.deepEqual(Object.keys(settings), ['codex', 'opencode-go', 'opencode-zen', 'openrouter']);
+  assert.deepEqual(settings.openrouter, { enabled: false, executablePath: 'C:\\tools\\opencode.exe', model: 'openrouter/test/model', allowedModels: ['openrouter/b'] });
+  assert.deepEqual(settings['opencode-go'], { enabled: false, executablePath: 'C:\\tools\\opencode.exe', allowedModels: ['opencode-go/a'] });
+  assert.deepEqual(settings['opencode-zen'].allowedModels, []);
+  assert.equal(migrateOpenCodeSettings(settings), false);
+  assert.equal(migrateOpenCodeSettings(undefined), false);
 });
 
 test('comparison model IDs validate before reaching a CLI', () => {

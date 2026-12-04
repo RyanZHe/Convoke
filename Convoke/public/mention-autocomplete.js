@@ -36,7 +36,8 @@ export function applyMention(text, match, alias) {
   return { text: before + insertion + nextAfter, cursor: before.length + insertion.length };
 }
 
-const VALID_REVIEWERS = ['codex', 'claude', 'cursor', 'antigravity', 'opencode'];
+const VALID_REVIEWERS = ['codex', 'claude', 'cursor', 'antigravity', 'opencode-go', 'opencode-zen', 'openrouter'];
+const REVIEWER_CHOICES = 'Choose codex, claude, cursor, antigravity, opencode-go, opencode-zen, or openrouter';
 const DEFAULT_REVIEWERS = [
   { alias: 'codex', label: 'Codex', hint: 'Review with Codex' },
   { alias: 'claude', label: 'Claude', hint: 'Review with Claude' },
@@ -545,14 +546,14 @@ export function parseSlashCommand(text) {
       const valid = VALID_REVIEWERS.includes(normalized);
       reviewerText = valid ? normalized : rawReviewer;
       tokens.push({ kind: 'kv', flag: '--reviewer', value: rawReviewer, displayValue: reviewerText, invalid: !valid });
-      if (!valid && !warning) warning = 'Choose codex, claude, cursor, antigravity, or opencode';
+      if (!valid && !warning) warning = REVIEWER_CHOICES;
     }
   }
 
   const body = trimmed.slice(cursor);
   let summary;
   if (incomplete) {
-    summary = intervalText ? `Choose a reviewer for the ${intervalText} loop` : 'Choose codex, claude, cursor, antigravity, or opencode';
+    summary = intervalText ? `Choose a reviewer for the ${intervalText} loop` : REVIEWER_CHOICES;
   } else if (intervalText && reviewerText) {
     summary = body.trim() ? `Recurring every ${intervalText} · Reviewed by ${reviewerText}` : `Add a task to run every ${intervalText} with ${reviewerText}`;
   } else if (intervalText) {

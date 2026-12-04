@@ -6,9 +6,6 @@ export function matchesUsageModel(window, model) {
   return true;
 }
 
-// OpenCode sends OpenRouter models with the OpenRouter key, so that key's report sets their limits.
-export const usageReportId = (runtimeId, model) => runtimeId === 'opencode' && /^openrouter\//i.test(String(model || '')) ? 'openrouter' : runtimeId;
-
 // Compare usage with the elapsed share of a known reset window.
 export function usagePacing(window, now = Date.now()) {
   if (!Number.isFinite(window?.usedPercent) || !window.resetsAt) return null;

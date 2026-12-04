@@ -170,8 +170,7 @@
 
 /* Monochrome provider marks across dark and light themes. */
 img[src$="gemini.svg"] { filter: brightness(0) invert(.92); }
-:root[data-theme="light"] img:is([src$="openai.svg"], [src$="cursor.svg"], [src$="gemini.svg"]) { filter: brightness(0) opacity(.82); }
-:root[data-theme="light"] .sidebar-tool .agent-logo.unavailable { filter: grayscale(1) brightness(0); }
+:root[data-theme="light"] img:is([src$="openai.svg"], [src$="cursor.svg"], [src$="gemini.svg"], [src$="opencode.svg"], [src$="openrouter.svg"]) { filter: brightness(0) opacity(.82); }
 :root[data-theme="light"] .folder-badge {
   color: hsl(var(--folder-hue, 22) 48% 34%);
   background: hsl(var(--folder-hue, 22) 55% 93%);

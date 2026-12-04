@@ -1,4 +1,4 @@
-import { matchesUsageModel, usagePacing, usageReportId } from './usage-pacing.js';
+import { matchesUsageModel, usagePacing } from './usage-pacing.js';
 import { limitTitle, resetText } from './usage-limits.js';
 
 const RUNTIME_NAMES = {
@@ -6,7 +6,9 @@ const RUNTIME_NAMES = {
   claude: 'Claude',
   'cursor-agent': 'Cursor',
   antigravity: 'Antigravity',
-  opencode: 'OpenCode',
+  'opencode-go': 'OpenCode Go',
+  'opencode-zen': 'OpenCode Zen',
+  openrouter: 'OpenRouter',
 };
 
 const MENTION_ALIASES = {
@@ -15,7 +17,9 @@ const MENTION_ALIASES = {
   cursor: 'cursor-agent',
   'cursor-agent': 'cursor-agent',
   antigravity: 'antigravity',
-  opencode: 'opencode',
+  'opencode-go': 'opencode-go',
+  'opencode-zen': 'opencode-zen',
+  openrouter: 'openrouter',
 };
 
 const MODEL_WEIGHTS = [
@@ -106,7 +110,6 @@ export function selectSynthesisForecastParticipants(runtimes = [], catalogs = {}
 }
 
 export function forecastWindowApplies(runtimeId, model, window) {
-  if (runtimeId === 'opencode') return Boolean(window) && matchesUsageModel(window, model);
   const id = String(window?.id || '').toLowerCase();
   const label = String(window?.label || '').toLowerCase();
   const bucket = String(window?.bucket || '').toLowerCase();
@@ -141,7 +144,8 @@ export function forecastWindowApplies(runtimeId, model, window) {
     const tokens = bucket.split(/[^a-z0-9.]+/).filter(token => token && !GENERIC_CODEX_TOKENS.has(token));
     return !tokens.length || tokens.every(token => m.includes(token));
   }
-  return true;
+  // Other providers scope a window to models by ID when it does not cover the whole agent.
+  return Boolean(window) && matchesUsageModel(window, model);
 }
 
 export function windowDurationMinutes(window) {
@@ -191,10 +195,9 @@ function parseDraftMentions(text = '') {
   return { all, ids };
 }
 
-function findPlanAgent(planUsage, runtimeId, model = '') {
+function findPlanAgent(planUsage, runtimeId) {
   if (!Array.isArray(planUsage)) return null;
-  const reportId = usageReportId(runtimeId, model);
-  const direct = planUsage.find(item => item?.runtimeId === reportId);
+  const direct = planUsage.find(item => item?.runtimeId === runtimeId);
   if (direct?.windows?.length) return direct;
   if (runtimeId === 'antigravity') {
     const cli = planUsage.find(item => item?.runtimeId === 'antigravity-cli');
@@ -404,7 +407,7 @@ export function estimateParallelUsage({
       roleNote = mentioned ? '@mentioned' : 'may reply or pass';
     }
 
-    const agentUsage = findPlanAgent(planUsage, runtimeId, model);
+    const agentUsage = findPlanAgent(planUsage, runtimeId);
     const rawWindows = Array.isArray(agentUsage?.windows)
       ? agentUsage.windows.filter(win => win && forecastWindowApplies(runtimeId, model, win))
       : [];
@@ -433,7 +436,7 @@ export function estimateParallelUsage({
       reason: primaryWindow?.reason || '',
       estimatedCostUsd,
       quotaAvailable: Boolean(primaryWindow),
-      quotaSourceNote: runtimeId === 'antigravity' && agentUsage?.runtimeId === 'antigravity-cli' ? 'Based on Antigravity CLI quota' : agentUsage?.runtimeId === 'openrouter' ? 'Based on OpenRouter key limits' : '',
+      quotaSourceNote: runtimeId === 'antigravity' && agentUsage?.runtimeId === 'antigravity-cli' ? 'Based on Antigravity CLI quota' : '',
     };
   });
 
@@ -511,8 +514,8 @@ export function recordQuotaObservation(calibration = {}, beforePlanUsage = [], a
 
   for (const agent of agents) {
     if (!agent?.runtimeId || !Number.isFinite(agent.units) || agent.units <= 0) continue;
-    const before = findPlanAgent(beforePlanUsage, agent.runtimeId, agent.model);
-    const after = findPlanAgent(afterPlanUsage, agent.runtimeId, agent.model);
+    const before = findPlanAgent(beforePlanUsage, agent.runtimeId);
+    const after = findPlanAgent(afterPlanUsage, agent.runtimeId);
     if (!before || !after || before.stale || after.stale) continue;
     for (const afterWin of after.windows || []) {
       if (!afterWin?.id || !forecastWindowApplies(agent.runtimeId, agent.model, afterWin)) continue;
