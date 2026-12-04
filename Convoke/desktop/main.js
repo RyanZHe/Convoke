@@ -278,6 +278,16 @@ async function openWindow() {
       if (getComputedStyle(document.getElementById('modeSwitch')).display === 'none') throw new Error('New-chat screen hides the mode picker');
       document.getElementById('modelPill').click();
       if (!document.getElementById('singleAgentPicker').matches(':popover-open')) throw new Error('Model pill did not open the pickers');
+      const freeOnly = document.getElementById('freeRouteToggle');
+      freeOnly.click();
+      if (freeOnly.getAttribute('aria-pressed') !== 'true' || !document.getElementById('modelPillText').textContent.includes('Free only')) throw new Error('Free only did not activate');
+      // This fixture enables paid agents but no OpenRouter models.
+      const freeDraft = document.getElementById('draft');
+      freeDraft.value = 'Wait for a free model';
+      document.getElementById('composerForm').requestSubmit();
+      if (freeDraft.value !== 'Wait for a free model') throw new Error('Unavailable free route consumed the draft');
+      freeDraft.value = '';
+      freeOnly.click();
       const slider = document.getElementById('modelPresetSlider');
       if (!slider.getClientRects().length || slider.getBoundingClientRect().width <= 0) throw new Error('One click did not reveal the model slider');
       document.getElementById('singleAgentPicker').hidePopover();

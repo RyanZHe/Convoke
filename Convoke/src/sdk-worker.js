@@ -84,7 +84,10 @@ export async function runClaudeSdk(packet, emit, { query }, requestApproval) {
   try {
     if (packet.action === 'models') {
       const models = await request.supportedModels();
-      return { models: models.map(model => ({ id: model.value, label: model.displayName || model.value })) };
+      return { models: models.map(model => ({
+        id: model.value, label: model.displayName || model.value,
+        ...(model.supportsEffort === false ? { effortLevels: [] } : Array.isArray(model.supportedEffortLevels) ? { effortLevels: model.supportedEffortLevels } : {}),
+      })) };
     }
     let result, sessionId, latest = null;
     const modelUsage = new Set();

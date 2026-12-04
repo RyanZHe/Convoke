@@ -5,7 +5,8 @@ import { installTokenUsage, renderTokenUsage, setUsageLimits } from './token-usa
 import { renderContextMeter } from './context-meter.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopied, iconButton, whenHighlighterReady } from './rich-content.js';
-import { MODEL_PRESETS, resolveModelPresets, routeChatAuto, routeTask, recordAutoFailure, activeAutoBlocks } from './model-presets.js';
+import { stalledProjectTest } from './test-progress.js';
+import { MODEL_PRESETS, THINKING_LEVELS, resolveModelPresets, routeChatAuto, routeTask, recordAutoFailure, activeAutoBlocks } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { mountSvgMarkup } from './inline-visuals.js';
@@ -122,12 +123,12 @@ function syncPromptSuggestion() {
   input.placeholder = text || base;
   document.querySelector('.composer')?.classList.toggle('has-suggestion', Boolean(text));
   if ($('suggestTabHint')) $('suggestTabHint').hidden = !text;
-  if (!anchor || text) return;
+  if (!anchor || text || (freeOnlyEnabled() && !autoRoute())) return;
   const key = `${anchor.roomId}:${anchor.afterId}`;
   if (requestedSuggestions.has(key)) return;
   requestedSuggestions.add(key);
   const runtimeId = resolvedRuntime()?.id || 'auto';
-  fetch(`/api/conversations/${encodeURIComponent(anchor.roomId)}/suggest-prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimeId }) })
+  fetch(`/api/conversations/${encodeURIComponent(anchor.roomId)}/suggest-prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runtimeId, ...(freeOnlyEnabled() ? { freeModel: autoRoute().model } : {}) }) })
     .then(res => res.ok ? res.json() : null)
     .then(result => {
       if (!result?.suggestion || result.afterId !== anchor.afterId) return;
@@ -920,13 +921,11 @@ setInterval(() => { if (state && !document.hidden) renderNavigation(); }, 60000)
 const chatRuntimeNames = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', 'opencode-go': 'OpenCode Go', 'opencode-zen': 'OpenCode Zen', openrouter: 'OpenRouter' };
 const COMPANY_ICONS = { codex: 'openai', claude: 'claude', 'cursor-agent': 'cursor', cursor: 'cursor', antigravity: 'gemini', 'antigravity-desktop': 'gemini', gemini: 'gemini', 'opencode-go': 'opencode', 'opencode-zen': 'opencode', openrouter: 'openrouter' };
 const agentCompany = id => COMPANY_ICONS[String(id || '').replace(/^(local|model):/, '')] || null;
-// Mirrors EFFORT_LEVELS in src/local-agents.js; the server validates the final value.
-const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const THINKING_LABELS = { none: 'None', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
 // Thinking level chosen in a chat, per agent: { [conversationId]: { [runtimeId]: level } }. Blank uses the Settings default.
 let chatEffortSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-chat-efforts')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) chatEffortSelections = saved; } catch {}
-// Auto per chat: { [conversationId]: true }. Each message is sent with the preset its text is routed to.
+// A saved true selects Auto. 'free' constrains Auto to free OpenRouter models.
 let autoRouteSelections = {};
 try { const saved = JSON.parse(localStorage.getItem('convoke-auto-route')); if (saved && typeof saved === 'object' && !Array.isArray(saved)) autoRouteSelections = saved; } catch {}
 // Auto's last route per chat: { [conversationId]: { category, tier, runtimeId, model } }. Short follow-ups keep
@@ -941,17 +940,38 @@ function rememberAutoRoute(conversationId, routed) {
 // Models that failed under Auto in this session, skipped until their block expires: [{ runtimeId, model, until }].
 let autoBlocks = [];
 // The preset the current draft routes to, or null when Auto is off. Comparisons pick their own agents.
-function autoRouteEnabled() {
-  return Boolean(state && !multiAgent() && autoRouteSelections[room()?.id] === true);
+function freeOnlyEnabled() {
+  return currentMode === 'ask' && autoRouteSelections[room()?.id] === 'free';
 }
-// By category of work on Artificial Analysis scores when they are loaded, otherwise by preset.
-function routeAuto(conversationId, text, { project = false, webSearch = false } = {}) {
+function unavailableRouteMessage() {
+  if (!freeOnlyEnabled()) return 'Auto could not find an available model for this message.';
+  if (projectApplies()) return 'Free OpenRouter models cannot work in an attached project folder.';
+  if (webSearchSelections[room()?.id] === true) return 'Turn off Web search to use a free OpenRouter model.';
+  if (composerFiles.some(file => file.attachment?.kind === 'image')) return 'The OpenRouter connection accepts text attachments only.';
+  return 'No free OpenRouter model is available. Check enabled models and the daily free request limit in Settings.';
+}
+function autoRouteEnabled() {
+  return Boolean(state && currentMode === 'ask' && (autoRouteSelections[room()?.id] === true || freeOnlyEnabled()));
+}
+// The same transcript is used for every picker refresh while the user types.
+let progressCache;
+function routeAuto(conversationId, text, { project = false, webSearch = false, projectPath, freeOnly, hasImages } = {}) {
+  const previous = autoLastRoutes[conversationId];
+  let stalledTest;
+  if (projectPath && previous && THINKING_LEVELS[previous.runtimeId]) {
+    if (!progressCache || progressCache.messages !== state.messages || progressCache.conversationId !== conversationId
+      || progressCache.projectPath !== projectPath || progressCache.previous !== previous) {
+      progressCache = { messages: state.messages, conversationId, projectPath, previous,
+        result: stalledProjectTest(threadMessages(conversationId), projectPath, previous) };
+    }
+    stalledTest = progressCache.result;
+  }
   return routeChatAuto({ runtimes: chatRuntimes, catalogs: chatModels, benchmarks: chatBenchmarks, text, project, webSearch, webSearchAgents: WEB_SEARCH_AGENTS, planUsage,
-    previous: autoLastRoutes[conversationId] || null, blocked: activeAutoBlocks(autoBlocks) });
+    previous, stalledTest, freeOnly, hasImages, blocked: activeAutoBlocks(autoBlocks) });
 }
 // Only an explicit opt-in affects routing. By default, the chosen agent can search if it supports it.
 function autoRouteOptions() {
-  return { project: projectApplies(), webSearch: webSearchSelections[room()?.id] === true };
+  return { project: projectApplies(), projectPath: room()?.project?.path, freeOnly: freeOnlyEnabled(), hasImages: composerFiles.some(file => file.attachment?.kind === 'image'), webSearch: webSearchSelections[room()?.id] === true };
 }
 function autoRoute() {
   if (!autoRouteEnabled()) return null;
@@ -1154,12 +1174,14 @@ function webSearchTargets() {
 function renderWebSearchToggle() {
   const toggle = $('webSearchToggle');
   const { supported, unsupported } = webSearchTargets();
-  toggle.disabled = roomBusy() || !supported.length || (currentMode === 'discuss' && discussionSaves.has(room()?.id));
-  toggle.setAttribute('aria-pressed', String(webSearchOn() && supported.length > 0));
+  const required = autoRouteEnabled() && webSearchSelections[room()?.id] === true;
+  toggle.disabled = roomBusy() || (!supported.length && !required) || (currentMode === 'discuss' && discussionSaves.has(room()?.id));
+  toggle.setAttribute('aria-pressed', String(required || (webSearchOn() && supported.length > 0)));
   const skipped = andList(unsupported.map(id => chatRuntimeNames[id]));
   toggle.title = !supported.length
     ? `${skipped || 'This agent'} can't search the web through this connection. Choose Codex, Claude, Cursor SDK, or Antigravity to use web search.`
     : `Let agents search the web and fetch pages in this chat.${skipped ? ` ${skipped} will answer without it.` : ''}`;
+  if (required && !supported.length) toggle.title = 'Turn off required Web search to allow models without search.';
 }
 $('webSearchToggle').onclick = () => {
   const roomId = room()?.id; if (!roomId) return;
@@ -1216,11 +1238,13 @@ function renderModelSlider() {
   const selected = auto && !byCategory ? MODEL_PRESETS.findIndex(preset => preset.label === routed?.label)
     : presets.findIndex(preset => preset && preset.runtimeId === id && preset.model === chatModel(id) && preset.effort === chatEffort(id));
   const preset = auto && !byCategory ? routed : presets[selected];
-  const label = auto ? ['Auto', byCategory ? routed.label : preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
+  const label = auto ? [freeOnlyEnabled() ? 'Free only' : 'Auto', byCategory ? routed.label : preset?.label].filter(Boolean).join(' · ') : preset?.label || 'Custom';
   const isBusy = roomBusy();
   const disabled = isBusy || !presets.some(Boolean);
   $('autoRouteToggle').disabled = isBusy || (!auto && !presets.some(Boolean));
-  $('autoRouteToggle').setAttribute('aria-pressed', String(auto));
+  $('autoRouteToggle').setAttribute('aria-pressed', String(auto && !freeOnlyEnabled()));
+  $('freeRouteToggle').disabled = isBusy;
+  $('freeRouteToggle').setAttribute('aria-pressed', String(freeOnlyEnabled()));
   // Auto owns the agent, model, and thinking level, so the manual fields are put away.
   $('modelCustomDetails').hidden = auto;
   $('modelPresetName').textContent = label;
@@ -1239,7 +1263,7 @@ function renderModelSlider() {
   const model = chatModel(id);
   $('modelPresetDescription').textContent = `${id ? chatRuntimeNames[id] + ' · ' + (model ? modelName(id, model) : defaultModelLabel(id)) : 'No enabled agent'}. ${byCategory ? routed.description : `${auto ? 'Auto picks a level for each message from what you write. ' : ''}${preset?.description || 'Choose a preset, or configure your agent and model below.'}`}`;
   $('modelPresetUsage').textContent = !presets.some(Boolean) ? 'No preset available. Check enabled agents and available models in Settings.' : 'Usage and limits depend on the selected provider and model.';
-  if (auto && !routed) $('modelPresetDescription').textContent = 'Auto could not find an available model for this message.';
+  if (auto && !routed) $('modelPresetDescription').textContent = unavailableRouteMessage();
   [...$('modelSliderStops').children].forEach((button, index) => {
     button.disabled = disabled || !presets[index];
     button.setAttribute('aria-pressed', String(index === selected));
@@ -1262,12 +1286,17 @@ function applyModelPreset(index) {
 }
 function setAutoRoute(on) {
   const roomId = room()?.id; if (!roomId) return;
-  if (on) autoRouteSelections[roomId] = true; else delete autoRouteSelections[roomId];
+  if (on) autoRouteSelections[roomId] = on; else delete autoRouteSelections[roomId];
   localStorage.setItem('convoke-auto-route', JSON.stringify(autoRouteSelections));
 }
 $('autoRouteToggle').onclick = () => {
   if (roomBusy()) return;
-  setAutoRoute(!autoRouteSelections[room()?.id]);
+  setAutoRoute(autoRouteSelections[room()?.id] !== true);
+  renderCompareAgents(); renderInspector(); renderPlanUsage();
+};
+$('freeRouteToggle').onclick = () => {
+  if (roomBusy()) return;
+  setAutoRoute(freeOnlyEnabled() ? false : 'free');
   renderCompareAgents(); renderInspector(); renderPlanUsage();
 };
 // Auto follows the draft, so the pill and picker show where the message will go as it is written.
@@ -1320,7 +1349,7 @@ function renderSinglePicker() {
   $('resetAgentMemory').hidden = !state || room().draft || currentMode !== 'ask' || runtime?.capabilities?.persistentSessions === false;
   $('resetAgentMemory').disabled = isBusy;
   $('chatRuntime').disabled = isBusy;
-  $('modelPillText').textContent = runtime?.enabled ? [autoRoute() ? 'Auto' : '', chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : 'Choose an agent';
+  $('modelPillText').textContent = runtime?.enabled ? [freeOnlyEnabled() ? 'Free only' : autoRoute() ? 'Auto' : '', chatRuntimeNames[id], model ? modelName(id, model) : defaultModelLabel(id), id !== 'cursor-agent' && effort ? THINKING_LABELS[effort] : ''].filter(Boolean).join(' · ') : freeOnlyEnabled() ? 'Free only unavailable' : 'Choose an agent';
   pill.title = 'Change agent, model, and thinking level for this chat';
   pill.disabled = isBusy;
   pill.classList.toggle('unavailable', !runtime?.enabled || projectBlocked());
@@ -3233,10 +3262,13 @@ function titleRegenerable(selected) {
 }
 async function regenerateTitle(selected) {
   if (!titleRegenerable(selected)) return;
+  const free = autoRouteSelections[selected.id] === 'free';
+  const route = free && routeAuto(selected.id, 'Generate a short title', { freeOnly: true });
+  if (free && !route) { toast('No free OpenRouter model is available to generate a title.'); return; }
   regeneratingTitles.add(selected.id); render();
   const runtimeId = selected.id === currentRoomId ? resolvedRuntime()?.id || 'auto' : 'auto';
   try {
-    const { title } = await request(`/api/conversations/${encodeURIComponent(selected.id)}/title`, { method: 'POST', body: JSON.stringify({ runtimeId }) });
+    const { title } = await request(`/api/conversations/${encodeURIComponent(selected.id)}/title`, { method: 'POST', body: JSON.stringify(route ? { runtimeId: route.runtimeId, freeModel: route.model } : { runtimeId }) });
     toast(title ? `Title updated: ${title}` : 'Title kept — the conversation was renamed meanwhile');
   } catch (error) { toast(error.message, { tone: 'error' }); }
   finally { regeneratingTitles.delete(selected.id); render(); }
@@ -4096,6 +4128,7 @@ function renderAttachmentTray() {
     remove.type = 'button'; remove.title = 'Remove'; remove.setAttribute('aria-label', `Remove ${item.name}`);
     remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
   }
+  if (freeOnlyEnabled()) renderSinglePicker();
 }
 function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); syncSendButton(); renderUsageForecast(); }
 // Quoted excerpts wait above the textarea and become Markdown blockquotes only when the message is sent.
@@ -4399,6 +4432,7 @@ $('improvePrompt').addEventListener('click', () => {
   const original = input.value;
   const command = currentMode === 'ask' ? parseSlashCommand(original) : null;
   const draft = (command ? command.body : original).trim();
+  if (freeOnlyEnabled() && !autoRoute()) { toast(unavailableRouteMessage()); return; }
   if (improvingPrompt || !selected || selected.archivedAt || !draft || command?.warning) return;
   improveSession = {
     roomId: selected.id,
@@ -4406,7 +4440,7 @@ $('improvePrompt').addEventListener('click', () => {
     original,
     command,
     prefix: command ? original.slice(0, command.prefixLength).replace(/[ \t]*$/, ' ') : '',
-    body: { draft, runtimeId: multiAgent() ? 'auto' : autoRoute()?.runtimeId ?? chatRuntimeId, conversationId: selected.draft ? undefined : selected.id },
+    body: { draft, ...(freeOnlyEnabled() ? { freeModel: autoRoute().model } : {}), runtimeId: multiAgent() ? 'auto' : autoRoute()?.runtimeId ?? chatRuntimeId, conversationId: selected.draft ? undefined : selected.id },
     controller: new AbortController(),
     questions: [],
     phase: 'asking',
@@ -4488,6 +4522,10 @@ $('composerForm').addEventListener('submit', async event => {
   if ((!body && !attachments) || !selected || selected.archivedAt || (currentMode === 'discuss' && discussionSaves.has(selected.id))) return;
   const replyToMessageId = currentMode === 'discuss' ? composerReplyTo.get(selected.id)?.id : undefined;
   if (currentMode === 'ask' && !selected.draft && !attachments && /^\/goal(?:\s+(?:pause|resume|clear))?$/i.test(body)) {
+    if (freeOnlyEnabled() && /^\/goal\s+resume$/i.test(body) && selected.goal && !selected.goal.options?.freeOnly) {
+      toast('This goal uses its original model settings. Choose Auto to resume it.');
+      return;
+    }
     try {
       await request(`/api/conversations/${selected.id}/messages`, { method: 'POST', body: JSON.stringify({ mode: 'ask', body }) });
       if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
@@ -4498,6 +4536,7 @@ $('composerForm').addEventListener('submit', async event => {
   if (currentMode === 'ask' && !attachments && /^\/research(?:\s|$)/i.test(body)) {
     const arg = body.slice(9).trim();
     const lowerArg = arg.toLowerCase();
+    if (freeOnlyEnabled() && lowerArg === 'resume') { toast('Project research requires a project-capable model.'); return; }
     if (lowerArg === 'dashboard') {
       if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
       if (!selected.research) {
@@ -4549,7 +4588,7 @@ $('composerForm').addEventListener('submit', async event => {
   const autoOptions = routed ? autoRouteOptions() : null;
   const runtimeId = routed?.runtimeId ?? chatRuntimeId;
   if (mode === 'ask' && autoRouteEnabled() && !routed) {
-    toast('Auto could not find an available model for this message.', { tone: 'error' });
+    toast(unavailableRouteMessage(), { tone: 'error' });
     return;
   }
   if (mode === 'ask' && !routed && !$('chatCustomModel').hidden) {
@@ -4568,11 +4607,10 @@ $('composerForm').addEventListener('submit', async event => {
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
   const worktrees = worktreeMode();
-  const payload = { ...(worktrees || mode === 'discuss' ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  const payload = { ...(autoOptions?.freeOnly ? { freeOnly: true } : {}), ...(worktrees || mode === 'discuss' ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
   // If Auto's pick fails, the prompt is retried on its next pick for the same text and settings.
   const autoFailover = mode === 'ask' && routed ? { text: typed, options: autoOptions, runtimeId, model, attempt: 0 } : undefined;
   if (roomBusy(selected.id)) {
-    if (autoFailover) rememberAutoRoute(selected.id, routed);
     const queue = messageQueues.get(selected.id) || [];
     queue.push({ payload, working, label: runLabelFor(mode, working, selected, runtimeId), autoFailover, typed, sentFiles, sentQuotes, preview: typed || sentFiles.map(f => f.name).join(', ') || 'Quoted message' });
     messageQueues.set(selected.id, queue);
@@ -4600,6 +4638,20 @@ function runLabelFor(mode, working, targetRoom, runtimeId) {
 async function dispatchQueuedItem(conversationId, item) {
   const targetRoom = state?.conversations?.find(c => c.id === conversationId);
   if (!targetRoom || targetRoom.archivedAt) return;
+  if (item.autoFailover) {
+    const options = { ...item.autoFailover.options, project: Boolean(targetRoom.project), projectPath: targetRoom.project?.path };
+    const next = routeAuto(conversationId, item.autoFailover.text, options);
+    if (!next) {
+      messageQueues.set(conversationId, [item, ...(messageQueues.get(conversationId) || [])]);
+      renderQueueTray();
+      toast(options.freeOnly ? 'Queued message is waiting for a compatible free OpenRouter model.' : 'No model is available for the queued message.');
+      return;
+    }
+    const { runtimeId, model, effort } = next;
+    Object.assign(item.payload, { runtimeId, model, effort });
+    Object.assign(item.autoFailover, { runtimeId, model, options });
+    rememberAutoRoute(conversationId, next);
+  }
   await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, item.payload, { working: item.working, label: item.label, autoFailover: item.autoFailover });
 }
 // Auto failover: after its pick fails, skip that model for a while and retry the prompt on the next pick.
@@ -4613,7 +4665,7 @@ function planAutoFailover(conversationId, failover, knownIds) {
   const failed = messages.findLast(message => message.kind === 'error' && message.replyToId && !knownIds.has(message.id) && message.senderId === `local:${failover.runtimeId}`);
   if (!failed) return null;
   autoBlocks = recordAutoFailure(autoBlocks, failover.runtimeId, failover.model);
-  if (failover.attempt >= AUTO_FAILOVER_LIMIT || autoRouteSelections[conversationId] !== true) return null;
+  if (failover.attempt >= AUTO_FAILOVER_LIMIT || autoRouteSelections[conversationId] !== (failover.options?.freeOnly ? 'free' : true)) return null;
   // Another agent should not continue in a folder the failed one already changed.
   if (failed.activity?.changedFiles?.length) return null;
   // Every attempt retries the original prompt, so the first answer that works becomes the visible one.
@@ -4732,6 +4784,7 @@ async function deleteMessage(msg) {
 }
 async function compactConversation(selected = room()) {
   if (!selected || selected.draft || roomBusy(selected.id) || conversationMutation || selected.archivedAt) return;
+  if (freeOnlyEnabled() && !autoRoute()) { toast(unavailableRouteMessage()); return; }
   const substantive = threadMessages(selected.id).filter(m => !['info', 'error'].includes(m.kind));
   if (substantive.length < 4) { toast('Send at least a couple of exchanges before compacting this conversation.'); return; }
   await runPromptRequest(selected.id, `/api/conversations/${encodeURIComponent(selected.id)}/compact`, {
@@ -6738,6 +6791,7 @@ $('researchForm')?.addEventListener('submit', async event => {
   event.preventDefault();
   let selected = room();
   if (!selected || selected.archivedAt) return;
+  if (freeOnlyEnabled()) { toast('Project research requires a project-capable model.'); return; }
   const submit = $('startResearchSubmit');
   const prevLabel = submit.textContent;
   submit.disabled = true;

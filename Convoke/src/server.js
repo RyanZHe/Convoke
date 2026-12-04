@@ -1,3 +1,4 @@
+import { isFreeRoute } from '../public/model-presets.js';
 import { goalCommand, finishGoalStep } from './goals.js';
 import {
   startResearchSession,
@@ -84,6 +85,7 @@ allowedAssets.set('/usage-forecast.js', ['usage-forecast.js', 'text/javascript; 
 allowedAssets.set('/attention-inbox.js', ['attention-inbox.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/math.js', ['math.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/model-presets.js', ['model-presets.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/test-progress.js', ['test-progress.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/antigravity-settings.js', ['antigravity-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/cursor-settings.js', ['cursor-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/agent-switches.js', ['agent-switches.js', 'text/javascript; charset=utf-8']);
@@ -233,6 +235,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   // In Compare and Synthesize, web search applies to each agent that supports it; the others answer without it.
   const withWebSearch = runtime => webSearch && providerCapabilities(runtime)?.webSearch ? { ...runtime, webSearch: true } : runtime;
   const run = async (runtime, messages, project = null, phase = 'answer', discussion = null) => {
+    if (promptTurn.requestOptions?.freeOnly && (!isFreeRoute(runtime.id, runtime.model) || (runtime.allowedModels && !runtime.allowedModels.includes(runtime.model)))) throw new Error('Free only requires an enabled free OpenRouter model.');
     if (useTrees) {
       if (!providerCapabilities(runtime)?.projectRead) throw new Error(`${runtime.name} needs a project-capable connection to use worktrees.`);
       const label = phase === 'answer' ? 'synthesis' : runtime.id;
@@ -1087,6 +1090,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           roomId: room.id,
           body: String(body || '').trim() || `Files: ${attachments.map(item => item.name).join(', ')}`,
           runtimeId: multiAgent ? 'auto' : runtimeId,
+          freeModel: requestOptions.freeOnly ? model : undefined,
           detectRuntimesImpl,
           runLocalAgent: trackedRun,
           env,
@@ -1724,11 +1728,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (titleMatch && req.method === 'POST') {
         const room = getRoom(storage, titleMatch[1]);
         if (titlingRooms.has(room.id)) return respond(res, 409, { error: 'A title is already being generated for this conversation.' });
-        const { runtimeId = 'auto' } = await readBody(req);
+        const { runtimeId = 'auto', freeModel } = await readBody(req);
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
         titlingRooms.add(room.id);
         try {
-          const title = await regenerateConversationTitle({ store: storage, roomId: room.id, runtimeId, detectRuntimesImpl, runLocalAgent: trackedRun, env });
+          const title = await regenerateConversationTitle({ store: storage, roomId: room.id, runtimeId, freeModel, detectRuntimesImpl, runLocalAgent: trackedRun, env });
           pushState();
           return respond(res, 200, { title, state: publicState() });
         } finally {
@@ -1739,12 +1743,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       const suggestMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/suggest-prompt$/);
       if (suggestMatch && req.method === 'POST') {
         const room = getRoom(storage, suggestMatch[1]);
-        const { runtimeId = 'auto' } = await readBody(req);
+        const { runtimeId = 'auto', freeModel } = await readBody(req);
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
         if (room.archivedAt || runningRooms.has(room.id)) return respond(res, 200, { suggestion: '', afterId: null });
         let pending = suggestingRooms.get(room.id);
         if (!pending) {
-          pending = suggestNextPrompt({ store: storage, roomId: room.id, runtimeId, detectRuntimesImpl, runLocalAgent: trackedRun, env, signal: AbortSignal.timeout(60000) })
+          pending = suggestNextPrompt({ store: storage, roomId: room.id, runtimeId, freeModel, detectRuntimesImpl, runLocalAgent: trackedRun, env, signal: AbortSignal.timeout(60000) })
             .finally(() => suggestingRooms.delete(room.id));
           suggestingRooms.set(room.id, pending);
         }
@@ -1753,7 +1757,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       // Improve prompt: /questions asks about the draft, then the plain route rewrites it with the answers.
       if ((pathname === '/api/improve-prompt' || pathname === '/api/improve-prompt/questions') && req.method === 'POST') {
         const asking = pathname.endsWith('/questions');
-        const { draft, conversationId, runtimeId = 'auto', answers } = await readBody(req);
+        const { draft, conversationId, runtimeId = 'auto', freeModel, answers } = await readBody(req);
         if (typeof draft !== 'string' || !draft.trim() || draft.length > MAX_MESSAGE_CHARS) {
           return respond(res, 400, { error: 'Enter a draft of 1–200,000 characters to improve.' });
         }
@@ -1773,7 +1777,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           room,
           draft,
           history: room ? activeMessages(storage.data.messages.filter(message => message.conversationId === room.id)) : [],
-          runtimeId,
+          runtimeId, freeModel,
           detectRuntimesImpl,
           runLocalAgent: trackedRun,
           env,
@@ -2187,6 +2191,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
+        const freeOnly = options.freeOnly === true;
+        if (freeOnly && (mode !== 'ask' || !isFreeRoute(runtimeId, model))) throw new Error('Free only requires an explicit free OpenRouter model.');
+        const costPolicy = freeOnly ? { freeOnly: true } : {};
         if (!validModelId(model)) throw new Error('Choose a valid model ID.');
         if (typeof webSearch !== 'boolean') throw new Error('Web search must be on or off.');
         if (typeof worktrees !== 'boolean') throw new Error('Worktrees must be on or off.');
@@ -2201,7 +2208,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (match && mode === 'ask' && typeof body === 'string' && /^\/goal(?:\s|$)/i.test(body.trim())) {
           if (attachments.length || reviewTree) throw new Error('Goal commands take text in the main chat.');
           const argument = body.trim().slice(5).trim();
-          const status = goalCommand(room, argument, { mode, runtimeId, model, effort, webSearch });
+          const status = goalCommand(room, argument, { ...costPolicy, mode, runtimeId, model, effort, webSearch });
           if (/^(pause|clear)$/i.test(argument) && operations.get(room.id)?.goalId) runControllers.get(room.id)?.abort();
           addMessage(storage.data, room.id, 'you', body, 'message', { mode });
           saveReply(storage, room.id, 'system', status, 'info');
@@ -2254,7 +2261,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         if (match && mode === 'ask' && typeof body === 'string' && /^\/loop\s+--(?:every|schedule|unschedule)(?:\s|$)/i.test(body.trim())) {
           if (attachments.length || reviewTree || body.trim().length > MAX_MESSAGE_CHARS) throw new Error('Schedule commands require a text task in the main chat.');
-          const status = configureLoopSchedule(room, body, { mode, runtimeId, model, effort, webSearch });
+          const status = configureLoopSchedule(room, body, { ...costPolicy, mode, runtimeId, model, effort, webSearch });
           addMessage(storage.data, room.id, 'you', body, 'message', { mode });
           saveReply(storage, room.id, 'system', status, 'info');
           pushState();
@@ -2288,7 +2295,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             regeneration = original;
           }
         }
-        const requestOptions = { ...(worktrees ? { worktrees: true } : {}), ...(reviewTree ? { reviewTree } : {}), mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
+        const requestOptions = { ...costPolicy, ...(worktrees ? { worktrees: true } : {}), ...(reviewTree ? { reviewTree } : {}), mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
         const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', {
           mode, requestOptions, ...files, ...(regeneration ? { responseVersionOf: regeneration.id } : editingPrompt ? { retryOfId: retryPrompt.id } : {}),
           ...(mode === 'compare' ? { compareModels } : {}), ...(replyTargetId ? { replyToMessageId: replyTargetId } : {}),

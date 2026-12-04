@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, resolveModelPresets, recordAutoFailure, activeAutoBlocks, AUTO_BLOCK_MS, MODEL_PRESETS, WORK_CATEGORIES } from '../public/model-presets.js';
 import { openCodeModels } from '../src/opencode.js';
+import { stalledProjectTest } from '../public/test-progress.js';
+import { createActivityTracker, finalizeActivity } from '../src/activity.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
 const entry = (name, { intelligence = 50, coding = null, domains = {}, outputSpeed = 100, firstToken = 1, priceInput = 1, priceOutput = 4 } = {}) =>
@@ -49,6 +51,91 @@ const mini = entry('Mini', { intelligence: 30, outputSpeed: 300, firstToken: 0.3
 const big = entry('Big', { intelligence: 70, outputSpeed: 60, firstToken: 3, priceInput: 5, priceOutput: 25 });
 const law = entry('Law', { intelligence: 55, domains: { legal: 90 }, outputSpeed: 80, firstToken: 2, priceInput: 2, priceOutput: 8 });
 const benchmarks = { codex: { 'gpt-fast-mini': mini }, claude: { 'claude-big': big }, 'cursor-agent': { 'law-model-high': law, 'law-model-low': law, 'law-model-high-fast': law } };
+
+test('routine coding sets a quality floor before choosing on quota and known price', () => {
+  const runtime = { id: 'codex', enabled: true };
+  const entries = Object.fromEntries([
+    ['strong', 80, 5], ['enough', 72, 1], ['weak', 71, 0], ['unpriced', 79, null],
+  ].map(([id, coding, price]) => [id, entry(id, { coding, priceInput: price, priceOutput: price })]));
+  const options = { runtimes: [runtime], catalogs: { codex: Object.keys(entries).map(id => ({ id })) },
+    benchmarks: { codex: entries }, text: 'Implement a function' };
+  const route = routeChatAuto(options);
+  assert.equal(route.model, 'enough');
+  assert.match(route.description, /score floor of 72/);
+  const hot = [{ runtimeId: 'codex', windows: [{ bucket: 'enough', usedPercent: 95 }] }];
+  assert.equal(routeChatAuto({ ...options, planUsage: hot }).model, 'strong');
+  assert.doesNotMatch(routeChatAuto({ ...options, text: 'Refactor this function' }).description, /score floor/);
+});
+
+test('Free only constrains scored, unscored and retry selections', () => {
+  const free = 'openrouter/vendor/model:free', spare = 'openrouter/vendor/spare:free', paid = 'openrouter/vendor/model';
+  const options = { freeOnly: true, text: 'Hello', runtimes: [...runtimes, { id: 'openrouter', enabled: true }],
+    catalogs: { ...catalogs, openrouter: [paid, free, spare].map(id => ({ id })) } };
+  for (const scores of [{}, { ...benchmarks, openrouter: { [paid]: big, [free]: mini } }]) {
+    const route = extra => routeChatAuto({ ...options, benchmarks: scores, ...extra });
+    assert.equal(route({}).model, free);
+    assert.equal(route({ blocked: [{ runtimeId: 'openrouter', model: free }] }).model, spare);
+    for (const extra of [{ project: true }, { webSearch: true }, { hasImages: true },
+      { exhausted: ['openrouter'] }, { runtimes: [{ id: 'openrouter', enabled: true, allowedModels: [paid] }] },
+      { planUsage: [{ runtimeId: 'openrouter', windows: [{ modelSuffix: ':free', usedPercent: 100 }] }] }]) assert.equal(route(extra), null);
+  }
+});
+
+test('Free only persists on the saved turn and protects its title and retries from paid defaults', async t => {
+  const { createApp } = await import('../src/server.js');
+  const { seededData } = await import('./fixtures.js');
+  const store = memoryStore(seededData());
+  const room = store.data.conversations.find(item => item.id === 'test-chat');
+  room.autoTitle = true;
+  const model = 'openrouter/vendor/model:free', paid = 'openrouter/vendor/paid';
+  const calls = [];
+  const server = createApp({ store, env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'openrouter', name: 'OpenRouter', enabled: true, executablePath: process.execPath, transport: 'cli', model: paid }] }),
+    runLocalAgentImpl: async ({ runtime }) => {
+      calls.push(runtime.model);
+      return { runtimeId: runtime.id, runtimeName: runtime.name, content: 'Hello there' };
+    } });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const post = (path, payload) => fetch(`http://127.0.0.1:${server.address().port}/api/conversations/test-chat/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+  const options = { mode: 'ask', body: 'Hello', freeOnly: true, model, runtimeId: 'openrouter' };
+  assert.equal((await post('messages', options)).status, 200);
+  assert.deepEqual(calls, [model, model]);
+  const prompt = store.data.messages.find(item => item.senderId === 'you');
+  assert.equal(prompt.requestOptions.freeOnly, true);
+  assert.equal((await post(`messages/${prompt.id}/retry`, { runtimeId: 'openrouter', model: paid })).status, 400);
+  assert.equal((await post('messages', { ...options, model: '' })).status, 400);
+  assert.deepEqual(calls, [model, model]);
+});
+
+test('recorded project edits and matching failed tests raise effort on the same eligible model', () => {
+  const previous = { runtimeId: 'codex', model: 'gpt-fast-mini', tier: 2, category: 'debugging' };
+  function reply(name = 'rejects empty input', edit = true, failed = true) {
+    const tracker = createActivityTracker('codex');
+    const complete = item => tracker.push({ type: 'item.completed', item });
+    if (edit) complete({ id: 'edit', type: 'file_change', changes: [{ path: 'parser.js' }] });
+    complete({ id: 'test', type: 'command_execution', command: 'node --test', exit_code: Number(failed),
+      aggregated_output: `not ok 3 - ${name}\n${'x'.repeat(2000)}` });
+    return { kind: 'message', requestedEffort: 'high', project: { path: '/work' }, runtimeId: 'codex',
+      requestedModel: previous.model, activity: finalizeActivity(tracker.state) };
+  }
+  const first = reply();
+  const signal = replies => stalledProjectTest(replies, '/work', previous);
+  for (const second of [reply('a different test'), reply(undefined, false), reply(undefined, true, false)]) assert.equal(signal([first, second]), null);
+  const stalledTest = signal([first, reply()]);
+  assert.equal(stalledTest.name, 'rejects empty input');
+  const options = { runtimes, catalogs, previous, stalledTest, project: true, text: 'Debug the parser' };
+  for (const scores of [{}, benchmarks]) {
+    const route = routeChatAuto({ ...options, benchmarks: scores });
+    assert.deepEqual([route.model, route.effort], [previous.model, 'xhigh']);
+    assert.match(route.description, /rejects empty input/);
+    const limited = { ...catalogs, codex: [{ id: previous.model, effortLevels: ['high', 'max'] }] };
+    assert.equal(routeChatAuto({ ...options, benchmarks: scores, catalogs: limited }).effort, 'max');
+    assert.notEqual(routeChatAuto({ ...options, benchmarks: scores, blocked: [previous] }).model, previous.model);
+  }
+});
 
 test('Auto picks by the score that matters for the category', () => {
   const quick = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Capital of France?' });
