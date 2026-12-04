@@ -77,8 +77,8 @@ test('OpenCode Go, OpenCode Zen, and OpenRouter each list only their own models,
     assert.ok(ids.includes(defaultModel), `${id} default is in its list`);
     return ids;
   });
-  assert.deepEqual(lists.map(ids => ids.length), [18, 5, 13]);
-  assert.equal(new Set(lists.flat()).size, 36);
+  assert.deepEqual(lists.map(ids => ids.length), [18, 5, 17]);
+  assert.equal(new Set(lists.flat()).size, 40);
   assert.equal(models.opencode, undefined);
   assert.deepEqual(validateCompareModels({ openrouter: 'openrouter/nvidia/nemotron-3.5-super-vl:free' }, ['openrouter']), { openrouter: 'openrouter/nvidia/nemotron-3.5-super-vl:free' });
   assert.ok(lists[2].includes('openrouter/nvidia/nemotron-3.5-super-vl'));

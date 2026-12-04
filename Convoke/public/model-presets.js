@@ -1,22 +1,26 @@
 import { matchesUsageModel, usagePacing } from './usage-pacing.js';
 
 // Resolve presets only against installed agents and discovered model IDs.
+// A pattern takes its first match in catalog order, so OpenCode and OpenRouter entries name one model each.
+// Their tiers rise with Artificial Analysis intelligence scores: a higher tier never picks a weaker model.
 export const MODEL_PRESETS = [
   { label: 'Light', effort: 'low', description: 'For quick questions and everyday tasks.', models: [
     ['codex', /sol/i], ['claude', /haiku/i], ['cursor-agent', /composer/i],
-    ['opencode-go', /flash/i], ['openrouter', /lightning|flash|mini\b/i], ['opencode-zen', /ember/i],
+    ['opencode-go', /deepseek-v4\.1-flash/i], ['openrouter', /ernie-5\.5-flash/i], ['opencode-zen', /muse-ember/i],
+    // Paid fallback once OpenRouter's daily free requests run out.
+    ['openrouter', /deepseek-v4\.1-flash/i],
   ] },
   { label: 'Standard', effort: 'medium', description: 'A balance of reasoning and usage.', models: [
     ['claude', /opus/i], ['codex', /sol/i], ['claude', /sonnet/i], ['cursor-agent', /grok/i],
-    ['opencode-go', /glm-5\.4/i], ['opencode-zen', /muse-spark/i], ['openrouter', /gemma-4/i],
+    ['opencode-go', /step-5/i], ['opencode-zen', /muse-spark-1\.3/i], ['openrouter', /step-5/i],
   ] },
   { label: 'High', effort: 'high', description: 'More thinking for complex tasks. Higher usage.', models: [
     ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i],
-    ['opencode-go', /kimi.*pro|deepseek.*pro/i], ['opencode-zen', /mistral-large/i], ['openrouter', /gpt-oss-120b/i],
+    ['opencode-go', /qwen4-max/i], ['opencode-zen', /muse-wonder/i], ['openrouter', /qwen4-max/i],
   ] },
   { label: 'Ultra', effort: 'max', description: 'Maximum thinking for thorough answers. Highest usage.', models: [
     ['claude', /fable/i], ['codex', /astra/i], ['claude', /opus/i], ['cursor-agent', /grok/i],
-    ['opencode-go', /qwen.*max/i], ['opencode-zen', /muse-wonder/i], ['openrouter', /nemotron.*ultra/i],
+    ['opencode-go', /kimi-k3\.1-pro/i], ['opencode-zen', /muse-wonder/i], ['openrouter', /kimi-k3\.1-pro/i],
   ] },
 ];
 

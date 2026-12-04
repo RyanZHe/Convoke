@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, WORK_CATEGORIES } from '../public/model-presets.js';
+import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, resolveModelPresets, MODEL_PRESETS, WORK_CATEGORIES } from '../public/model-presets.js';
 import { openCodeModels } from '../src/opencode.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
@@ -98,11 +98,31 @@ test('model signatures ignore vendor, thinking level, and word order', () => {
   assert.notEqual(modelSignature('gpt-5.5'), modelSignature('gpt-5.5-codex'));
 });
 
+test('each preset tier picks its named OpenCode and OpenRouter model', () => {
+  const tiers = {
+    'opencode-go': ['opencode-go/deepseek-v4.1-flash', 'opencode-go/step-5', 'opencode-go/qwen4-max', 'opencode-go/kimi-k3.1-pro'],
+    'opencode-zen': ['opencode/muse-ember-1.0', 'opencode/muse-spark-1.3', 'opencode/muse-wonder-1.0', 'opencode/muse-wonder-1.0'],
+    openrouter: ['openrouter/baidu/ernie-5.5-flash-preview:free', 'openrouter/stepfun/step-5', 'openrouter/qwen/qwen4-max', 'openrouter/moonshotai/kimi-k3.1-pro'],
+  };
+  for (const [id, models] of Object.entries(tiers)) {
+    const presets = resolveModelPresets([{ id, enabled: true }], { [id]: openCodeModels(id) });
+    assert.deepEqual(presets.map(preset => [preset.label, preset.runtimeId, preset.model, preset.effort]), MODEL_PRESETS.map(({ label }, index) => [label, id, models[index], '']), id);
+  }
+  // Once the daily free requests are spent, Light moves to a paid flash model rather than a heavier tier.
+  const planUsage = [{ runtimeId: 'openrouter', windows: [{ id: 'free-daily', modelSuffix: ':free', usedPercent: 100 }] }];
+  const [light] = resolveModelPresets([{ id: 'openrouter', enabled: true }], { openrouter: openCodeModels('openrouter') }, { planUsage });
+  assert.equal(light.model, 'openrouter/deepseek/deepseek-v4.1-flash');
+  // Existing providers stay ahead of the new ones in every tier.
+  const all = ['codex', 'claude', 'opencode-go', 'opencode-zen', 'openrouter'];
+  const catalogs = { codex: [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6.2-astra' }], claude: [{ id: 'fable' }, { id: 'opus' }, { id: 'sonnet' }, { id: 'haiku' }], ...Object.fromEntries(Object.keys(tiers).map(id => [id, openCodeModels(id)])) };
+  assert.deepEqual(resolveModelPresets(all.map(id => ({ id, enabled: true })), catalogs).map(preset => preset.model), ['gpt-6.2-sol', 'opus', 'gpt-6.2-astra', 'fable']);
+});
+
 test('Auto routes each OpenCode provider with and without benchmark scores', () => {
   for (const [id, light, ultra] of [
-    ['opencode-go', 'opencode-go/deepseek-v4.1-flash', 'opencode-go/qwen4-max'],
+    ['opencode-go', 'opencode-go/deepseek-v4.1-flash', 'opencode-go/kimi-k3.1-pro'],
     ['opencode-zen', 'opencode/muse-ember-1.0', 'opencode/muse-wonder-1.0'],
-    ['openrouter', 'openrouter/baidu/ernie-5.5-flash-preview:free', 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free'],
+    ['openrouter', 'openrouter/baidu/ernie-5.5-flash-preview:free', 'openrouter/moonshotai/kimi-k3.1-pro'],
   ]) {
     const options = { runtimes: [{ id, enabled: true }], catalogs: { [id]: openCodeModels(id) }, text: 'Hi' };
     assert.equal(routeChatAuto(options).model, light);
@@ -312,7 +332,7 @@ test('per-provider allowedModels filters models, benchmarks, Auto routing, and i
     assert.deepEqual(Object.fromEntries(['opencode-go', 'opencode-zen', 'openrouter'].map(id => [id, initial.defaults[id]])), {
       'opencode-go': { id: 'opencode-go/kimi-k3.1-pro', source: 'provider' },
       'opencode-zen': { id: 'opencode/muse-spark-1.3', source: 'provider' },
-      openrouter: { id: 'openrouter/google/gemma-4-31b-it:free', source: 'provider' },
+      openrouter: { id: 'openrouter/stepfun/step-5', source: 'provider' },
     });
 
     const payload = RUNTIMES.map(r => ({
