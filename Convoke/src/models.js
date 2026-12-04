@@ -105,7 +105,10 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
       if (runtimes.find(runtime => runtime.id === 'codex')?.transport === 'native') return;
       try {
         const cache = JSON.parse(await readFileImpl(path.join(env.CODEX_HOME || path.join(home, '.codex'), 'models_cache.json'), 'utf8'));
-        models.codex = (cache.models || []).filter(model => validModelId(model.slug) && model.slug && model.visibility !== 'hide').map(model => ({ id: model.slug, label: String(model.display_name || model.slug).slice(0, 120) }));
+        models.codex = (cache.models || []).filter(model => validModelId(model.slug) && model.slug && model.visibility !== 'hide').map(model => ({
+          id: model.slug, label: String(model.display_name || model.slug).slice(0, 120),
+          ...(Array.isArray(model.supported_reasoning_levels) ? { effortLevels: model.supported_reasoning_levels.map(option => option.effort) } : {}),
+        }));
       } catch { /* Defaults and custom model IDs remain available without a cache. */ }
     })(),
     (async () => {

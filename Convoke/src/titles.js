@@ -1,3 +1,4 @@
+import { isFreeRoute } from '../public/model-presets.js';
 import { sanitizeGeneratedTitle } from './core.js';
 import { EFFORT_LEVELS, selectChatRuntime } from './local-agents.js';
 import { activeMessages } from '../public/response-versions.js';
@@ -6,12 +7,12 @@ const REGENERATE_SYSTEM = 'Reply with a short title for the conversation below. 
 const TITLE_SYSTEM = 'Reply with a short conversation title for the user\'s first message. Use 3 to 8 words. No quotes, no markdown, no trailing punctuation. Prefer title case. Output only the title.';
 
 // One independent agent call after the first message. Skips if the user already renamed the chat.
-export async function generateConversationTitle({ store, roomId, body, runtimeId = 'auto', detectRuntimesImpl, runLocalAgent, env, signal }) {
+export async function generateConversationTitle({ store, roomId, body, runtimeId = 'auto', freeModel, detectRuntimesImpl, runLocalAgent, env, signal }) {
   const room = store.data.conversations.find(conversation => conversation.id === roomId);
   if (!room?.autoTitle) return null;
   const prompts = store.data.messages.filter(message => message.conversationId === roomId && message.senderId === 'you' && !message.responseVersionOf);
   if (prompts.length !== 1) return null;
-  const runtime = await titleRuntime({ store, runtimeId, detectRuntimesImpl, env });
+  const runtime = await titleRuntime({ store, runtimeId, freeModel, detectRuntimesImpl, env });
   const result = await runLocalAgent({
     runtime,
     messages: [
@@ -32,9 +33,13 @@ export async function generateConversationTitle({ store, roomId, body, runtimeId
   return title;
 }
 
-export async function titleRuntime({ store, runtimeId, detectRuntimesImpl, env }) {
+export async function titleRuntime({ store, runtimeId, freeModel, detectRuntimesImpl, env }) {
   const { runtimes } = await detectRuntimesImpl({ env, settings: store.data.runtimeSettings || {} });
   const selected = selectChatRuntime(runtimes, runtimeId);
+  if (freeModel !== undefined) {
+    if (!isFreeRoute(selected.id, freeModel) || (selected.allowedModels && !selected.allowedModels.includes(freeModel))) throw new Error('Choose an enabled free OpenRouter model.');
+    return { ...selected, model: freeModel };
+  }
   const levels = EFFORT_LEVELS[selected.id];
   // Titles need little thinking, but 'minimal' is rejected by some models (e.g. newer Codex
   // models only accept low and up), so use 'low' wherever the agent offers it.
@@ -52,14 +57,14 @@ export function titleTranscript(messages, limit = 4000) {
 
 // On-demand title from the whole conversation. Works whether or not the chat was renamed;
 // skips saving if the user renames it while the agent is still working.
-export async function regenerateConversationTitle({ store, roomId, runtimeId = 'auto', detectRuntimesImpl, runLocalAgent, env, signal }) {
+export async function regenerateConversationTitle({ store, roomId, runtimeId = 'auto', freeModel, detectRuntimesImpl, runLocalAgent, env, signal }) {
   const room = store.data.conversations.find(conversation => conversation.id === roomId);
   if (!room) throw new Error('Conversation not found');
   const history = activeMessages(store.data.messages.filter(message => message.conversationId === roomId));
   if (!history.some(message => message.senderId === 'you' && message.kind === 'message')) throw new Error('Send a message before generating a title.');
   const before = room.title;
   const result = await runLocalAgent({
-    runtime: await titleRuntime({ store, runtimeId, detectRuntimesImpl, env }),
+    runtime: await titleRuntime({ store, runtimeId, freeModel, detectRuntimesImpl, env }),
     messages: [
       { role: 'system', content: REGENERATE_SYSTEM },
       { role: 'user', content: titleTranscript(history) },

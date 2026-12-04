@@ -69,8 +69,8 @@ export function normalizeImproveAnswers(answers) {
   return normalized;
 }
 
-async function runImprove({ store, room, runtimeId, detectRuntimesImpl, runLocalAgent, env, signal, system, payload, kind }) {
-  const runtime = await titleRuntime({ store, runtimeId, detectRuntimesImpl, env });
+async function runImprove({ store, room, runtimeId, freeModel, detectRuntimesImpl, runLocalAgent, env, signal, system, payload, kind }) {
+  const runtime = await titleRuntime({ store, runtimeId, freeModel, detectRuntimesImpl, env });
   return runLocalAgent({
     runtime: { ...runtime, webSearch: false },
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(payload) }],

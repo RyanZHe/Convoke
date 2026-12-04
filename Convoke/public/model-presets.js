@@ -211,7 +211,9 @@ function classifyDraft(prompt, words, { project, webSearch }) {
 }
 
 const TIER_EFFORTS = ['low', 'medium', 'high', 'max'];
+export const THINKING_LEVELS = { codex: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], claude: ['low', 'medium', 'high', 'xhigh', 'max'] };
 const THINKING_RUNTIMES = new Set(['codex', 'claude']);
+export const isFreeRoute = (runtimeId, model) => runtimeId === 'openrouter' && /^openrouter\/[\w.-]+\/[\w.-]+:free$/.test(model);
 const known = value => value !== null && value !== undefined;
 // AA's blended price weights input three times output.
 const blendedPrice = entry => known(entry.priceInput) && known(entry.priceOutput) ? (3 * entry.priceInput + entry.priceOutput) / 4 : null;
@@ -343,6 +345,46 @@ function candidatesFor(runtime, catalog, scores, tier) {
   });
 }
 
+const candidatePrice = item => isFreeRoute(item.runtimeId, item.model) ? 0 : blendedPrice(item.entry);
+
+function routineCodingChoice(candidates, previous) {
+  // Compare scores on the same index. Prefer a coding index when available.
+  const metric = candidates.some(item => known(item.entry.coding)) ? 'coding' : 'engineering';
+  const scoreOf = item => metric === 'coding' ? item.entry.coding : item.entry.domains?.engineering;
+  const strongest = Math.max(...candidates.map(scoreOf).filter(Number.isFinite));
+  const floor = strongest * 0.9;
+  const shortlist = candidates.filter(item => Number.isFinite(scoreOf(item)) && scoreOf(item) >= floor);
+  if (!shortlist.length) return null;
+  // Protect a scarce subscription window first. Within that group prefer a
+  // known lower price, then conversation continuity and benchmark strength.
+  const scarce = item => Number((item.pacing?.pressure ?? 0) >= 25);
+  const costOf = item => candidatePrice(item) ?? Infinity;
+  const sticky = item => Number(isPrevious(previous, item.runtimeId, item.model));
+  const best = shortlist.sort((a, b) => scarce(a) - scarce(b) || costOf(a) - costOf(b)
+    || sticky(b) - sticky(a) || scoreOf(b) - scoreOf(a))[0];
+  return { best, explanation: ` Routine coding used a ${metric} score floor of ${Number(floor.toFixed(2))} (90% of the best eligible score), then quota and price.` };
+}
+
+function weightedChoice(candidates, profile, tier, previous) {
+  // Harder work leans on quality; light work leans on speed and price.
+  const shift = (tier - 1) * 0.1;
+  const weights = { quality: Math.max(0.05, profile.quality + shift), speed: Math.max(0, profile.speed - shift / 2), cost: Math.max(0, profile.cost - shift / 2) };
+  const qualities = candidates.map(item => quality(item.entry, profile.score).value);
+  const maxQuality = Math.max(0, ...qualities.filter(known));
+  const q = normalizer(qualities, maxQuality > 1 ? 20 : 0.2);
+  const tps = normalizer(candidates.map(item => item.entry.outputSpeed));
+  const wait = normalizer(candidates.map(item => item.entry.firstToken));
+  const price = normalizer(candidates.map(candidatePrice));
+  let best = null;
+  for (const item of candidates) {
+    const speed = (tps(item.entry.outputSpeed) + 1 - wait(item.entry.firstToken)) / 2;
+    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(candidatePrice(item)) + pacingAdjustment(item.pacing, tier)
+      + (isPrevious(previous, item.runtimeId, item.model) ? STICKY_BONUS : 0);
+    if (!best || value > best.value + 1e-9) best = { ...item, value };
+  }
+  return best;
+}
+
 // The model Auto sends this draft to, or null when no usable model has scores (Auto then uses presets).
 // `exhausted` lists agents whose plan limit is reached; `planUsage` supplies per-window quota pacing.
 // `minTier` raises the difficulty floor (0 Light … 3 Ultra) for work known to be harder than its text suggests.
@@ -368,23 +410,8 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
     .map(item => ({ ...item, pacing: hasUsage ? candidatePacing(planUsage, item.runtimeId, item.model, now, paceCache) : null }))
     .filter(item => !item.pacing?.exhausted);
   if (!candidates.length) return null;
-  // Harder work leans on quality; light work leans on speed and price.
-  const shift = (tier - 1) * 0.1;
-  const weights = { quality: Math.max(0.05, profile.quality + shift), speed: Math.max(0, profile.speed - shift / 2), cost: Math.max(0, profile.cost - shift / 2) };
-  const qualities = candidates.map(item => quality(item.entry, profile.score).value);
-  const maxQuality = Math.max(0, ...qualities.filter(known));
-  const q = normalizer(qualities, maxQuality > 1 ? 20 : 0.2);
-  const tps = normalizer(candidates.map(item => item.entry.outputSpeed));
-  const wait = normalizer(candidates.map(item => item.entry.firstToken));
-  const candidatePrice = item => item.runtimeId === 'openrouter' && item.model.endsWith(':free') ? 0 : blendedPrice(item.entry);
-  const price = normalizer(candidates.map(candidatePrice));
-  let best = null;
-  for (const item of candidates) {
-    const speed = (tps(item.entry.outputSpeed) + 1 - wait(item.entry.firstToken)) / 2;
-    const value = weights.quality * q(quality(item.entry, profile.score).value) + weights.speed * speed - weights.cost * price(candidatePrice(item)) + pacingAdjustment(item.pacing, tier)
-      + (isPrevious(previous, item.runtimeId, item.model) ? STICKY_BONUS : 0);
-    if (!best || value > best.value + 1e-9) best = { ...item, value };
-  }
+  const routine = category === 'coding' && tier <= 1 ? routineCodingChoice(candidates, previous) : null;
+  const best = routine?.best ?? weightedChoice(candidates, profile, tier, previous);
   const { entry } = best;
   const score = quality(entry, profile.score);
   const cost = candidatePrice(best);
@@ -396,7 +423,7 @@ export function routeByCategory({ runtimes, catalogs, benchmarks, text, project 
   ].filter(Boolean);
   return {
     label: profile.label, category, tier, runtimeId: best.runtimeId, model: best.model, effort: best.effort, benchmark: entry.name, pacing: best.pacing || null,
-    description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}${classified.continued ? ' to continue this conversation' : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.`,
+    description: `Routed as ${profile.label.toLowerCase()}${best.effort ? ` with ${best.effort} thinking` : ''}${classified.continued ? ' to continue this conversation' : ''}. ${entry.name}: ${facts.join(', ')}. Scores from Artificial Analysis.${routine?.explanation || ''}`,
   };
 }
 
@@ -407,12 +434,36 @@ function supportsSearch(runtime, webSearchAgents) {
 // `basis` is the work the route was based on ({ category, tier }). The app saves it with the model as the
 // conversation's `previous` route for the next message.
 export function routeChatAuto(options) {
-  const { runtimes, catalogs, text, project, webSearch, webSearchAgents, planUsage, exhausted = [], now, previous = null, blocked = null } = options;
+  const { runtimes, text, project, webSearch, webSearchAgents, planUsage, exhausted = [], now, previous = null, blocked = null, freeOnly, stalledTest } = options;
+  let catalogs = options.catalogs;
+  let eligible = runtimes.filter(runtime => !exhausted.includes(runtime.id) && (!webSearch || supportsSearch(runtime, webSearchAgents)));
+  if (freeOnly) {
+    if (options.hasImages || project) return null; // OpenRouter's CLI supports text and text attachments.
+    eligible = eligible.filter(runtime => runtime.id === 'openrouter');
+    const allowed = eligible[0]?.allowedModels;
+    catalogs = { openrouter: (catalogs.openrouter || []).filter(item => isFreeRoute('openrouter', item.id) && (!allowed || allowed.includes(item.id))) };
+  }
   const { category, tier } = classifyPrompt(text, { project, webSearch, previous });
   const basis = { category, tier };
-  const routed = routeByCategory(options);
+  if (stalledTest && project && THINKING_RUNTIMES.has(previous?.runtimeId)) {
+    const id = previous.runtimeId, model = previous.model;
+    const runtime = eligible.find(item => item.enabled && item.id === id);
+    const levels = THINKING_LEVELS[id];
+    const index = levels.indexOf(stalledTest.effort);
+    const catalogModel = catalogs[id]?.find(item => item.id === model);
+    const supported = levels.filter(level => !catalogModel?.effortLevels || catalogModel.effortLevels.includes(level));
+    const effort = supported.find(level => levels.indexOf(level) > index) || (supported.includes(stalledTest.effort) ? stalledTest.effort : '');
+    if (runtime && runtime.capabilities?.projectRead !== false && index >= 0
+      && effort && (catalogModel || model === (runtime.model || ''))
+      && (!runtime.allowedModels || runtime.allowedModels.includes(model))
+      && !blockedModel(blocked, id, model) && !candidatePacing(planUsage, id, model, now)?.exhausted) {
+      const change = effort === stalledTest.effort ? `Kept thinking at ${effort}` : `Raised thinking to ${effort}`;
+      return { basis, category, tier, label: WORK_CATEGORIES[category].label, runtimeId: id, model, effort,
+        description: `${change} because “${stalledTest.name}” still failed after two edits.` };
+    }
+  }
+  const routed = routeByCategory({ ...options, runtimes: eligible, catalogs });
   if (routed) return { ...routed, basis };
-  const eligible = runtimes.filter(runtime => !exhausted.includes(runtime.id) && (!webSearch || supportsSearch(runtime, webSearchAgents)));
   const preset = routePreset(resolveModelPresets(eligible, catalogs, { project, planUsage, now, previous, blocked }), text, () => tier);
   return preset ? { ...preset, basis } : null;
 }

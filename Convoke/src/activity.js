@@ -1,3 +1,4 @@
+import { testResult } from '../public/test-progress.js';
 import path from 'node:path';
 import { isOpenCodeRuntime } from './opencode.js';
 
@@ -182,6 +183,10 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
         const text = typeof block.content === 'string' ? block.content : (Array.isArray(block.content) ? block.content : []).filter(part => part.type === 'text').map(part => part.text).join('\n');
         // File contents from Read are not activity; command output and failure reasons are.
         if ((step.action === 'command' || block.is_error) && text.trim()) step.output = tail(text, MAX_OUTPUT);
+        if (step.action === 'command') {
+          const result = testResult(step.detail, text, Boolean(block.is_error));
+          if (result?.failures.length) step.testResult = result;
+        }
         if (step.action === 'edit' && !block.is_error) changed(file);
         updated = true;
       }
@@ -228,6 +233,10 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
       fields = { action: 'command', label: 'Command', detail: clip(unwrapShell(item.command), MAX_DETAIL) };
       if (item.aggregated_output?.trim()) fields.output = tail(item.aggregated_output, MAX_OUTPUT);
       if (Number.isInteger(item.exit_code)) fields.exitCode = item.exit_code;
+      if (event.type === 'item.completed') {
+        const result = testResult(fields.detail, item.aggregated_output, status === 'failed' || Boolean(item.exit_code));
+        if (result?.failures.length) fields.testResult = result;
+      }
     } else if (item.type === 'file_change') {
       const changes = Array.isArray(item.changes) ? item.changes : [];
       fields = { action: 'edit', label: 'Edit', detail: clip(changes.map(change => `${['add', 'delete'].includes(change.kind) ? change.kind + ' ' : ''}${displayPath(change.path, root)}`).join(', '), MAX_DETAIL) };

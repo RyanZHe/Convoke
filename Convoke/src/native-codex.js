@@ -82,7 +82,13 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
     },
     async listModels(options) {
       const rpc = await connect(options);
-      try { const result = await rpc.request('model/list', { limit: 100 }); return (result.data || []).filter(model => model.hidden !== true).map(model => ({ id: model.model || model.id, label: model.displayName || model.model || model.id })); }
+      try {
+        const result = await rpc.request('model/list', { limit: 100 });
+        return (result.data || []).filter(model => model.hidden !== true).map(model => ({
+          id: model.model || model.id, label: model.displayName || model.model || model.id,
+          ...(Array.isArray(model.supportedReasoningEfforts) ? { effortLevels: model.supportedReasoningEfforts.map(option => option.reasoningEffort) } : {}),
+        }));
+      }
       finally { active.delete(rpc); await rpc.close(); }
     },
     async sendTurn(options) {
@@ -122,7 +128,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
             const event = method === 'item/started' ? 'item.started' : 'item.completed';
             const status = item.success === false ? 'failed' : item.status;
             const args = item.arguments || {};
-            const step = item.tool === 'project_command' ? { type: 'command_execution', command: args.command } :
+            const step = item.tool === 'project_command' ? { type: 'command_execution', command: args.command, aggregated_output: item.contentItems?.map(part => part.text || '').join('\n') } :
               item.tool === 'project_edit' ? { type: 'file_change', changes: [{ path: args.path, kind: args.before ? 'update' : 'add' }] } :
               { type: 'mcp_tool_call', tool: item.tool };
             if (tracker.push({ type: event, item: { ...step, id: item.id, status } })) options.onActivity?.(tracker.state);
