@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { providerCapabilities } from './provider-capabilities.js';
+import { isOpenCodeRuntime } from './opencode.js';
 import { createCodexProvider } from './native-codex.js';
 import { createSdkProvider } from './native-sdk.js';
 import { quotaCredentialIdentity } from './native-quota.js';
@@ -123,7 +124,7 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         if (runtime.transport === 'cli') {
           const files = turnAttachments(history, { turnId, startIndex: discussion?.startIndex });
           if (files.some(item => item.kind === 'image')) {
-            const hint = runtime.id === 'opencode' ? 'Choose another agent.' : 'Switch it to the native connection in Settings, or choose another agent.';
+            const hint = isOpenCodeRuntime(runtime.id) ? 'Choose another agent.' : 'Switch it to the native connection in Settings, or choose another agent.';
             throw new Error(`${runtime.name} cannot read images through its CLI connection. ${hint}`);
           }
           if (!files.length) return await legacyRunner.run(options);

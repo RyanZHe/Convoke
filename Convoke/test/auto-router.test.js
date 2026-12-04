@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, WORK_CATEGORIES } from '../public/model-presets.js';
+import { openCodeModels } from '../src/opencode.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
 const entry = (name, { intelligence = 50, coding = null, domains = {}, outputSpeed = 100, firstToken = 1, priceInput = 1, priceOutput = 4 } = {}) =>
@@ -95,6 +96,54 @@ test('model signatures ignore vendor, thinking level, and word order', () => {
   assert.equal(modelSignature('gemini-3-pro-preview'), 'gemini pro@3');
   assert.equal(modelSignature('opus'), null);
   assert.notEqual(modelSignature('gpt-5.5'), modelSignature('gpt-5.5-codex'));
+});
+
+test('Auto routes each OpenCode provider with and without benchmark scores', () => {
+  for (const [id, light, ultra] of [
+    ['opencode-go', 'opencode-go/deepseek-v4.1-flash', 'opencode-go/qwen4-max'],
+    ['opencode-zen', 'opencode/muse-ember-1.0', 'opencode/muse-wonder-1.0'],
+    ['openrouter', 'openrouter/baidu/ernie-5.5-flash-preview:free', 'openrouter/nvidia/nemotron-3-ultra-550b-a55b:free'],
+  ]) {
+    const options = { runtimes: [{ id, enabled: true }], catalogs: { [id]: openCodeModels(id) }, text: 'Hi' };
+    assert.equal(routeChatAuto(options).model, light);
+    const deep = routeChatAuto({ ...options, text: 'Do a thorough architecture audit' });
+    assert.deepEqual([deep.model, deep.effort], [ultra, '']);
+    for (const benchmarks of [{}, { [id]: { [ultra]: big } }]) {
+      const request = { ...options, benchmarks };
+      assert.equal(routeChatAuto({ ...request, project: true }), null);
+      assert.equal(routeChatAuto({ ...request, webSearch: true }), null);
+      assert.equal(routeChatAuto({ ...request, exhausted: [id] }), null);
+      if (benchmarks[id]) assert.deepEqual([routeChatAuto(request).model, routeChatAuto(request).effort], [ultra, '']);
+    }
+  }
+});
+
+test('Auto compares paid and free OpenRouter variants and respects the free request limit', () => {
+  const paid = 'openrouter/nvidia/nemotron-3.5-super-vl';
+  const free = paid + ':free';
+  const catalogs = { openrouter: [{ id: paid }, { id: free }] };
+  const benchmarks = matchBenchmarks(catalogs, [entry('Nemotron 3.5 Super VL')]);
+  const options = { runtimes: [{ id: 'openrouter', enabled: true }], catalogs, benchmarks, text: 'Hi' };
+  assert.equal(routeChatAuto(options).model, free);
+  const planUsage = [{ runtimeId: 'openrouter', windows: [{ id: 'free-daily', modelSuffix: ':free', usedPercent: 100 }] }];
+  assert.equal(routeChatAuto({ ...options, planUsage }).model, paid);
+  assert.equal(routeChatAuto({ ...options, planUsage, benchmarks: {} }).model, paid);
+  assert.equal(modelSignature('opencode-go/qwen4-max'), modelSignature('Qwen 4 Max'));
+  assert.notEqual(modelSignature('opencode-go/qwen4-max'), modelSignature('Qwen 4'));
+  assert.equal(modelSignature('openrouter/meta/muse-spark-open'), 'muse-spark-open');
+  assert.equal(modelSignature('openrouter/openai/gpt-oss-120b'), modelSignature('GPT OSS 120B'));
+});
+
+test('a scored Go model can beat an established provider for the same prompt', () => {
+  const model = 'opencode-go/kimi-k3.1-pro';
+  const options = {
+    runtimes: [...runtimes, { id: 'opencode-go', enabled: true }],
+    catalogs: { ...catalogs, 'opencode-go': [{ id: model }] },
+    benchmarks: { ...benchmarks, 'opencode-go': { [model]: entry('Kimi K3.1 Pro', { coding: 95 }) } },
+    text: 'Refactor the authentication module',
+  };
+  assert.equal(routeChatAuto(options).model, model);
+  assert.equal(routeChatAuto({ ...options, exhausted: ['opencode-go'] }).runtimeId, 'claude');
 });
 
 test('matchBenchmarks maps catalog IDs to the strongest AA variant', () => {
@@ -259,6 +308,12 @@ test('per-provider allowedModels filters models, benchmarks, Auto routing, and i
     assert.deepEqual(initial.discoveredModels['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5', 'claude-4.6-opus', 'gpt-5.4']);
     assert.deepEqual(initial.models['cursor-agent'].map(m => m.id), ['grok-4.7', 'composer-2.5', 'claude-4.6-opus', 'gpt-5.4']);
     assert.equal(routeByCategory({ runtimes, catalogs: initial.models, benchmarks: initial.benchmarks, text: 'Review this NDA liability clause' }).model, 'claude-4.6-opus');
+    // Each OpenCode provider agent names the model it will use when none is chosen.
+    assert.deepEqual(Object.fromEntries(['opencode-go', 'opencode-zen', 'openrouter'].map(id => [id, initial.defaults[id]])), {
+      'opencode-go': { id: 'opencode-go/kimi-k3.1-pro', source: 'provider' },
+      'opencode-zen': { id: 'opencode/muse-spark-1.3', source: 'provider' },
+      openrouter: { id: 'openrouter/google/gemma-4-31b-it:free', source: 'provider' },
+    });
 
     const payload = RUNTIMES.map(r => ({
       id: r.id,

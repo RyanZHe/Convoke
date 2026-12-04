@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivityTracker, finalizeActivity } from './activity.js';
-import { parseOpenCodeOutput, prepareOpenCodeChat } from './opencode.js';
+import { isOpenCodeRuntime, openCodeModel, parseOpenCodeOutput, prepareOpenCodeChat } from './opencode.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
 
 export const CHAT_RUNTIME_IDS = Object.keys(PROVIDER_CAPABILITIES);
@@ -58,7 +58,7 @@ export function agentArguments(id, { webSearch = false, project = null, platform
   if (id === 'claude') return ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--tools', webSearch ? 'WebSearch,WebFetch' : '', ...(webSearch ? ['--allowedTools', 'WebSearch,WebFetch'] : []), '--strict-mcp-config', '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence'];
   // The runner creates an empty per-request directory; trust applies to that cwd only.
   if (id === 'cursor-agent') return ['-p', '--mode', 'ask', '--output-format', 'stream-json', '--trust'];
-  if (id === 'opencode') return ['run', '--standalone', '--format', 'json', '--archived', '--title', 'Convoke chat', '--agent', 'plan'];
+  if (isOpenCodeRuntime(id)) return ['run', '--standalone', '--format', 'json', '--archived', '--title', 'Convoke chat', '--agent', 'plan'];
   throw new Error('Unsupported local chat agent');
 }
 
@@ -112,7 +112,7 @@ export function parseAgentOutput(id, stdout) {
     if (!events.some(e => e.type === 'turn.completed') || !content?.trim()) throw new Error('Codex returned no completed answer. Check the CLI version and sign-in.');
     return { content, usage: events.find(e => e.type === 'turn.completed')?.usage || null, model: reportedModel(events) };
   }
-  if (id === 'opencode') return parseOpenCodeOutput(events);
+  if (isOpenCodeRuntime(id)) return parseOpenCodeOutput(events);
   let result;
   try { result = JSON.parse(stdout); } catch { result = events.findLast(e => e.type === 'result'); }
   if (result?.is_error || (result?.subtype && result.subtype !== 'success')) throw new Error(String(result.result || result.errors?.join('; ') || 'Agent request failed').slice(0, 500));
@@ -180,13 +180,14 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         slotAcquired = true;
         const cwd = project ? project.path : (isolatedDir = await mkdtemp(path.join(os.tmpdir(), 'convoke-chat-')));
         const args = agentArguments(runtime.id, { webSearch: Boolean(runtime.webSearch), project });
-        if (runtime.id === 'opencode') await prepareOpenCodeChat(cwd);
+        if (isOpenCodeRuntime(runtime.id)) await prepareOpenCodeChat(cwd);
         const tracker = createActivityTracker(runtime.id, { root: project?.path });
         // The caller keeps this reference; the timeline grows in place as events arrive.
         if (tracker) onActivity?.(tracker.state);
         const deadline = requestedTimeoutMs || (project ? projectTimeoutMs : timeoutMs);
         const outputLimit = project ? projectOutputBytes : maxOutputBytes;
-        const model = runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
+        const model = isOpenCodeRuntime(runtime.id) ? openCodeModel(runtime.id, runtime.model)
+          : runtime.model || (runtime.id === 'claude' && !env.ANTHROPIC_MODEL ? (await readClaudeDefaultModel({ env }))?.id : '');
         if (model) args.push('--model', model);
         args.push(...effortArguments(runtime.id, runtime.effort));
         const command = agentCommand(runtime.executablePath, args);
@@ -194,7 +195,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         // Do not inherit Electron's Node mode or a parent CLI's nested-session marker.
         delete childEnv.ELECTRON_RUN_AS_NODE;
         delete childEnv.CLAUDECODE;
-        if (runtime.id === 'opencode') childEnv.PWD = cwd;
+        if (isOpenCodeRuntime(runtime.id)) childEnv.PWD = cwd;
         const output = await new Promise((resolve, reject) => {
           if (signal?.aborted) return reject(new Error('Local chat cancelled'));
           const child = spawnImpl(command.file, command.args, {
@@ -260,6 +261,8 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
           child.stdin.end(messages.map(m => `${m.role.toUpperCase()}:\n${m.content}`).join('\n\n'));
         });
         const result = parseAgentOutput(runtime.id, output.stdout);
+        // OpenCode does not report its model, so record the one it was asked to use.
+        if (isOpenCodeRuntime(runtime.id)) result.model = model;
         result.model ||= output.stderr.match(/^model:\s*(\S[^\r\n]*)/mi)?.[1]?.trim() || null;
         // Store messages have a 200,000 character bound; avoid losing a successful turn.
         const content = result.content.length > 200000 ? result.content.slice(0, 199940) + '\n\n[Response shortened to fit the conversation.]' : result.content;

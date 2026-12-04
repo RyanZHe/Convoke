@@ -47,14 +47,20 @@ const NOISE = new Set(['claude', 'anthropic', 'openai', 'google', 'xai', 'cursor
 
 // "claude-opus-4-6", "claude-4.6-opus-high-thinking" and "Claude Opus 4.6 (Max Effort)" all become "opus@4.6".
 export function modelSignature(text) {
-  const tokens = String(text || '').toLowerCase().replace(/\([^)]*\)/g, ' ').replace(/^[a-z-]+\//, '').split(/[^a-z0-9]+/).filter(Boolean);
+  const tokens = String(text || '').toLowerCase()
+    .replace(/^(?:[a-z0-9_-]+\/)+/, '').replace(/:free$/, '').replace(/\([^)]*\)/g, ' ')
+    .replace(/\b([a-z]+)(\d+)\b/g, '$1 $2').split(/[^a-z0-9]+/).filter(Boolean);
   const words = [], version = [];
   for (const token of tokens) {
     if (/^\d+$/.test(token)) { if (token.length < 6) version.push(Number(token)); continue; } // Long digit runs are snapshot dates.
-    if (/^\d+[km]$/.test(token) || NOISE.has(token)) continue; // Context sizes such as 1m or 200k.
+    // Max is a Qwen model family as well as a thinking level on other models.
+    if (/^\d+[km]$/.test(token) || (NOISE.has(token) && !(token === 'max' && tokens.includes('qwen')))) continue;
     words.push(token);
   }
-  if (!words.length || !version.length) return null;
+  if (!words.length) return null;
+  // Catalogs also contain unversioned names like Muse Spark Open and GPT OSS 120B.
+  // Require the literal multi-word name here so a single alias like "opus" never matches.
+  if (!version.length) return words.length > 1 ? tokens.join('-') : null;
   return `${[...new Set(words)].sort().join(' ')}@${version.join('.')}`;
 }
 

@@ -658,7 +658,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       [...document.querySelectorAll('#roomList button')].find(button => button.querySelector('.item-name')?.textContent === 'Chat').click();
       if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Direct conversation did not open');
       if (JSON.stringify(visibleModes()) !== '["ask","compare","fusion","discuss"]') throw new Error('Direct conversation modes missing');
-      for (const company of ['openai', 'claude', 'cursor']) {
+      for (const company of ['openai', 'claude', 'cursor', 'opencode', 'openrouter']) {
         const image = new Image(); image.src = '/icons/' + company + '.svg';
         await image.decode();
         if (!image.naturalWidth) throw new Error('Company icon failed to load: ' + company);

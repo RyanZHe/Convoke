@@ -5,5 +5,7 @@
 - `claude.svg` and `cursor.svg`: Lobe Icons, MIT (see LICENSE-lobe-icons).
   Source: https://github.com/lobehub/lobe-icons/tree/master/packages/static-svg/icons
   The Claude icon uses its brand orange fill.
+- `opencode.svg` and `openrouter.svg`: Lobe Icons v1.104.0, MIT (see LICENSE-lobe-icons).
+  Source: https://unpkg.com/@lobehub/icons-static-svg@1.104.0/icons/
 
 Logos remain trademarks of their respective owners.

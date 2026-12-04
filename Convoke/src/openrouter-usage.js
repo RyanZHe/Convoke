@@ -16,7 +16,7 @@ function budgetWindow(budget, index) {
   const window = {
     id: `budget-${index}`, label: interval ? `${interval} ${scope}` : scope.charAt(0).toUpperCase() + scope.slice(1),
     // Credit budgets cover every OpenRouter model, including free variants.
-    modelPrefix: 'openrouter/', resetsAt,
+    resetsAt,
     usedPercent: budget.limit_usd > 0 ? Math.min(100, budget.spend_usd / budget.limit_usd * 100) : 100,
   };
   if (windowDurationMins) window.windowDurationMins = windowDurationMins;
@@ -33,7 +33,7 @@ export function normalizeOpenRouterUsage(data, now = new Date()) {
   const free = data?.free_model_daily_requests;
   if (nonnegative(free?.used) && free.limit > 0) {
     windows.push({
-      id: 'free-daily', label: 'Daily free requests', modelPrefix: 'openrouter/', modelSuffix: ':free', windowDurationMins: 1440,
+      id: 'free-daily', label: 'Daily free requests', modelSuffix: ':free', windowDurationMins: 1440,
       usedPercent: Math.min(100, free.used / free.limit * 100),
       // OpenRouter counts free-model requests per UTC day.
       resetsAt: new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString(),
@@ -67,7 +67,8 @@ export async function readOpenRouterUsage({ runtime, env = process.env, fetchImp
   const accountKey = createHash('sha256').update(key).digest('hex');
   let response;
   try {
-    response = await fetchImpl(KEY_URL, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(timeoutMs) });
+    // Never let a redirect carry the key to another address.
+    response = await fetchImpl(KEY_URL, { headers: { Authorization: `Bearer ${key}` }, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) });
   } catch {
     throw fail('network', 'Could not reach OpenRouter. Check your connection, then refresh Usage.', accountKey);
   }

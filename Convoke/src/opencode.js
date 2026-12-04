@@ -40,8 +40,24 @@ const catalog = [
   ['openrouter/thinkingmachines/inkling-2-small', 'Inkling 2 Small'],
 ];
 
-export function openCodeModels() {
-  return catalog.map(([id, label]) => ({ id, label }));
+// Each OpenCode provider is its own agent. Model IDs keep the provider prefix the OpenCode CLI expects.
+export const OPENCODE_PROVIDERS = Object.freeze({
+  'opencode-go': Object.freeze({ prefix: 'opencode-go/', defaultModel: 'opencode-go/kimi-k3.1-pro' }),
+  'opencode-zen': Object.freeze({ prefix: 'opencode/', defaultModel: 'opencode/muse-spark-1.3' }),
+  openrouter: Object.freeze({ prefix: 'openrouter/', defaultModel: 'openrouter/google/gemma-4-31b-it:free' }),
+});
+export const isOpenCodeRuntime = id => Object.hasOwn(OPENCODE_PROVIDERS, id);
+
+export function openCodeModels(runtimeId) {
+  const { prefix } = OPENCODE_PROVIDERS[runtimeId];
+  return catalog.filter(([id]) => id.startsWith(prefix)).map(([id, label]) => ({ id, label }));
+}
+
+// OpenCode's own default model may belong to another provider, so every run names one from this agent's provider.
+export function openCodeModel(runtimeId, model) {
+  const { prefix, defaultModel } = OPENCODE_PROVIDERS[runtimeId];
+  if (!model) return defaultModel;
+  return model.startsWith(prefix) ? model : prefix + model;
 }
 
 export async function prepareOpenCodeChat(cwd) {
