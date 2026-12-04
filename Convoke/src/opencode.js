@@ -27,15 +27,19 @@ const catalog = [
   ['opencode/muse-wonder-1.0', 'Muse Wonder'],
   ['openrouter/amazon/ergo-1.0', 'Ergo 1.0'],
   ['openrouter/baidu/ernie-5.5-flash-preview:free', 'ERNIE-5.5-Flash-Preview (free)'],
+  ['openrouter/deepseek/deepseek-v4.1-flash', 'DeepSeek V4.1 Flash 1017'],
   ['openrouter/google/gemma-4-31b-it:free', 'Gemma 4 31B (free)'],
   ['openrouter/meta/muse-glimmer-30b', 'Muse Glimmer 30B'],
   ['openrouter/meta/muse-spark-open', 'Muse Spark Open'],
+  ['openrouter/moonshotai/kimi-k3.1-pro', 'Kimi K3.1 Pro'],
   ['openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free', 'Nemotron 3 Nano Omni (free)'],
   ['openrouter/nvidia/nemotron-3-ultra-550b-a55b:free', 'Nemotron 3 Ultra (free)'],
   ['openrouter/nvidia/nemotron-3.5-lightning:free', 'Nemotron 3.5 Lightning (free)'],
   ['openrouter/nvidia/nemotron-3.5-super-vl', 'Nemotron 3.5 Super VL'],
   ['openrouter/nvidia/nemotron-3.5-super-vl:free', 'Nemotron 3.5 Super VL (free)'],
   ['openrouter/openai/gpt-oss-120b', 'GPT OSS 120B'],
+  ['openrouter/qwen/qwen4-max', 'Qwen4 Max'],
+  ['openrouter/stepfun/step-5', 'Step 5'],
   ['openrouter/thinkingmachines/inkling-2-mini', 'Inkling 2 Mini'],
   ['openrouter/thinkingmachines/inkling-2-small', 'Inkling 2 Small'],
 ];
@@ -44,7 +48,7 @@ const catalog = [
 export const OPENCODE_PROVIDERS = Object.freeze({
   'opencode-go': Object.freeze({ prefix: 'opencode-go/', defaultModel: 'opencode-go/kimi-k3.1-pro' }),
   'opencode-zen': Object.freeze({ prefix: 'opencode/', defaultModel: 'opencode/muse-spark-1.3' }),
-  openrouter: Object.freeze({ prefix: 'openrouter/', defaultModel: 'openrouter/google/gemma-4-31b-it:free' }),
+  openrouter: Object.freeze({ prefix: 'openrouter/', defaultModel: 'openrouter/stepfun/step-5' }),
 });
 export const isOpenCodeRuntime = id => Object.hasOwn(OPENCODE_PROVIDERS, id);
 

@@ -241,8 +241,8 @@ test('each OpenCode provider agent runs a model from its own provider', async ()
   const modelArg = () => args[args.indexOf('--model') + 1];
   try {
     const result = await run('openrouter', '');
-    assert.equal(modelArg(), 'openrouter/google/gemma-4-31b-it:free', 'no choice uses the provider default, not OpenCode\'s own');
-    assert.equal(result.model, 'openrouter/google/gemma-4-31b-it:free');
+    assert.equal(modelArg(), 'openrouter/stepfun/step-5', 'no choice uses the provider default, not OpenCode\'s own');
+    assert.equal(result.model, 'openrouter/stepfun/step-5');
     await run('openrouter', 'x-test/model');
     assert.equal(modelArg(), 'openrouter/x-test/model', 'a bare ID is sent to this provider');
     await run('opencode-zen', 'opencode/test-model');
