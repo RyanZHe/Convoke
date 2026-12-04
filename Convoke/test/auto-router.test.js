@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, resolveModelPresets, MODEL_PRESETS, WORK_CATEGORIES } from '../public/model-presets.js';
+import { classifyPrompt, routeByCategory, routeChatAuto, candidatePacing, resolveModelPresets, recordAutoFailure, activeAutoBlocks, AUTO_BLOCK_MS, MODEL_PRESETS, WORK_CATEGORIES } from '../public/model-presets.js';
 import { openCodeModels } from '../src/opencode.js';
 import { parseBenchmarks, modelSignature, matchBenchmarks, createBenchmarkRefresh, benchmarkInfo, validateBenchmarkKey, BENCHMARK_URL } from '../src/model-benchmarks.js';
 
@@ -71,6 +71,75 @@ test('Auto respects project folders, web search, and spent plans', () => {
   assert.equal(searching.runtimeId, 'claude');
   const spent = routeByCategory({ runtimes, catalogs, benchmarks, text: 'Capital of France?', exhausted: ['codex'] });
   assert.notEqual(spent.runtimeId, 'codex');
+});
+
+test('coding work ranks on the engineering score when no coding score is reported', () => {
+  const builder = entry('Builder', { intelligence: 40, domains: { engineering: 90 } });
+  const thinker = entry('Thinker', { intelligence: 70, domains: { engineering: 40 } });
+  const options = { runtimes: [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }], catalogs: { codex: [{ id: 'builder' }], claude: [{ id: 'thinker' }] }, benchmarks: { codex: { builder }, claude: { thinker } } };
+  const coding = routeByCategory({ ...options, text: 'Refactor the parser in server.js' });
+  assert.deepEqual([coding.category, coding.model], ['coding', 'builder']);
+  assert.match(coding.description, /engineering score 90/);
+  // Other work still ranks on intelligence.
+  assert.equal(routeByCategory({ ...options, text: 'What should I name my cat?' }).model, 'thinker');
+});
+
+test('short follow-ups continue the conversation’s work at the level it reached', () => {
+  const debugging = { category: 'debugging', tier: 2 };
+  assert.deepEqual(classifyPrompt('yes, do it', { previous: debugging }), { category: 'debugging', tier: 2, continued: true });
+  assert.deepEqual(classifyPrompt('yes, do it'), { category: 'quick', tier: 0 });
+  const coding = { category: 'coding', tier: 2 };
+  assert.deepEqual(classifyPrompt('Now add tests for parser.js', { previous: coding }), { category: 'coding', tier: 2, continued: true });
+  // Different work, or a long draft, is classified on its own.
+  assert.deepEqual(classifyPrompt('Rewrite this email so it sounds friendlier', { previous: coding }), { category: 'writing', tier: 0 });
+  const long = 'I keep going back and forth on whether to move to a new city for a fresh start. ' + 'There are good and bad sides. '.repeat(5);
+  assert.deepEqual(classifyPrompt(long, { previous: coding }), classifyPrompt(long));
+  // Saved routes come from browser storage, so unknown categories are ignored and tiers are capped.
+  assert.deepEqual(classifyPrompt('ok', { previous: { category: 'made-up', tier: 2 } }), { category: 'quick', tier: 0 });
+  assert.equal(classifyPrompt('ok', { previous: { category: 'coding', tier: 9 } }).tier, 3);
+
+  const previous = { ...coding, runtimeId: 'claude', model: 'claude-big' };
+  const followUp = routeChatAuto({ runtimes, catalogs, benchmarks, text: 'yes, do it', previous });
+  assert.deepEqual([followUp.category, followUp.tier, followUp.runtimeId, followUp.effort], ['coding', 2, 'claude', 'high']);
+  assert.match(followUp.description, /to continue this conversation/);
+  assert.deepEqual(followUp.basis, { category: 'coding', tier: 2 });
+  assert.equal(routeChatAuto({ runtimes, catalogs, benchmarks, text: 'yes, do it' }).model, 'gpt-fast-mini');
+  // Without scores, the preset tier follows the conversation too.
+  const preset = routeChatAuto({ runtimes: [{ id: 'claude', enabled: true }], catalogs: { claude: [{ id: 'haiku' }, { id: 'opus' }] }, text: 'yes, do it', previous });
+  assert.deepEqual([preset.label, preset.model, preset.basis], ['High', 'opus', { category: 'coding', tier: 2 }]);
+});
+
+test('Auto stays on the current model unless another is clearly better', () => {
+  const options = { runtimes: [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }], catalogs: { codex: [{ id: 'a' }], claude: [{ id: 'b' }] }, text: 'Review this NDA clause about liability' };
+  const close = { codex: { a: entry('A', { intelligence: 60 }) }, claude: { b: entry('B', { intelligence: 61 }) } };
+  const previous = { category: 'legal', tier: 0, runtimeId: 'codex', model: 'a' };
+  assert.equal(routeChatAuto({ ...options, benchmarks: close }).model, 'b');
+  assert.equal(routeChatAuto({ ...options, benchmarks: close, previous }).model, 'a');
+  const better = { ...close, claude: { b: entry('B', { intelligence: 80 }) } };
+  assert.equal(routeChatAuto({ ...options, benchmarks: better, previous }).model, 'b');
+  // Presets prefer the current model within a tier over a higher-ranked one.
+  const presets = { runtimes: options.runtimes, catalogs: { codex: [{ id: 'gpt-6.2-sol' }], claude: [{ id: 'haiku' }] }, text: 'Hi' };
+  assert.equal(routeChatAuto(presets).model, 'gpt-6.2-sol');
+  assert.equal(routeChatAuto({ ...presets, previous: { ...previous, runtimeId: 'claude', model: 'haiku' } }).model, 'haiku');
+});
+
+test('Auto skips models that just failed, then the whole agent once another of its models fails', () => {
+  let blocks = recordAutoFailure([], 'claude', 'claude-big', 1000);
+  assert.deepEqual(blocks, [{ runtimeId: 'claude', model: 'claude-big', until: 1000 + AUTO_BLOCK_MS }]);
+  const hard = { runtimes, catalogs, benchmarks, text: 'Refactor the auth module in server.js and explain the trade-offs' };
+  assert.equal(routeChatAuto(hard).model, 'claude-big');
+  const skipped = routeChatAuto({ ...hard, blocked: activeAutoBlocks(blocks, 2000) });
+  assert.notEqual(skipped.runtimeId, 'claude');
+  // Blocks expire, and a failed model is skipped even when it was the conversation's model.
+  assert.deepEqual(activeAutoBlocks(blocks, 1000 + AUTO_BLOCK_MS), []);
+  assert.notEqual(routeChatAuto({ ...hard, blocked: blocks, previous: { category: 'coding', tier: 2, runtimeId: 'claude', model: 'claude-big' } }).model, 'claude-big');
+  blocks = recordAutoFailure(blocks, 'claude', 'claude-unscored', 2000);
+  assert.deepEqual(blocks.at(-1), { runtimeId: 'claude', model: '', until: 2000 + AUTO_BLOCK_MS });
+  // Presets skip a failed model, and every model of a failed agent.
+  const presets = { runtimes: [{ id: 'codex', enabled: true }, { id: 'claude', enabled: true }], catalogs: { codex: [{ id: 'gpt-6.2-sol' }], claude: [{ id: 'haiku' }] }, text: 'Hi' };
+  assert.equal(routeChatAuto({ ...presets, blocked: [{ runtimeId: 'codex', model: 'gpt-6.2-sol' }] }).model, 'haiku');
+  assert.equal(routeChatAuto({ ...presets, blocked: [{ runtimeId: 'claude', model: '' }] }).model, 'gpt-6.2-sol');
+  assert.equal(routeChatAuto({ ...presets, blocked: [{ runtimeId: 'codex', model: '' }, { runtimeId: 'claude', model: '' }] }), null);
 });
 
 test('Auto falls back to presets when no enabled model has scores', () => {
