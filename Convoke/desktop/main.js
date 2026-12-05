@@ -550,6 +550,9 @@ Also \(x_i^2\) and \[y = x + 1\].
     execFileSync('git', ['init', '-q', terminalRepo], { windowsHide: true });
     writeFileSync(path.join(terminalRepo, 'smoke-terminal-marker.txt'), 'x');
     execFileSync('git', ['-C', terminalRepo, '-c', 'user.name=Convoke', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Base', '--allow-empty'], { windowsHide: true });
+    const terminalRemote = mkdtempSync(path.join(app.getPath('temp'), 'convoke-smoke-upstream-'));
+    execFileSync('git', ['init', '--bare', '-q', terminalRemote], { windowsHide: true });
+    execFileSync('git', ['-C', terminalRepo, 'remote', 'add', 'origin', terminalRemote], { windowsHide: true });
     let crossOriginRequests = 0;
     const previewServers = ['First candidate', 'Second candidate'].map((title, index) => createServer((req, res) => {
       if (req.url === '/title.js') {
@@ -644,6 +647,34 @@ Also \(x_i^2\) and \[y = x + 1\].
         if (!firstView.isConnected || secondView.getBoundingClientRect().left <= firstView.getBoundingClientRect().left) throw new Error('Previews were not side by side');
         byId('inspectorTabWorkspace').click();
         if (panel.querySelector('webview')) throw new Error('Previews stayed mounted after leaving the tab');
+        byId('inspectorTabDiff').click();
+        (await waitFor(() => [...byId('diffSummary').querySelectorAll('button')].find(button => button.textContent === 'Open PR'), 'Open PR button missing')).click();
+        byId('reviewConfirm').click();
+        const prPanel = byId('inspectorPullRequests');
+        await waitFor(() => !prPanel.hidden && prPanel.textContent.includes('changes requested'), 'Linked PR status did not load');
+        const log = await waitFor(() => [...prPanel.querySelectorAll('button')].find(button => !button.disabled && button.textContent.startsWith('Send failed log')),
+          'No enabled failed-log action: ' + prPanel.textContent);
+        log.click();
+        await waitFor(() => {
+          const error = byId('toast').querySelector('.toast-error .toast-message');
+          if (error) throw new Error(error.textContent);
+          return byId('reviewDialog').open && byId('reviewInput').value.includes('Smoke test failed');
+        }, 'Failed log did not open for review');
+        if (!byId('reviewInput').value.includes('/pull/27') || !byId('reviewInput').value.includes('Run tests')) throw new Error('The failed log is missing PR context');
+        const canceled = new Promise(resolve => byId('reviewDialog').addEventListener('close', resolve, { once: true }));
+        byId('reviewDialog').querySelector('[value=cancel]').click();
+        await canceled;
+        const comment = [...prPanel.querySelectorAll('button')].find(button => button.textContent.startsWith('Send feedback'));
+        comment.click();
+        await waitFor(() => byId('reviewDialog').open && byId('reviewInput').value.includes('app.js:29'), 'Inline review feedback did not include the file location');
+        byId('reviewConfirm').click();
+        await waitFor(async () => {
+          const { messages, conversations } = await fetch('/api/state').then(response => response.json());
+          const linked = conversations.find(item => item.id === room.id)?.pullRequests?.[0];
+          return linked?.candidateId === first && messages.some(message => message.conversationId === room.id &&
+            message.requestOptions?.reviewPullRequest === linked?.id && message.body.includes('app.js:29'));
+        }, 'The review was not sent back to the candidate conversation');
+        await waitFor(() => byId('operationState').hidden, 'PR feedback turn did not finish');
         return { ok: true };
       } catch (error) {
         return { error: error.message };
@@ -655,9 +686,9 @@ Also \(x_i^2\) and \[y = x + 1\].
         if (room.folderId) await fetch('/api/folders/' + room.folderId, { method: 'DELETE' });
       }
     })()`).finally(() => { for (const server of previewServers) server.close(); });
-    if (!terminalCheck?.ok) throw new Error('Terminal or live preview check failed: ' + (terminalCheck?.error || 'no result'));
+    if (!terminalCheck?.ok) throw new Error('Project workflow check failed: ' + (terminalCheck?.error || 'no result'));
     if (crossOriginRequests) throw new Error('The preview sent a request outside its selected server origin');
-    console.log('Project terminals and side-by-side worktree previews passed');
+    console.log('Project terminals, side-by-side previews, and pull request follow-through passed');
     await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');
@@ -1188,6 +1219,17 @@ if (!app.requestSingleInstanceLock()) {
       },
       decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
       ...(smokeTest ? {
+        ghImpl: async (_cwd, args) => {
+          const repo = 'https://github.com/example/smoke';
+          if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' }, url: repo });
+          if (args[0] === 'api') return JSON.stringify([{ path: 'app.js', line: 29, body: 'Use a stable key', user: { login: 'reviewer' } }]);
+          if (args[0] === 'run') return 'Smoke test failed';
+          if (args[1] === 'list') return '[]';
+          if (args[1] === 'create') return repo + '/pull/27';
+          if (args[1] === 'view') return JSON.stringify({ title: 'Smoke candidate', state: 'OPEN', reviewDecision: 'CHANGES_REQUESTED',
+            headRefOid: 'a'.repeat(40), statusCheckRollup: [{ name: 'Run tests', conclusion: 'FAILURE', detailsUrl: repo + '/actions/runs/123/job/456' }] });
+          throw new Error('Unexpected smoke GitHub CLI command');
+        },
         readClaudePlanUsageImpl: async () => ({ runtimeId: 'claude', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', bucket: 'Claude', usedPercent: 25, resetsAt: new Date(Date.now() + 3600000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Claude account usage' }),
         readCursorPlanUsageImpl: async () => ({ runtimeId: 'cursor-agent', status: 'available', windows: [{ id: 'total', label: 'Monthly included', bucket: 'Cursor', usedPercent: 12, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Cursor account usage' }),
         readPlanUsageImpl: async () => ({ runtimeId: 'codex', plan: 'plus', status: 'available', windows: [{ id: 'primary', label: '5-hour', bucket: 'Codex', usedPercent: 39, resetsAt: new Date(Date.now() + 3600000).toISOString() }, { id: 'secondary', label: 'Weekly', bucket: 'Codex', usedPercent: 6, resetsAt: new Date(Date.now() + 86400000).toISOString() }], updatedAt: new Date().toISOString(), source: 'Codex account rate limits' }),

@@ -60,8 +60,8 @@ export async function candidatePatch(tree, target = null) {
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
-async function runGh(cwd, args) {
-  const { stdout } = await exec('gh', args, { cwd, windowsHide: true, timeout: 60000, env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' } });
+export async function runGh(cwd, args) {
+  const { stdout } = await exec('gh', args, { cwd, windowsHide: true, timeout: 60000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, GH_PROMPT_DISABLED: '1', GIT_TERMINAL_PROMPT: '0' } });
   return stdout.trim();
 }
 
@@ -78,7 +78,11 @@ async function stagedMessageContext(cwd) {
   return summary.slice(0, 4000) + '\n\n' + patch.slice(0, 16000);
 }
 
-export async function reviewAction(project, tree, { action, file, message, expectedBranch }, { ghImpl = runGh, generateMessage } = {}) {
+export async function checkReviewBranch(cwd, branch) {
+  if (await git(cwd, ['branch', '--show-current']) !== branch) throw new Error(`Check out ${branch} before sending feedback for this pull request.`);
+}
+
+export async function reviewAction(project, tree, { action, file, message, expectedBranch }, { ghImpl = runGh, generateMessage, onPullRequest } = {}) {
   if (!canEditProject(project)) throw new Error('Enable edit access for Git actions.');
   await checkRoot(project.path);
   if (tree) await checkCandidate(tree, project);
@@ -118,6 +122,7 @@ export async function reviewAction(project, tree, { action, file, message, expec
   } else if (action === 'pr') {
     const branch = await git(cwd, ['branch', '--show-current']);
     if (!branch) throw new Error('Check out a branch before opening a PR.');
+    if (expectedBranch && branch !== expectedBranch) throw new Error('The checked-out branch changed. Refresh the diff before opening a PR.');
     if (await git(cwd, ['status', '--porcelain'])) throw new Error('Commit or clear pending changes before publishing.');
     const gh = args => ghImpl(cwd, args);
     const origin = await git(cwd, ['remote', 'get-url', 'origin']);
@@ -129,8 +134,9 @@ export async function reviewAction(project, tree, { action, file, message, expec
     const head = branch === base ? 'convoke/review-' + (await git(cwd, ['rev-parse', '--short', 'HEAD'])) : branch;
     const existing = JSON.parse(await gh(['pr', 'list', '--repo', repo.url, '--head', head, '--base', base, '--json', 'url']));
     await git(cwd, ['push', 'origin', 'refs/heads/' + branch + ':refs/heads/' + head]);
-    if (existing.length) return existing[0].url;
-    return gh(['pr', 'create', '--repo', repo.url, '--title', await git(cwd, ['log', '-1', '--format=%s']), '--body', await git(cwd, ['log', '-1', '--format=%b']), '--head', head, '--base', base]);
+    const url = existing.length ? existing[0].url : await gh(['pr', 'create', '--repo', repo.url, '--title', await git(cwd, ['log', '-1', '--format=%s']), '--body', await git(cwd, ['log', '-1', '--format=%b']), '--head', head, '--base', base]);
+    onPullRequest?.({ url, branch, head });
+    return url;
   } else {
     const files = parsePorcelainStatus(await git(cwd, ['status', '--porcelain=v1', '-z', '--untracked-files=all']));
     const entry = files.find(item => item.path === file);

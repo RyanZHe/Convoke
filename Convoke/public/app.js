@@ -19,6 +19,7 @@ import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } fr
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { installTerminalDrawer } from './terminal-drawer.js';
 import { installProjectPreview } from './project-preview.js';
+import { installPullRequests } from './pull-requests.js';
 import { installPhoneSharing } from './phone-sharing.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
@@ -59,6 +60,12 @@ const projectPreview = installProjectPreview({
     return (chatRuntimeNames[tree.label] || 'Synthesis') + ' / ' + prompt.slice(0, 48);
   },
   openTerminal: terminalDrawer.openProjectTerminal,
+});
+const pullRequests = installPullRequests({
+  panel: $('inspectorPullRequests'),
+  child, request, getRoom: () => room(), canSend: (selected, link) => Boolean(pullRequestAgent(selected, link)),
+  confirmFeedback: confirmPullRequestFeedback,
+  toast,
 });
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
@@ -386,6 +393,7 @@ const INSPECTOR_TABS = {
   diff: ['inspectorTabDiff', 'inspectorDiff'],
   preview: ['inspectorTabPreview', 'inspectorPreview'],
   live: ['inspectorTabLive', 'inspectorLive'],
+  prs: ['inspectorTabPullRequests', 'inspectorPullRequests'],
 };
 const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
 function currentResearchAvailable() {
@@ -396,17 +404,21 @@ function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvaila
   const tasksTab = $('inspectorTabTasks');
   const researchTab = $('inspectorTabResearch');
   const liveTab = $('inspectorTabLive');
+  const prTab = $('inspectorTabPullRequests');
+  const prsAvailable = Boolean(room()?.pullRequests?.length);
   const moveFocus = expanded && (
     (!diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement))) ||
     (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement))) ||
     (!researchAvailable && (researchTab === document.activeElement || $('inspectorResearch').contains(document.activeElement))) ||
-    (!liveAvailable && (liveTab === document.activeElement || $('inspectorLive').contains(document.activeElement)))
+    (!liveAvailable && (liveTab === document.activeElement || $('inspectorLive').contains(document.activeElement))) ||
+    (!prsAvailable && (prTab === document.activeElement || $('inspectorPullRequests').contains(document.activeElement)))
   );
   diffTab.hidden = !diffAvailable;
   tasksTab.hidden = !tasksAvailable;
   researchTab.hidden = !researchAvailable;
   liveTab.hidden = !liveAvailable;
-  if (!['preview', 'live'].includes(inspectorTab) || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
+  prTab.hidden = !prsAvailable;
+  if (!['preview', 'live', 'prs'].includes(inspectorTab) || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
     if (preferredInspectorTab === 'research' && researchAvailable) inspectorTab = 'research';
     else if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
     else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
@@ -424,7 +436,7 @@ function setInspectorTab(tab) {
   if (!inspectorTabs().includes(tab)) return;
   inspectorTab = tab;
   livePreviewWiden = tab === 'live';
-  if (tab !== 'preview' && tab !== 'live') {
+  if (!['preview', 'live', 'prs'].includes(tab)) {
     preferredInspectorTab = tab;
     localStorage.setItem('convoke-inspector-tab', tab);
   }
@@ -522,6 +534,27 @@ function inspectorOpen() {
 function diffVisible() {
   return inspectorTab === 'diff' && inspectorOpen();
 }
+function pullRequestAgent(selected, link) {
+  if (!selected || selected.archivedAt || selected.project?.path !== link.projectPath || roomBusy(selected.id)) return null;
+  const candidate = selected.worktrees?.find(tree => tree.id === link.candidateId && tree.source === link.projectPath);
+  if (link.candidateId && !candidate) return null;
+  const eligible = chatRuntimes.filter(runtime => runtime.enabled && PROJECT_AGENTS.includes(runtime.id));
+  return eligible.find(runtime => runtime.id === candidate?.runtimeId)?.id
+    || eligible.find(runtime => runtime.id === resolvedRuntime()?.id)?.id
+    || eligible[0]?.id;
+}
+function confirmPullRequestFeedback(link, prompt) {
+  const selected = room();
+  const runtimeId = pullRequestAgent(selected, link);
+  if (!runtimeId || $('reviewDialog').open) return;
+  const name = chatRuntimeNames[runtimeId] || runtimeId;
+  confirmAction('Send pull request feedback', `Send to ${name} in ${link.branch}. Review the context below before sending.`, true, body => {
+    if (room()?.id !== selected.id || pullRequestAgent(room(), link) !== runtimeId) return toast('The pull request conversation is no longer ready to send.');
+    void runPromptRequest(selected.id, `/api/conversations/${encodeURIComponent(selected.id)}/messages`,
+      { body, mode: 'ask', runtimeId, reviewPullRequest: link.id },
+      { working: true, label: `${name} is reviewing pull request feedback…` });
+  }, { initialValue: prompt, inputLabel: 'Agent message', confirmLabel: `Send to ${name}` });
+}
 // Reloads when the conversation, its folder, or its running state changes, and polls while agents work.
 function syncDiff() {
   const expanded = inspectorOpen();
@@ -543,6 +576,7 @@ function syncDiff() {
   const wasLive = inspectorTab === 'live';
   renderInspectorTabs(repo, expanded, live);
   projectPreview.sync(expanded && inspectorTab === 'live' ? selected : null);
+  pullRequests.sync(expanded && inspectorTab === 'prs' ? selected : null);
   if (wasLive && inspectorTab !== 'live') applyRightWidth();
   const visible = expanded && inspectorTab === 'diff';
   if (visible && running && !diffPoll) diffPoll = setInterval(() => loadDiff({ quiet: true }), DIFF_POLL_MS);
@@ -627,6 +661,27 @@ function splitDiff(text) {
 }
 const DIFF_OPEN_LINE_LIMIT = 1500;
 const DIFF_META = /^(diff --git|index |--- |\+\+\+ |similarity index|dissimilarity index|rename (from|to) |copy (from|to) |new file mode|deleted file mode|old mode|new mode)/;
+function confirmAction(title, detail, input, accept, { commit = false, confirmLabel = 'Confirm', initialValue = '', inputLabel = commit ? 'Commit message' : 'Comment' } = {}) {
+  const dialog = $('reviewDialog');
+  const field = $('reviewInput');
+  $('reviewTitle').textContent = title;
+  $('reviewDetail').textContent = detail;
+  $('reviewField').hidden = !input;
+  $('reviewInputLabel').textContent = inputLabel;
+  $('reviewConfirm').textContent = confirmLabel;
+  field.value = initialValue;
+  field.rows = initialValue ? 12 : 4;
+  field.placeholder = commit ? 'Leave blank to generate a message' : '';
+  dialog.returnValue = '';
+  dialog.onclose = () => {
+    if (dialog.open) return;
+    dialog.onclose = null;
+    const text = field.value.trim();
+    if (dialog.returnValue === 'accept' && (!input || commit || text)) accept(text);
+  };
+  dialog.showModal();
+  if (input) field.focus();
+}
 function renderDiff(result) {
   const body = $('diffBody');
   if (!result.repo) return diffMessage('This project folder is not a Git repository.');
@@ -649,7 +704,15 @@ function renderDiff(result) {
   const action = async (action, file, message) => {
     try {
       const response = await reviewRequest(action, file, message);
-      if (action === 'pr' && /^https:\/\//.test(response.message || '')) {
+      if (response.pullRequest) {
+        const link = response.pullRequest;
+        const current = state.conversations.find(item => item.id === id);
+        if (current && !current.pullRequests?.some(item => item.id === link.id)) (current.pullRequests ??= []).push(link);
+        if (room()?.id === id && inspectorOpen()) {
+          pullRequests.select(id, link.id);
+          syncDiff();
+          setInspectorTab('prs');
+        }
         toast(response.message, { actionLabel: 'Copy PR link', onAction: () => navigator.clipboard.writeText(response.message).catch(() => toast(response.message)) });
       } else {
         const linked = ['merge', 'commit', 'commit-push'].includes(action)
@@ -667,24 +730,6 @@ function renderDiff(result) {
     } catch (error) { toast(error.message); }
     finally { if (room()?.id === id) await loadDiff(); }
   };
-  function confirmAction(title, detail, input, accept, { commit = false, confirmLabel = 'Confirm' } = {}) {
-    const dialog = $('reviewDialog');
-    const field = $('reviewInput');
-    $('reviewTitle').textContent = title;
-    $('reviewDetail').textContent = detail;
-    $('reviewField').hidden = !input;
-    $('reviewInputLabel').textContent = commit ? 'Commit message' : 'Comment';
-    $('reviewConfirm').textContent = confirmLabel;
-    field.value = '';
-    field.placeholder = commit ? 'Leave blank to generate a message' : '';
-    dialog.returnValue = '';
-    dialog.onclose = () => {
-      const text = $('reviewInput').value.trim();
-      if (dialog.returnValue === 'accept' && (!input || commit || text)) accept(text);
-    };
-    dialog.showModal();
-    if (input) $('reviewInput').focus();
-  }
   if (result.candidates?.length) {
     const picker = child(summary, 'select', 'review-target');
     picker.setAttribute('aria-label', 'Review worktree');
@@ -3410,6 +3455,7 @@ function formatOperationStatus(operation, fallbackLabel) {
 }
 function syncOperationState() {
   const selected = room();
+  if (inspectorTab === 'prs' && inspectorOpen()) pullRequests.sync(selected);
   const id = selected?.id;
   const run = id ? activeRuns.get(id) : null;
   const operation = roomOperation(id);

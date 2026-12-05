@@ -31,7 +31,8 @@ import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEf
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
 import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, readNoveltyClaim, appendDiscussionDecision } from './discussion.js';
 import { finalizeActivity } from './activity.js';
-import { projectBase, createCandidate, checkCandidate, candidatePatch, reviewAction } from './git-review.js';
+import { projectBase, createCandidate, checkCandidate, checkReviewBranch, candidatePatch, reviewAction, runGh } from './git-review.js';
+import { createPullRequestReader, rememberPullRequest } from './pull-requests.js';
 import { validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
 import { createAttachmentStore, referencedAttachmentIds, MAX_ATTACHMENT_BYTES } from './attachments.js';
@@ -118,6 +119,7 @@ allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-
 allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-preview.js', ['project-preview.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-preview-url.js', ['project-preview-url.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/pull-requests.js', ['pull-requests.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/xterm.js', ['../node_modules/@xterm/xterm/lib/xterm.mjs', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/xterm.css', ['../node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/vendor/xterm-fit.js', ['../node_modules/@xterm/addon-fit/lib/addon-fit.mjs', 'text/javascript; charset=utf-8']);
@@ -585,6 +587,8 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     return;
   }
   let project = null;
+  const linkedPullRequest = promptTurn.requestOptions?.reviewPullRequest && room.pullRequests?.find(item => item.id === promptTurn.requestOptions.reviewPullRequest);
+  if (promptTurn.requestOptions?.reviewPullRequest && (!linkedPullRequest || linkedPullRequest.projectPath !== room.project?.path)) throw new Error('Attach the original project to send feedback for this pull request.');
   if (room.project) {
     if (!providerCapabilities(selectedRuntime)?.projectRead) {
       const hint = isOpenCodeRuntime(selectedRuntime.id) ? 'Choose a project-capable agent.' : 'Switch to its native connection in Settings.';
@@ -599,6 +603,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         await checkCandidate(tree, project);
         project = { ...project, path: tree.path };
       }
+      if (linkedPullRequest) await checkReviewBranch(project.path, linkedPullRequest.branch);
     } catch (error) { throw new Error(`The project folder for this conversation is unavailable: ${error.message}`); }
   }
   const context = conversationContext({ messages: historyForTurn() }, roomId, 16);
@@ -672,7 +677,8 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false } = {}) {
+  const pullRequests = createPullRequestReader(ghImpl);
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
@@ -1625,6 +1631,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           if (hasFolder) setConversationFolder(storage.data, room, payload.folderId);
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
+          if (reviewLocks.has(room.project?.path)) return respond(res, 409, { error: 'Wait for the current Git action to finish before deleting this conversation.' });
           clearUndoForRoom(room.id);
           terminals.closeConversation(room.id);
           await providers.reset(room.id);
@@ -2052,6 +2059,15 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         return respond(res, 404, { error: 'Not found' });
       }
+      const pullRequestMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/pull-requests\/([\w-]+)(\/log)?$/);
+      if (pullRequestMatch) {
+        const [, conversationId, linkId, log] = pullRequestMatch;
+        const link = getRoom(storage, conversationId).pullRequests?.find(item => item.id === linkId);
+        if (!link) return respond(res, 404, { error: 'This pull request is not linked to the conversation.' });
+        if (!log && req.method === 'GET') return respond(res, 200, await pullRequests.status(link, { fresh: url.searchParams.get('refresh') === '1' }));
+        if (log && req.method === 'POST') return respond(res, 200, await pullRequests.log(link, await readBody(req)));
+        return respond(res, 405, { error: 'Method not allowed.' });
+      }
       // Uncommitted changes in the conversation's project folder, for the right panel's diff view.
       const diffMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/diff$/);
       if (['GET', 'POST'].includes(req.method) && diffMatch) {
@@ -2070,7 +2086,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           if (reviewLocks.has(key) || [...runningRooms].some(id => getRoom(storage, id).project?.path === key)) throw new Error('Wait for the current project operation to finish.');
           reviewLocks.add(key);
           try {
+            let pullRequest;
             const message = await reviewAction(conversation.project, tree, body, {
+              ghImpl,
+              onPullRequest: result => {
+                pullRequest = rememberPullRequest(getRoom(storage, conversation.id), result, key, tree?.id);
+                storage.save();
+                pushState();
+              },
               generateMessage: async diff => {
                 const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
                 const runtime = { ...selectChatRuntime(runtimes), webSearch: false };
@@ -2087,7 +2110,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
                 return suggestion;
               },
             });
-            return respond(res, 200, { message });
+            return respond(res, 200, { message, ...(pullRequest ? { pullRequest } : {}) });
           }
           finally { reviewLocks.delete(key); }
         }
@@ -2099,6 +2122,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const conversation = getRoom(storage, projectMatch[1]);
         const { project } = await readBody(req);
         if (runningRooms.has(conversation.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before changing the project folder.' });
+        if (reviewLocks.has(conversation.project?.path)) return respond(res, 409, { error: 'Wait for the current Git action to finish before changing the project folder.' });
         const validated = validateProject(project === undefined ? null : project);
         if (!validated && conversation.discussion?.worktrees) conversation.discussion.worktrees = false;
         if (validated) conversation.project = validated; else delete conversation.project;
@@ -2183,7 +2207,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const failover = retryPrompt && !editingPrompt && (retryPrompt.mode || 'ask') === 'ask' && typeof payload?.runtimeId === 'string'
           ? { runtimeId: payload.runtimeId, model: payload.model ?? '', effort: payload.effort ?? '' } : null;
         const options = retryPrompt ? { ...retryOptions, ...failover, body: editingPrompt ? payload.body : retryPrompt.body, mode: retryPrompt.mode || 'ask', replyToMessageId: retryPrompt.replyToMessageId } : payload;
-        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', replyToMessageId, reviewTree } = options;
+        const { body, mode = 'ask', runtimeId = 'auto', model = '', effort = '', replyToMessageId, reviewPullRequest } = options;
+        let { reviewTree } = options;
+        if (reviewPullRequest != null) {
+          const link = room.pullRequests?.find(item => item.id === reviewPullRequest);
+          if (!link || link.projectPath !== room.project?.path || mode !== 'ask') throw new Error('Select a pull request linked to this conversation and project.');
+          reviewTree = link.candidateId;
+        }
         const discussion = mode === 'discuss' && !retryPrompt ? room.discussion : null;
         const { worktrees = discussion?.worktrees ?? false, webSearch = discussion?.webSearch ?? false,
           compareRuntimeIds = !worktrees ? discussion?.runtimeIds : undefined,
@@ -2309,7 +2339,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             regeneration = original;
           }
         }
-        const requestOptions = { ...costPolicy, ...(worktrees ? { worktrees: true } : {}), ...(reviewTree ? { reviewTree } : {}), mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
+        const requestOptions = { ...costPolicy, ...(worktrees ? { worktrees: true } : {}), ...(reviewTree ? { reviewTree } : {}), ...(reviewPullRequest ? { reviewPullRequest } : {}), mode, runtimeId, model, effort, webSearch, ...(multiAgent ? { compareRuntimeIds, compareModels, compareEfforts } : {}) };
         const turn = synthesisPrompt || addMessage(storage.data, room.id, 'you', body, 'message', {
           mode, requestOptions, ...files, ...(regeneration ? { responseVersionOf: regeneration.id } : editingPrompt ? { retryOfId: retryPrompt.id } : {}),
           ...(mode === 'compare' ? { compareModels } : {}), ...(replyTargetId ? { replyToMessageId: replyTargetId } : {}),

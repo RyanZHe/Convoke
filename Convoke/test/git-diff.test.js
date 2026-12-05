@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core.js';
 import { parsePorcelainStatus, readGitDiff } from '../src/git-projects.js';
-import { reviewAction } from '../src/git-review.js';
+import { createCandidate, projectBase, reviewAction } from '../src/git-review.js';
 import { createApp } from '../src/server.js';
 import { seededData } from './fixtures.js';
 
@@ -259,4 +259,96 @@ test('publishing default-branch commits uses a separate remote review branch and
   assert.equal(creates, 1);
   assert.equal(git(remote, 'rev-parse', 'main').toString(), original);
   assert.match(git(remote, 'branch', '--list').toString(), /convoke\/review-/);
+});
+
+test('a candidate PR stays linked, refreshes checks and reviews, and sends feedback to its worktree', async t => {
+  if (!hasGit) return t.skip('git not installed');
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-pull-request-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const remote = path.join(dir, 'upstream.git');
+  const repo = path.join(dir, 'repo');
+  git(dir, 'init', '--bare', '-b', 'main', remote);
+  git(dir, 'init', '-b', 'main', repo);
+  git(repo, 'commit', '--allow-empty', '-m', 'Initial');
+  git(repo, 'remote', 'add', 'origin', remote);
+  git(repo, 'push', 'origin', 'main');
+  const project = { path: repo, access: 'edit' };
+  const candidate = await createCandidate(path.join(dir, 'worktrees'), project, await projectBase(repo), 'codex');
+  const store = new Store(path.join(dir, 'state.json'));
+  store.data = seededData();
+  const room = store.data.conversations[0];
+  Object.assign(room, { project, worktrees: [candidate] });
+  const repoUrl = 'https://github.com/example/repo';
+  const prUrl = repoUrl + '/pull/15';
+  const jobUrl = repoUrl + '/actions/runs/230/job/412';
+  const foreignUrl = 'https://github.com/other/repo/actions/runs/230/job/999';
+  const commands = [];
+  const agentCalls = [];
+  let creates = 0;
+  let conclusion = 'FAILURE';
+  const server = createApp({
+    store, env: {},
+    detectRuntimesImpl: async () => ({ runtimes: [{ id: 'codex', name: 'Codex', enabled: true, installed: true, executablePath: 'codex' }] }),
+    runLocalAgentImpl: async options => { agentCalls.push(options); return { content: 'Feedback received', runtimeId: 'codex' }; },
+    ghImpl: async (cwd, args) => {
+      commands.push(args);
+      if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' }, url: repoUrl });
+      if (args[1] === 'list') return JSON.stringify(creates ? [{ url: prUrl }] : []);
+      if (args[1] === 'create') { assert.equal(cwd, candidate.path); creates++; return prUrl; }
+      if (args[0] === 'api') {
+        assert.match(args.at(-1), /^repos\/example\/repo\/pulls\/15\/comments\?/);
+        return JSON.stringify([{ body: 'Use a stable key', path: 'app.js', line: 29, commit_id: candidate.base, user: { login: 'reviewer' } }]);
+      }
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return JSON.stringify({ title: 'Candidate', state: 'OPEN', headRefOid: candidate.base, reviewDecision: 'CHANGES_REQUESTED',
+          statusCheckRollup: [{ name: 'Tests', conclusion, detailsUrl: jobUrl }, { name: 'External check', conclusion: 'FAILURE', detailsUrl: foreignUrl }],
+          reviews: [{ author: { login: 'reviewer' }, body: 'Please address the inline note.', state: 'CHANGES_REQUESTED' }] });
+      }
+      assert.deepEqual(args, ['run', 'view', '--job', '412', '--repo', 'github.com/example/repo', '--log-failed']);
+      return '\u001b[31mTest failed\u001b[0m';
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = 'http://127.0.0.1:' + server.address().port + '/api/conversations/' + room.id;
+  async function request(route, body) {
+    const response = await fetch(base + route, body === undefined ? {} : {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  }
+  const publish = () => request('/diff?candidate=' + candidate.id, { action: 'pr', expectedBranch: candidate.branch, projectPath: repo });
+  const created = await publish();
+  assert.equal(created.status, 200, created.data.error);
+  const link = created.data.pullRequest;
+  assert.equal(link.url, prUrl);
+  assert.equal(link.candidateId, candidate.id);
+  assert.equal((await publish()).data.pullRequest.id, link.id);
+  assert.equal(creates, 1);
+  assert.equal(room.pullRequests.length, 1);
+  assert.deepEqual(new Store(store.filename).data.conversations.find(item => item.id === room.id).pullRequests, [link]);
+
+  const route = '/pull-requests/' + link.id;
+  const result = await request(route);
+  assert.equal(result.status, 200, result.data.error);
+  assert.equal(result.data.prState, 'OPEN');
+  assert.equal(result.data.reviewDecision, 'CHANGES_REQUESTED');
+  assert.deepEqual(result.data.checks.map(item => item.canReadLog), [true, false]);
+  assert.ok(result.data.feedback.some(item => item.kind === 'Inline comment' && item.line === 29));
+  assert.ok(result.data.feedback.some(item => item.kind === 'Review' && item.body.includes('inline note')));
+  assert.equal((await request(route + '/log', { url: foreignUrl, headSha: candidate.base })).status, 400);
+  assert.equal((await request(route + '/log', { url: jobUrl, headSha: 'stale' })).status, 400);
+  assert.equal((await request(route + '/log', { url: jobUrl, headSha: candidate.base })).data.excerpt, 'Test failed');
+  assert.equal(commands.filter(args => args[0] === 'run').length, 1);
+  conclusion = 'SUCCESS';
+  assert.equal((await request(route + '?refresh=1')).data.checks[0].state, 'SUCCESS');
+  assert.equal((await request(route + '/log', { url: jobUrl, headSha: candidate.base })).status, 400);
+
+  const feedback = 'Address the inline note on app.js:29 in ' + prUrl;
+  const sent = await request('/messages', { body: feedback, runtimeId: 'codex', reviewPullRequest: link.id });
+  assert.equal(sent.status, 200, sent.data.error);
+  assert.equal(agentCalls.at(-1).project.path, candidate.path);
+  assert.match(agentCalls.at(-1).messages[1].content, /app\.js:29/);
+  assert.equal(store.data.messages.find(message => message.body === feedback).requestOptions.reviewTree, candidate.id);
+  assert.equal((await request('/messages', { body: feedback, runtimeId: 'codex', reviewPullRequest: 'unlinked' })).status, 400);
 });

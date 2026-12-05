@@ -7,9 +7,8 @@ Missing features and improvements identified by comparing Convoke against curren
 - [x] **Live project preview per worktree**
   - Open **Live app** from a candidate’s **Git diff** in the desktop app. Start each dev server from its worktree terminal, then load its loopback URL. **Compare** shows both running implementations side by side on separate ports. See [PRODUCT.md](PRODUCT.md).
 
-- [ ] **PR follow-through after creation**
-  - *Current gap:* `reviewAction` pushes and opens a PR via `gh`, then the in-app workflow stops at returning the URL ([src/git-review.js](../src/git-review.js)).
-  - *Goal:* Keep opened PRs linked to their conversation, display live CI check and review status, and let users send a failing check log or review comment straight back to the agent with context.
+- [x] **PR follow-through after creation**
+  - PRs opened or found through **Open PR** stay linked to the conversation. The **PRs** tab refreshes CI and review status and lets users review and send failed GitHub Actions log excerpts or review comments to an agent in the original checkout.
 
 - [ ] **User-configured MCP servers & Skills**
   - *Current gap:* MCP is used only internally for loopback project tools, TODOs, and subagents; external MCP servers, skills, and plugins are explicitly disabled ([src/sdk-worker.js](../src/sdk-worker.js), [src/project-mcp.js](../src/project-mcp.js)).
