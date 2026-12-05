@@ -266,6 +266,7 @@ function appendCapped(current, chunk) {
 }
 
 export function runShellCommand(command, { cwd, timeoutMs = 120000, signal, env = process.env } = {}) {
+  if (signal?.aborted) return Promise.resolve({ code: 1, stdout: '', stderr: '', durationMs: 0, timedOut: false, aborted: true });
   return new Promise(resolve => {
     const startedAt = Date.now();
     let stdout = '';
@@ -278,6 +279,7 @@ export function runShellCommand(command, { cwd, timeoutMs = 120000, signal, env 
       cwd,
       shell: true,
       windowsHide: true,
+      detached: process.platform !== 'win32',
       env: { ...env, CI: '1', GIT_TERMINAL_PROMPT: '0' },
     });
 
@@ -286,7 +288,7 @@ export function runShellCommand(command, { cwd, timeoutMs = 120000, signal, env 
       if (process.platform === 'win32') {
         try { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch {}
       } else {
-        try { child.kill('SIGTERM'); } catch {}
+        try { process.kill(-child.pid, 'SIGKILL'); } catch {}
       }
     };
 
@@ -310,10 +312,6 @@ export function runShellCommand(command, { cwd, timeoutMs = 120000, signal, env 
       killTree();
       done(1);
     };
-    if (signal?.aborted) {
-      onAbort();
-      return;
-    }
     signal?.addEventListener('abort', onAbort, { once: true });
 
     const timer = setTimeout(() => {

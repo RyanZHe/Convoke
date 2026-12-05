@@ -2288,6 +2288,11 @@ details[open] > summary.activity-row::after { content: '▾'; }
   font: inherit;
 }
 
+.workspace-tool-catalog { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+#workspaceToolEditor label, #workspaceToolChoices label { display: block; margin: 5px 0; }
+#workspaceToolEditor :is(input, select, textarea) { display: block; width: 100%; margin: 4px 0 10px; }
+#workspaceToolEditor[hidden], #inheritWorkspaceToolsLabel[hidden] { display: none; }
+
 /* ─── Plan Usage Popover ─── */
 .usage-popover {
   inset: 64px 20px auto auto;
@@ -3262,6 +3267,8 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .review-actions { display: flex; gap: .35rem; padding: .35rem; }
 .review-columns { display: flex; gap: .75rem; overflow-x: auto; }
 .review-columns section { flex: 1 0 45%; min-width: 14rem; overflow: auto; }
+.candidate-comparison .preview-toolbar { flex-wrap: wrap; }
+.candidate-result pre { overflow: auto; white-space: pre-wrap; }
 .diff-line button { font-size: .7rem; margin-left: .5rem; opacity: 0; }
 .diff-line:hover button, .diff-line:focus-within button { opacity: 1; }
 

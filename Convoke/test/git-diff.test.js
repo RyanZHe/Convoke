@@ -197,6 +197,18 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
   assert.equal(runs.length, 2);
   assert.notEqual(runs[0].project.path, runs[1].project.path);
   assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+  const verificationRoute = 'verification/' + room.worktrees[0].turnId;
+  const command = `"${process.execPath}" -e "const value=require('node:fs').readFileSync('answer.txt','utf8').trim(); console.log(value); process.exitCode=value==='claude'?1:0"`;
+  const { verification } = await post(verificationRoute, { command });
+  assert.equal(verification.running, false);
+  assert.equal(verification.command, command);
+  for (const result of verification.results) {
+    const tree = room.worktrees.find(item => item.id === result.candidateId);
+    assert.equal(result.log.trim(), tree.label);
+    assert.equal(result.outcome, tree.label === 'claude' ? 'Failed' : 'Passed');
+  }
+  assert.equal(verification.results.length, 2);
+  assert.deepEqual((await (await fetch(url + verificationRoute)).json()).verification, verification);
   await post('messages/' + room.worktrees[0].turnId + '/synthesize-compare', {});
   assert.equal(runs.length, 3);
   assert.match(runs[2].messages[1].content, /\+codex/);
@@ -218,6 +230,24 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
   assert.equal(failedMerge.ok, false);
   await post('diff', { action: 'revert', file: 'answer.txt' });
   assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+  git(repo, 'commit', '--allow-empty', '-m', 'advance base');
+  fs.writeFileSync(path.join(repo, 'local.txt'), 'local edit');
+  fs.writeFileSync(path.join(synthesis.path, 'notes.txt'), 'candidate note');
+  fs.writeFileSync(path.join(synthesis.path, 'answer.txt'), 'updated candidate');
+  git(synthesis.path, 'add', 'answer.txt');
+  const rootStatus = git(repo, 'status', '--porcelain').toString();
+  const candidateStatus = git(synthesis.path, 'status', '--porcelain').toString();
+  const rootHead = git(repo, 'rev-parse', 'HEAD').toString();
+  const candidateHead = git(synthesis.path, 'rev-parse', 'HEAD').toString();
+  const recovery = await post(route, { action: 'recover' });
+  const recoveredBranch = recovery.message.match(/convoke\/recovery-[\w-]+/)?.[0];
+  assert.ok(recoveredBranch);
+  assert.equal(git(repo, 'show', recoveredBranch + ':notes.txt').toString(), 'candidate note');
+  assert.equal(git(repo, 'show', recoveredBranch + ':answer.txt').toString(), 'updated candidate');
+  assert.equal(git(repo, 'rev-parse', recoveredBranch + '^').toString(), candidateHead);
+  assert.equal(git(repo, 'rev-parse', 'HEAD').toString(), rootHead);
+  assert.equal(git(repo, 'status', '--porcelain').toString(), rootStatus);
+  assert.equal(git(synthesis.path, 'status', '--porcelain').toString(), candidateStatus);
   await post('messages', { body: 'Discuss the implementation.', mode: 'discuss', worktrees: true, compareRuntimeIds: ids });
   const discussionTrees = Object.fromEntries(runs.slice(3).map(run => [run.runtime.id, run.project.path]));
   assert.notEqual(discussionTrees.codex, discussionTrees.claude);

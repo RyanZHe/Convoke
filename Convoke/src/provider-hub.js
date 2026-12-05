@@ -13,7 +13,7 @@ import { MAX_IMAGES_PER_TURN, transcriptLine } from './attachments.js';
 
 const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
 
-async function providerIdentity(runtime, env, root, project, discussion) {
+async function providerIdentity(runtime, env, root, project, discussion, { workspaceMcp, workspaceSkillInstructions }) {
   const home = os.homedir();
   const antigravityHome = env.CONVOKE_ANTIGRAVITY_HOME || path.join(home, '.convoke', 'antigravity');
   const nativeAntigravity = runtime.id === 'antigravity' && path.basename(runtime.executablePath || '').toLowerCase() === nativeFilename();
@@ -32,7 +32,7 @@ async function providerIdentity(runtime, env, root, project, discussion) {
     ...(discussion ? { participants: [...discussion.participantIds].sort(), model: runtime.model || null } : {}),
     // Only the digest is saved; credentials and endpoint overrides never enter conversation data.
     environment: Object.fromEntries(Object.entries(env).filter(([key]) => /^(CODEX_HOME|CLAUDE_CONFIG_DIR|ANTHROPIC_.*|OPENAI_.*|CURSOR_API_KEY|CURSOR_BACKEND_URL|CONVOKE_ANTIGRAVITY_HOME)$/i.test(key)).sort(([a], [b]) => a.localeCompare(b))) };
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  return createHash('sha256').update(JSON.stringify({ ...value, workspaceMcp, workspaceSkillInstructions })).digest('hex');
 }
 
 export function sessionPrompt(history, previous, runtimeId) {
@@ -133,7 +133,7 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         }
         let previous, previousIndex = -1, identity;
         if (persistent) {
-          identity = await providerIdentity(runtime, env, root, project, discussion);
+          identity = await providerIdentity(runtime, env, root, project, discussion, options);
           const rooms = store.data[sessionStore] ||= {};
           sessions = rooms[conversationId] ||= {};
           const saved = sessions[runtime.id];
@@ -159,12 +159,12 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         const prompt = await inlineTextAttachments(basePrompt, files, attachmentStore);
         // Adapters read image bytes from these paths themselves; nothing large crosses process pipes.
         const images = attachmentStore ? files.filter(item => item.kind === 'image').map(item => ({ name: item.name, type: item.type, path: attachmentStore.path(item.id) })) : [];
-        const result = await native[runtime.id].sendTurn({ runtime, cwd: project?.path || (persistent ? record.directory : temporary), stateDirectory: persistent ? record.directory : temporary, profileDirectory: path.join(root, 'codex-home'), sessionId: previous?.id, usageSnapshot: previous?.usageSnapshot, persistent, prompt, systemPrompt: options.messages[0]?.content || '', messages: [{ role: 'system', content: options.messages[0]?.content || '' }, { role: 'user', content: prompt }], ...(images.length ? { images } : {}), authPath: path.join(root, 'cursor-auth.json'), env, project, signal: options.signal, onActivity: options.onActivity, onMetadata: options.onMetadata, onApproval: options.onApproval, ...(onUsageLimits ? { onUsageLimits: limits => onUsageLimits(runtime, limits) } : {}), ...(options.subagents ? { subagents: options.subagents } : {}), ...(options.todoMcp ? { todoMcp: options.todoMcp } : {}), ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
+        const result = await native[runtime.id].sendTurn({ runtime, cwd: project?.path || (persistent ? record.directory : temporary), stateDirectory: persistent ? record.directory : temporary, profileDirectory: path.join(root, 'codex-home'), sessionId: previous?.id, usageSnapshot: previous?.usageSnapshot, persistent, prompt, systemPrompt: options.messages[0]?.content || '', messages: [{ role: 'system', content: options.messages[0]?.content || '' }, { role: 'user', content: prompt }], ...(images.length ? { images } : {}), authPath: path.join(root, 'cursor-auth.json'), env, project, signal: options.signal, onActivity: options.onActivity, onMetadata: options.onMetadata, onApproval: options.onApproval, ...(onUsageLimits ? { onUsageLimits: limits => onUsageLimits(runtime, limits) } : {}), ...(options.subagents ? { subagents: options.subagents } : {}), ...(options.todoMcp ? { todoMcp: options.todoMcp } : {}), ...(options.workspaceMcp ? { workspaceMcp: options.workspaceMcp } : {}), ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}) });
         if (options.signal?.aborted) throw new Error('Stopped');
         let finishDiscussionTurn;
         if (persistent) {
           if (!result.sessionId) throw new Error('The provider did not return a resumable session. Reset agent memory before retrying.');
-          const currentIdentity = await providerIdentity(runtime, env, root, project, discussion);
+          const currentIdentity = await providerIdentity(runtime, env, root, project, discussion, options);
           if (options.signal?.aborted) throw new Error('Stopped');
           // A credential changed while work was running. It may be a renewal or a new
           // account; never attach the old session to an account we have not verified.

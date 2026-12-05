@@ -20,6 +20,7 @@ import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from '.
 import { installTerminalDrawer } from './terminal-drawer.js';
 import { installProjectPreview } from './project-preview.js';
 import { installPullRequests } from './pull-requests.js';
+import { installWorkspaceTools } from './workspace-tools.js';
 import { installPhoneSharing } from './phone-sharing.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
@@ -67,6 +68,7 @@ const pullRequests = installPullRequests({
   confirmFeedback: confirmPullRequestFeedback,
   toast,
 });
+const workspaceTools = installWorkspaceTools({ request, child, toast, getRoom: () => room() });
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
   readingPrefs = normalizeReadingPrefs(JSON.parse(localStorage.getItem('convoke-reading-prefs') || 'null'));
@@ -682,6 +684,76 @@ function confirmAction(title, detail, input, accept, { commit = false, confirmLa
   dialog.showModal();
   if (input) field.focus();
 }
+function renderCandidateComparison(body, conversation, group, patches, editable) {
+  body.replaceChildren();
+  const comparison = child(body, 'div', 'candidate-comparison');
+  const toolbar = child(comparison, 'div', 'preview-toolbar');
+  const runButton = child(toolbar, 'button', 'secondary-button', 'Verify candidates…');
+  runButton.type = 'button';
+  runButton.hidden = !editable || group.length < 2;
+  const status = child(toolbar, 'span', 'pr-meta');
+  status.setAttribute('role', 'status');
+  const columns = child(comparison, 'div', 'review-columns');
+  const outcomes = new Map();
+  patches.forEach((patch, index) => {
+    const col = child(columns, 'section', '');
+    child(col, 'strong', '', chatRuntimeNames[group[index].label] || group[index].label);
+    outcomes.set(group[index].id, child(col, 'div', 'candidate-result'));
+    child(col, 'pre', '', patch.patch || 'No changes from base.');
+  });
+  if (group.length < 2) return;
+  const endpoint = `/api/conversations/${encodeURIComponent(conversation.id)}/verification/${encodeURIComponent(group[0].turnId)}`;
+  let run, posting = false, poll, revision = 0;
+  const shownOutcomes = new Map();
+  function show(result) {
+    if (!comparison.isConnected) return;
+    run = result;
+    const running = posting || Boolean(run?.running);
+    runButton.disabled = running;
+    status.textContent = run ? (running ? 'Running · ' : 'Last run · ') + run.command : running ? 'Starting verification…' : '';
+    for (const [id, outcome] of outcomes) {
+      const item = run?.results.find(result => result.candidateId === id);
+      const key = JSON.stringify(item || { running });
+      if (shownOutcomes.get(id) === key) continue;
+      shownOutcomes.set(id, key);
+      outcome.replaceChildren();
+      if (!item) { if (running) child(outcome, 'p', 'pr-meta', 'Waiting for result…'); continue; }
+      const code = Number.isInteger(item.code) ? ' · Exit ' + item.code : '';
+      child(outcome, 'p', 'pr-meta', item.outcome + code);
+      const details = child(outcome, 'details');
+      child(details, 'summary', '', 'Command output');
+      child(details, 'pre', 'pr-excerpt', item.log || 'No output.');
+    }
+    clearTimeout(poll);
+    if (running) poll = setTimeout(refresh, 1200);
+  }
+  async function refresh() {
+    if (!comparison.isConnected) return;
+    const check = ++revision;
+    try {
+      const result = await request(endpoint);
+      if (check === revision) show(result.verification);
+    }
+    catch (error) { if (!posting && comparison.isConnected) status.textContent = error.message; }
+  }
+  runButton.onclick = () => confirmAction('Verify candidate worktrees', 'Run the same shell command in each candidate worktree. Each run has a two-minute limit.', true, async command => {
+    if (!comparison.isConnected || posting || run?.running) return;
+    revision++;
+    posting = true;
+    show({ command, running: true, results: [] });
+    try {
+      const result = await request(endpoint, { method: 'POST', body: JSON.stringify({ command }) });
+      revision++;
+      posting = false;
+      show(result.verification);
+    } catch (error) {
+      posting = false;
+      await refresh();
+      toast(error.message, { tone: 'error' });
+    }
+  }, { inputLabel: 'Build or test command', confirmLabel: 'Run in all worktrees', initialValue: run?.command || '' });
+  void refresh();
+}
 function renderDiff(result) {
   const body = $('diffBody');
   if (!result.repo) return diffMessage('This project folder is not a Git repository.');
@@ -746,16 +818,11 @@ function renderDiff(result) {
         try {
           const patches = await Promise.all(group.map(item => request(reviewUrl(id, item.id))));
           if (room()?.id !== id || selectedTrees.get(id) !== treeId) return;
-          body.replaceChildren();
-          const columns = child(body, 'div', 'review-columns');
-          patches.forEach((patch, i) => {
-            const col = child(columns, 'section', '');
-            child(col, 'strong', '', group[i].label);
-            child(col, 'pre', '', patch.patch || 'No changes from base.');
-          });
+          renderCandidateComparison(body, conversation, group, patches, edits && !conversation.archivedAt);
         } catch (error) { toast(error.message); }
       });
       if (edits && result.patch) button(summary, 'Merge this one', () => confirmAction('Apply candidate changes?', 'Stage the complete candidate diff in the attached project.', false, () => action('merge')));
+      if (edits && result.patch) button(summary, 'Save recovery branch', () => confirmAction('Save candidate to a recovery branch?', 'Capture the candidate’s committed and uncommitted changes on a new local branch. You can integrate it into the project later.', false, () => action('recover'), { confirmLabel: 'Save branch' }));
     }
   }
   if (projectPreview.enabled && !conversation.archivedAt) {
@@ -3069,6 +3136,12 @@ function renderProject() {
   $('useWorktrees').disabled = currentMode === 'discuss' && (isBusy || discussionSaves.has(selected.id));
   chip.disabled = isBusy;
   const panel = $('projectPanel'); panel.replaceChildren();
+  if (!selected.draft) {
+    const tools = child(panel, 'button', 'secondary-button', 'Tools and skills…');
+    tools.type = 'button';
+    tools.disabled = Boolean(selected.archivedAt);
+    tools.onclick = workspaceTools.openScope;
+  }
   if (!project) {
     child(panel, 'p', 'project-empty', 'No folder attached. Replies are conversation only.');
     const attach = child(panel, 'button', 'secondary-button', 'Attach a folder…'); attach.type = 'button'; attach.disabled = isBusy; attach.onclick = openProjectDialog;
@@ -5276,6 +5349,7 @@ $('toggleInfo').onclick = () => {
 };
 function renderPage() {
   const settings = location.hash === '#settings';
+  if (settings) void workspaceTools.loadCatalog();
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
   const tasksFolderId = tasksFolderHash();

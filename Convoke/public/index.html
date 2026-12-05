@@ -182,6 +182,27 @@
         <div id="runtimeCards" class="agent-settings-cards"></div>
         <div class="settings-save"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
       </form>
+      <section class="settings-content" aria-labelledby="workspaceToolsTitle">
+        <div class="settings-section-title"><h2 id="workspaceToolsTitle">MCP servers and skills</h2><button type="button" class="secondary-button" id="addWorkspaceTool">Add tool or skill</button></div>
+        <p class="settings-help">Registered skills work across providers. Streamable HTTP MCP servers and their allowed tools are available to native Claude and Codex.</p>
+        <div id="workspaceToolCatalog" class="workspace-tool-catalog"></div>
+        <form id="workspaceToolEditor" class="room-form" hidden>
+          <label>Name <input id="workspaceToolName" maxlength="80" required></label>
+          <label>ID <input id="workspaceToolId" placeholder="team_docs" maxlength="40" pattern="[a-z][a-z0-9_]{0,39}" required></label>
+          <label>Type <select id="workspaceToolKind"><option value="mcp">MCP server</option><option value="skill">Skill</option></select></label>
+          <div id="workspaceMcpFields">
+            <label>Streamable HTTP URL <input id="workspaceToolUrl" type="url" maxlength="1024" placeholder="https://example.org/mcp"></label>
+            <label>Allowed tool names <input id="workspaceToolNames" placeholder="search, read_page"></label>
+            <label>Bearer-token environment variable <input id="workspaceToolToken" placeholder="Optional"></label>
+          </div>
+          <div id="workspaceSkillFields" hidden><label>Instructions <textarea id="workspaceSkillInstructions" maxlength="12000" rows="8"></textarea></label></div>
+          <div class="dialog-actions">
+            <button type="button" class="secondary-button danger-button" id="deleteWorkspaceTool" hidden>Remove</button>
+            <button type="button" class="secondary-button" id="cancelWorkspaceTool">Cancel</button>
+            <button type="submit" class="send-button" id="saveWorkspaceTool">Save</button>
+          </div>
+        </form>
+      </section>
     </main>
     <main class="settings-panel tasks-page" id="tasksPage" hidden aria-labelledby="tasksPageTitle">
       <header class="chat-header">
@@ -397,6 +418,18 @@
   <dialog id="renameFolderDialog" aria-labelledby="renameFolderTitle"><form id="renameFolderForm" class="room-form"><div class="dialog-header"><h2 id="renameFolderTitle">Rename folder</h2><button id="closeRenameFolder" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><label class="form-label" for="renameFolderName">Name</label><input id="renameFolderName" name="name" maxlength="80" required/><div class="dialog-actions"><button id="cancelRenameFolder" type="button" class="secondary-button">Cancel</button><button id="saveRenameFolder" type="submit" class="send-button">Save</button></div></form></dialog>
   <dialog id="deleteFolderDialog" aria-labelledby="deleteFolderTitle"><form id="deleteFolderForm" class="room-form"><div class="dialog-header"><h2 id="deleteFolderTitle">Delete folder?</h2></div><p id="deleteFolderDescription"></p><p>Conversations stay in the list; only the folder is removed.</p><div class="dialog-actions"><button id="cancelDeleteFolder" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteFolder" type="submit" class="send-button danger-button">Delete folder</button></div></form></dialog>
   <dialog id="moveRoomDialog" aria-labelledby="moveRoomTitle"><form id="moveRoomForm" class="room-form"><div class="dialog-header"><h2 id="moveRoomTitle">Move conversation</h2><button id="closeMoveRoom" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><label class="form-label" for="moveRoomFolder">Folder</label><select id="moveRoomFolder"></select><div class="dialog-actions"><button id="cancelMoveRoom" type="button" class="secondary-button">Cancel</button><button id="saveMoveRoom" type="submit" class="send-button">Move</button></div></form></dialog>
+<dialog id="workspaceToolDialog" aria-labelledby="workspaceToolScopeTitle">
+  <form id="workspaceToolScopeForm" class="room-form">
+    <div class="dialog-header"><h2 id="workspaceToolScopeTitle">Tools and skills</h2></div>
+    <label class="form-label">Apply to <select id="workspaceToolScope"><option value="conversation">This conversation</option><option value="project">Attached project defaults</option></select></label>
+    <label class="avatar-toggle" id="inheritWorkspaceToolsLabel"><input type="checkbox" id="inheritWorkspaceTools"> Use project defaults</label>
+    <div id="workspaceToolChoices"></div>
+    <p class="dialog-help">Enabled MCP tools can act through their server according to that server’s permissions.</p>
+    <div class="dialog-actions">
+      <button type="button" class="secondary-button" id="cancelWorkspaceToolScope">Cancel</button><button class="send-button">Save</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="reviewDialog" aria-labelledby="reviewTitle" aria-describedby="reviewDetail">
   <form method="dialog" class="room-form">
     <div class="dialog-header"><h2 id="reviewTitle">Review change</h2></div>

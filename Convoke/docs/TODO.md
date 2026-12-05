@@ -10,17 +10,14 @@ Missing features and improvements identified by comparing Convoke against curren
 - [x] **PR follow-through after creation**
   - PRs opened or found through **Open PR** stay linked to the conversation. The **PRs** tab refreshes CI and review status and lets users review and send failed GitHub Actions log excerpts or review comments to an agent in the original checkout.
 
-- [ ] **User-configured MCP servers & Skills**
-  - *Current gap:* MCP is used only internally for loopback project tools, TODOs, and subagents; external MCP servers, skills, and plugins are explicitly disabled ([src/sdk-worker.js](../src/sdk-worker.js), [src/project-mcp.js](../src/project-mcp.js)).
-  - *Goal:* Add Settings UI to register external MCP servers and reusable project/domain Skills, toggleable per project or conversation so providers can be compared on the same toolset.
+- [x] **User-configured MCP servers & Skills**
+  - Register Streamable HTTP servers with explicit tool names and reusable skill instructions in **Settings**. Select them for a project or override the selection in a conversation. Skills work across providers, and native Claude and Codex can share the MCP toolset in Compare.
 
-- [ ] **Candidate verification in Compare worktrees**
-  - *Current gap:* Compare shows diffs side by side, but does not verify whether each candidate builds or passes tests.
-  - *Goal:* Let users run the same build/test command across every candidate worktree and display pass/fail results and logs beside each diff.
+- [x] **Candidate verification in Compare worktrees**
+  - **Git diff → Compare diffs → Verify candidates** runs the same shell command in each candidate worktree and shows its outcome, exit code, and output beside the diff.
 
-- [ ] **Merge recovery when base branch has moved**
-  - *Current gap:* **Merge this one** requires the root checkout to be clean and still at the original `tree.base` commit ([src/git-review.js](../src/git-review.js)).
-  - *Goal:* Add a recovery path (three-way apply, rebase, or branch creation from the candidate worktree) when the original checkout is dirty or has advanced.
+- [x] **Merge recovery when base branch has moved**
+  - **Save recovery branch** captures committed and uncommitted candidate changes on a new local branch for later integration, including when the attached checkout has local changes or has advanced.
 
 ## Medium Priority — Persistence, Automation & Reuse
 

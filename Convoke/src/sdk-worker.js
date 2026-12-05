@@ -8,6 +8,7 @@ import { readCursorSdkQuota } from './native-quota.js';
 import { createProjectFileTools, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
 import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subagents.js';
 import { TODO_MCP_SERVER, TODO_MCP_TOOL_IDS, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
+import { workspaceServerName } from './workspace-tools.js';
 const privateValues = new Set();
 let quotaRequest = false;
 
@@ -21,7 +22,12 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
   const executablePath = packet.runtime.executablePath;
   const subagents = typeof packet.subagents?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/subagents\/[a-f0-9]+$/.test(packet.subagents.url) ? packet.subagents : null;
   const todoMcp = typeof packet.todoMcp?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/todos\/[a-f0-9]+$/.test(packet.todoMcp.url) ? packet.todoMcp : null;
+  const workspaceMcp = packet.workspaceMcp || [];
+  const workspaceTools = workspaceMcp.flatMap(server => server.tools.map(tool => 'mcp__' + workspaceServerName(server.id) + '__' + tool));
   const mcpServers = {
+    ...Object.fromEntries(workspaceMcp.map(server => [workspaceServerName(server.id), {
+      type: 'http', url: server.url, ...(server.tokenEnv ? { headers: { Authorization: 'Bearer ' + env[server.tokenEnv] } } : {}),
+    }])),
     ...(subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}),
     ...(todoMcp ? { [TODO_MCP_SERVER]: { type: 'http', url: todoMcp.url, timeout: TODO_TOOL_TIMEOUT_MS, alwaysLoad: true } } : {}),
   };
@@ -32,8 +38,7 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
     ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
-    // Only Convoke's per-turn loopback MCP servers are enabled for this turn.
-    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : [])],
+    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : []), ...workspaceTools],
     ...(ask.length ? { settings: { permissions: { ask, blockWritesOutsideWorkingDirectories: true } } } : {}),
     canUseTool: async (tool, input) => {
       if (ask.includes(tool)) {

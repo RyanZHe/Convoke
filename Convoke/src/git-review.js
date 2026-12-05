@@ -34,14 +34,20 @@ export async function checkCandidate(tree, project) {
   if (await common(tree.path) !== await common(project.path)) throw new Error('Candidate repository has changed.');
 }
 
-// A private index captures tracked and new files, including edits the agent already committed.
-export async function candidatePatch(tree, target = null) {
+// A private index captures tracked and new files without staging in the candidate.
+async function withCandidateIndex(tree, useIndex) {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'convoke-review-'));
   try {
     const opts = { env: { ...process.env, GIT_INDEX_FILE: path.join(temp, 'index') } };
     const index = await git(tree.path, ['rev-parse', '--path-format=absolute', '--git-path', 'index']);
     await copyFile(index, opts.env.GIT_INDEX_FILE);
     await git(tree.path, ['add', '-A'], opts);
+    return await useIndex(opts, temp);
+  } finally { await rm(temp, { recursive: true, force: true }); }
+}
+
+export async function candidatePatch(tree, target = null) {
+  return withCandidateIndex(tree, async (opts, temp) => {
     const args = ['diff', '--cached', '--no-ext-diff', '--no-textconv', tree.base];
     const patch = path.join(temp, 'candidate.patch');
     await git(tree.path, [...args, ...(target ? ['--binary'] : []), '--output=' + patch], opts);
@@ -57,7 +63,30 @@ export async function candidatePatch(tree, target = null) {
       } finally { await handle.close(); }
     }
     await git(target, ['apply', '--index', '--whitespace=nowarn', patch]);
-  } finally { await rm(temp, { recursive: true, force: true }); }
+  });
+}
+
+async function recoveryBranch(tree) {
+  return withCandidateIndex(tree, async opts => {
+    const head = await git(tree.path, ['rev-parse', 'HEAD']);
+    const workingTree = await git(tree.path, ['write-tree'], opts);
+    const headTree = await git(tree.path, ['rev-parse', head + '^{tree}']);
+    let commit = head;
+    if (workingTree !== headTree) {
+      const env = { ...process.env };
+      // A generated recovery commit also needs an identity in fresh clones.
+      for (const role of ['AUTHOR', 'COMMITTER']) {
+        if (!await git(tree.path, ['var', `GIT_${role}_IDENT`]).catch(() => '')) {
+          env[`GIT_${role}_NAME`] ||= 'Convoke';
+          env[`GIT_${role}_EMAIL`] ||= 'convoke@localhost';
+        }
+      }
+      commit = await git(tree.path, ['commit-tree', workingTree, '-p', head, '-m', 'Recover Convoke candidate changes'], { env });
+    }
+    const branch = 'convoke/recovery-' + randomUUID();
+    await git(tree.path, ['branch', branch, commit]);
+    return branch;
+  });
 }
 
 export async function runGh(cwd, args) {
@@ -88,8 +117,10 @@ export async function reviewAction(project, tree, { action, file, message, expec
   if (tree) await checkCandidate(tree, project);
   const cwd = tree?.path || project.path;
   if (action === 'merge' && tree) {
-    if (await git(project.path, ['status', '--porcelain']) || await git(project.path, ['rev-parse', 'HEAD']) !== tree.base) throw new Error('Applying a candidate requires a clean project at its original base revision.');
+    if (await git(project.path, ['status', '--porcelain']) || await git(project.path, ['rev-parse', 'HEAD']) !== tree.base) throw new Error('Applying a candidate requires a clean project at its original base revision. Use Save recovery branch to preserve the candidate for later integration.');
     await candidatePatch(tree, project.path);
+  } else if (action === 'recover' && tree) {
+    return 'Saved candidate changes on ' + await recoveryBranch(tree) + '.';
   } else if (action === 'stage-all') {
     await git(cwd, ['add', '-A']);
     return 'All changes staged.';

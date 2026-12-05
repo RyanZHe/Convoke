@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile, rename, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { SUBAGENT_SERVER, subagentToolTimeout } from './subagents.js';
+import { workspaceServerName } from './workspace-tools.js';
 import { TODO_MCP_SERVER, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
 
 // Convoke's per-turn subagent endpoint, as Codex MCP configuration. Its one tool needs no approval.
@@ -20,6 +21,18 @@ export function codexTodoConfig(todoMcp) {
   if (typeof todoMcp?.url !== 'string' || !/^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/todos\/[a-f0-9]+$/.test(todoMcp.url)) return {};
   const key = `mcp_servers.${TODO_MCP_SERVER}`;
   return { [`${key}.url`]: todoMcp.url, [`${key}.startup_timeout_sec`]: 15, [`${key}.tool_timeout_sec`]: Math.round(TODO_TOOL_TIMEOUT_MS / 1000), [`${key}.default_tools_approval_mode`]: 'approve' };
+}
+
+export function codexWorkspaceMcpConfig(servers = []) {
+  return Object.fromEntries(servers.flatMap(server => {
+    const key = 'mcp_servers.' + workspaceServerName(server.id);
+    return [
+      [key + '.url', server.url],
+      [key + '.enabled_tools', server.tools],
+      [key + '.default_tools_approval_mode', 'approve'],
+      ...(server.tokenEnv ? [[key + '.bearer_token_env_var', server.tokenEnv]] : []),
+    ];
+  }));
 }
 
 export function codexLaunchArguments({ webSearch = false, platform = process.platform } = {}) {
@@ -158,7 +171,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
       try {
         const gated = needsProjectApproval(options.project);
         const edit = canEditProject(options.project) && !gated;
-        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: gated ? options.systemPrompt + '\nUse project_read and project_search to inspect the project, project_edit to create or change text files, and project_command for shell commands and deletions.' : options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) && !gated, ...codexSubagentConfig(options.subagents), ...codexTodoConfig(options.todoMcp) } };
+        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: gated ? options.systemPrompt + '\nUse project_read and project_search to inspect the project, project_edit to create or change text files, and project_command for shell commands and deletions.' : options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) && !gated, ...codexSubagentConfig(options.subagents), ...codexTodoConfig(options.todoMcp), ...codexWorkspaceMcpConfig(options.workspaceMcp) } };
         const started = options.sessionId
           ? await rpc.request('thread/resume', { ...base, threadId: options.sessionId, excludeTurns: true })
           : await rpc.request('thread/start', { ...base, ephemeral: !options.persistent, ...(gated ? { dynamicTools: projectTools } : {}) });
