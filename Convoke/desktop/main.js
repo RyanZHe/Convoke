@@ -590,6 +590,9 @@ Also \(x_i^2\) and \[y = x + 1\].
       } finally {
         (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
         for (const id of [plain.id, room.id]) await fetch('/api/conversations/' + id, { method: 'DELETE' });
+        // The project chat was filed under a new folder named after the repository. Folders outlive
+        // their chats, so remove it too; later checks expect a sidebar with only the original chats.
+        if (room.folderId) await fetch('/api/folders/' + room.folderId, { method: 'DELETE' });
       }
     })()`);
     if (!terminalCheck?.ok) throw new Error('Terminal drawer check failed: ' + (terminalCheck?.error || 'no result'));
