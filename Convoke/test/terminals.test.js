@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
+import { createCandidate, projectBase } from '../src/git-review.js';
 import { clampSize, createTerminalManager, defaultShell, MAX_TERMINALS_PER_CONVERSATION } from '../src/terminals.js';
 import { seededData } from './fixtures.js';
 
@@ -104,6 +105,7 @@ test('terminals only open for chats attached to a Git project', async t => {
   const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-repo-')));
   const plain = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-plain-')));
   execFileSync('git', ['init', '-q', repo]);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Convoke', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Base', '--allow-empty']);
   fs.mkdirSync(path.join(repo, 'sub'));
   try {
     await withServer({ terminalManager: createTerminalManager({ spawnImpl, shellImpl: () => ({ file: 'sh', args: [] }) }) }, async ({ base, store }) => {
@@ -130,6 +132,20 @@ test('terminals only open for chats attached to a Git project', async t => {
       assert.match(frame.headers.get('content-security-policy'), /frame-ancestors 'self'/);
       const app = await fetch(`${base}/`);
       assert.doesNotMatch(app.headers.get('content-security-policy'), /unsafe-inline/, 'the app page keeps its strict style policy');
+
+      room.project.path = repo;
+      const tree = await createCandidate(plain, room.project, await projectBase(repo), 'codex');
+      room.worktrees = [tree];
+      const openCandidate = (candidateId, projectPath = repo) => json(base, `/api/conversations/${room.id}/terminals`, {
+        method: 'POST', body: JSON.stringify({ cols: 80, rows: 20, candidateId, projectPath }),
+      });
+      const candidateTerminal = await openCandidate(tree.id);
+      assert.equal(candidateTerminal.status, 200);
+      assert.equal(candidateTerminal.body.terminal.cwd, tree.path);
+      assert.equal((await openCandidate('missing')).status, 400);
+      assert.equal((await openCandidate(tree.id, plain)).status, 400);
+      execFileSync('git', ['-C', tree.path, 'checkout', '-q', '--detach']);
+      assert.equal((await openCandidate(tree.id)).status, 400);
 
       await json(base, `/api/conversations/${room.id}`, { method: 'DELETE' });
       assert.equal((await json(base, `/api/terminals/${result.body.terminal.id}`)).status, 404);

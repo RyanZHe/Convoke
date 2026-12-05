@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, safeStorage, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:http';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
@@ -12,6 +13,7 @@ import { recordTokenUsage } from '../src/token-usage.js';
 import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { createDesktopAvatars } from './avatars.js';
+import { installProjectPreview } from './project-preview.js';
 
 // A launcher can close its output pipes while Electron is still running.
 for (const stream of [process.stdout, process.stderr]) {
@@ -76,10 +78,11 @@ async function openWindow() {
     icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
     webPreferences: {
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
-      nodeIntegration: false, contextIsolation: true, sandbox: true,
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: true,
     },
   });
   if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
+  installProjectPreview(window.webContents, baseUrl);
   const publishMaximized = () => { if (window && !window.isDestroyed()) window.webContents.send('desktop:maximized', window.isMaximized()); };
   window.on('maximize', publishMaximized);
   window.on('unmaximize', publishMaximized);
@@ -546,6 +549,23 @@ Also \(x_i^2\) and \[y = x + 1\].
     const terminalRepo = mkdtempSync(path.join(app.getPath('temp'), 'convoke-smoke-terminal-'));
     execFileSync('git', ['init', '-q', terminalRepo], { windowsHide: true });
     writeFileSync(path.join(terminalRepo, 'smoke-terminal-marker.txt'), 'x');
+    execFileSync('git', ['-C', terminalRepo, '-c', 'user.name=Convoke', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Base', '--allow-empty'], { windowsHide: true });
+    let crossOriginRequests = 0;
+    const previewServers = ['First candidate', 'Second candidate'].map((title, index) => createServer((req, res) => {
+      if (req.url === '/title.js') {
+        res.writeHead(200, { 'Content-Type': 'text/javascript' });
+        return res.end(`document.title = typeof require === 'undefined' && !window.convokeNavigation ? ${JSON.stringify(title)} : 'Unexpected desktop APIs'`);
+      }
+      if (req.url === '/other-server.js') { crossOriginRequests++; res.statusCode = 204; return res.end(); }
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      const otherScript = index === 0 ? `<script src="${previewUrls[1]}other-server.js"></script>` : '';
+      res.end('<!doctype html>' + otherScript + '<script src="/title.js"></script>');
+    }));
+    await Promise.all(previewServers.map(server => new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', resolve);
+    })));
+    const previewUrls = previewServers.map(server => `http://127.0.0.1:${server.address().port}/`);
     const terminalCheck = await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');
@@ -584,6 +604,46 @@ Also \(x_i^2\) and \[y = x + 1\].
         await waitFor(() => document.querySelectorAll('#terminalTabs .terminal-tab').length === 1, 'Closing a tab failed');
         byId('hideTerminal').click();
         if (!byId('terminalDrawer').hidden) throw new Error('Hide did not close the drawer');
+        const compare = await post('/api/conversations/' + room.id + '/messages', {
+          body: 'Compare preview candidates', mode: 'compare', worktrees: true, compareRuntimeIds: ['codex', 'claude'],
+        });
+        if (compare.error) throw new Error(compare.error);
+        if (byId('toggleInfo').getAttribute('aria-expanded') !== 'true') byId('toggleInfo').click();
+        (await waitFor(() => !byId('inspectorTabDiff').hidden && byId('inspectorTabDiff'), 'Git diff tab missing')).click();
+        const picker = await waitFor(() => byId('diffSummary').querySelector('.review-target'), 'Candidate picker missing');
+        const first = picker.options[1].value, second = picker.options[2].value;
+        picker.value = first;
+        picker.dispatchEvent(new Event('change'));
+        await waitFor(() => [...byId('diffSummary').querySelectorAll('button')].some(button => button.textContent === 'Compare diffs'), 'Candidate diff missing');
+        [...byId('diffSummary').querySelectorAll('button')].find(button => button.textContent === 'Live app').click();
+        const panel = byId('inspectorLive');
+        const primary = panel.querySelector('.project-preview-card');
+        if (primary.querySelector('select').value !== first) throw new Error('The preview did not follow the selected worktree');
+        primary.querySelector('button').click();
+        const tree = compare.state.conversations.find(item => item.id === room.id).worktrees.find(item => item.id === first);
+        await waitFor(() => byId('terminalCwd').textContent === tree.path, 'The preview terminal did not open in the selected worktree');
+        byId('hideTerminal').click();
+        const urls = ${JSON.stringify(previewUrls)};
+        function load(card, address) {
+          card.querySelector('input').value = address;
+          card.querySelector('form').requestSubmit();
+          return card.querySelector('webview');
+        }
+        if (load(primary, location.origin)) throw new Error('Live app accepted the Convoke origin');
+        const firstView = load(primary, urls[0]);
+        const titleIs = (view, title) => {
+          try { return view?.getTitle() === title; } catch { return false; }
+        };
+        await waitFor(() => titleIs(firstView, 'First candidate'), 'Primary preview could not load its local page and script');
+        panel.querySelector('.preview-toolbar button').click();
+        const secondary = panel.querySelectorAll('.project-preview-card')[1];
+        if (secondary.querySelector('select').value !== second) throw new Error('Compare did not select the other candidate from the same run');
+        if (load(secondary, urls[0])) throw new Error('Comparison used the same server port for both worktrees');
+        const secondView = load(secondary, urls[1]);
+        await waitFor(() => titleIs(secondView, 'Second candidate'), 'Comparison preview could not load its local page and script');
+        if (!firstView.isConnected || secondView.getBoundingClientRect().left <= firstView.getBoundingClientRect().left) throw new Error('Previews were not side by side');
+        byId('inspectorTabWorkspace').click();
+        if (panel.querySelector('webview')) throw new Error('Previews stayed mounted after leaving the tab');
         return { ok: true };
       } catch (error) {
         return { error: error.message };
@@ -594,9 +654,10 @@ Also \(x_i^2\) and \[y = x + 1\].
         // their chats, so remove it too; later checks expect a sidebar with only the original chats.
         if (room.folderId) await fetch('/api/folders/' + room.folderId, { method: 'DELETE' });
       }
-    })()`);
-    if (!terminalCheck?.ok) throw new Error('Terminal drawer check failed: ' + (terminalCheck?.error || 'no result'));
-    console.log('Terminal drawer opened a shell in the Git project and rendered its output');
+    })()`).finally(() => { for (const server of previewServers) server.close(); });
+    if (!terminalCheck?.ok) throw new Error('Terminal or live preview check failed: ' + (terminalCheck?.error || 'no result'));
+    if (crossOriginRequests) throw new Error('The preview sent a request outside its selected server origin');
+    console.log('Project terminals and side-by-side worktree previews passed');
     await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');

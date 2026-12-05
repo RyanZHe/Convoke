@@ -18,6 +18,7 @@ import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBy
 import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { installTerminalDrawer } from './terminal-drawer.js';
+import { installProjectPreview } from './project-preview.js';
 import { installPhoneSharing } from './phone-sharing.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
@@ -50,6 +51,15 @@ if (globalThis.convokeNavigation) {
 }
 // Ctrl/⌘+J terminal drawer under the chat, for conversations attached to a Git project.
 const terminalDrawer = installTerminalDrawer({ getRoom: () => room(), request, toast, onHide: () => { if (!$('draft').disabled) $('draft').focus({ preventScroll: true }); } });
+const projectPreview = installProjectPreview({
+  panel: $('inspectorLive'),
+  child,
+  candidateLabel: tree => {
+    const prompt = state.messages.find(message => message.id === tree.turnId)?.body || tree.turnId;
+    return (chatRuntimeNames[tree.label] || 'Synthesis') + ' / ' + prompt.slice(0, 48);
+  },
+  openTerminal: terminalDrawer.openProjectTerminal,
+});
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
   readingPrefs = normalizeReadingPrefs(JSON.parse(localStorage.getItem('convoke-reading-prefs') || 'null'));
@@ -261,7 +271,8 @@ function clampRightWidth(width) { return Math.round(Math.min(maxRightWidth(), Ma
 // Opening a preview widens the panel until it closes or is resized, without changing the saved width.
 const PREVIEW_WIDTH = 560;
 let previewWiden = false;
-function applyRightWidth(width = previewWiden ? Math.max(layoutPrefs.rightWidth, PREVIEW_WIDTH) : layoutPrefs.rightWidth) {
+let livePreviewWiden = false;
+function applyRightWidth(width = Math.max(layoutPrefs.rightWidth, previewWiden ? PREVIEW_WIDTH : 0, livePreviewWiden && inspectorTab === 'live' ? 720 : 0)) {
   const clamped = clampRightWidth(width);
   document.querySelector('.shell').style.setProperty('--right-panel-width', `${clamped}px`);
   const resizer = $('inspectorResizer');
@@ -272,6 +283,7 @@ function applyRightWidth(width = previewWiden ? Math.max(layoutPrefs.rightWidth,
 }
 function setRightWidth(width, save = true) {
   previewWiden = false;
+  livePreviewWiden = false;
   layoutPrefs.rightWidth = applyRightWidth(width);
   if (save) saveLayout();
 }
@@ -330,7 +342,7 @@ function installPanelResizer({ resizer, panel, side, apply, set, clamp, current,
 }
 installPanelResizer({
   resizer: $('inspectorResizer'), panel: $('inspector'), side: 'right',
-  apply: width => { previewWiden = false; layoutPrefs.rightWidth = applyRightWidth(width); },
+  apply: width => { previewWiden = false; livePreviewWiden = false; layoutPrefs.rightWidth = applyRightWidth(width); },
   set: setRightWidth, clamp: clampRightWidth, current: () => layoutPrefs.rightWidth,
   min: MIN_RIGHT_WIDTH, max: maxRightWidth, reset: DEFAULT_RIGHT_WIDTH,
 });
@@ -373,24 +385,28 @@ const INSPECTOR_TABS = {
   research: ['inspectorTabResearch', 'inspectorResearch'],
   diff: ['inspectorTabDiff', 'inspectorDiff'],
   preview: ['inspectorTabPreview', 'inspectorPreview'],
+  live: ['inspectorTabLive', 'inspectorLive'],
 };
 const inspectorTabs = () => Object.keys(INSPECTOR_TABS).filter(tab => !$(INSPECTOR_TABS[tab][0]).hidden);
 function currentResearchAvailable() {
   return Boolean(room()?.research);
 }
-function renderInspectorTabs(diffAvailable, expanded, tasksAvailable = currentTasksAvailable(), researchAvailable = currentResearchAvailable()) {
+function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvailable = currentTasksAvailable(), researchAvailable = currentResearchAvailable()) {
   const diffTab = $('inspectorTabDiff');
   const tasksTab = $('inspectorTabTasks');
   const researchTab = $('inspectorTabResearch');
+  const liveTab = $('inspectorTabLive');
   const moveFocus = expanded && (
     (!diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement))) ||
     (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement))) ||
-    (!researchAvailable && (researchTab === document.activeElement || $('inspectorResearch').contains(document.activeElement)))
+    (!researchAvailable && (researchTab === document.activeElement || $('inspectorResearch').contains(document.activeElement))) ||
+    (!liveAvailable && (liveTab === document.activeElement || $('inspectorLive').contains(document.activeElement)))
   );
   diffTab.hidden = !diffAvailable;
   tasksTab.hidden = !tasksAvailable;
   researchTab.hidden = !researchAvailable;
-  if (inspectorTab !== 'preview' || $('inspectorTabPreview').hidden) {
+  liveTab.hidden = !liveAvailable;
+  if (!['preview', 'live'].includes(inspectorTab) || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
     if (preferredInspectorTab === 'research' && researchAvailable) inspectorTab = 'research';
     else if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
     else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
@@ -407,12 +423,14 @@ function renderInspectorTabs(diffAvailable, expanded, tasksAvailable = currentTa
 function setInspectorTab(tab) {
   if (!inspectorTabs().includes(tab)) return;
   inspectorTab = tab;
-  if (tab !== 'preview') {
+  livePreviewWiden = tab === 'live';
+  if (tab !== 'preview' && tab !== 'live') {
     preferredInspectorTab = tab;
     localStorage.setItem('convoke-inspector-tab', tab);
   }
   diffKey = '';
   syncDiff();
+  applyRightWidth();
   if (tab === 'tasks') renderTasksInspectorView();
   if (tab === 'research') renderResearchViews();
 }
@@ -507,11 +525,11 @@ function diffVisible() {
 // Reloads when the conversation, its folder, or its running state changes, and polls while agents work.
 function syncDiff() {
   const expanded = inspectorOpen();
-  const selected = expanded ? room() : null;
+  const selected = state ? room() : null;
   const folder = selected?.project?.path;
   const running = Boolean(folder && state.operations?.some(operation => operation.conversationId === selected.id));
-  if (!folder) diffProject = null;
-  else if (diffProject?.id !== selected.id || diffProject.path !== folder || diffProject.running !== running) {
+  if (!folder || diffProject?.path !== folder) diffProject = null;
+  if (expanded && folder && (diffProject?.id !== selected.id || diffProject.running !== running)) {
     const check = { id: selected.id, path: folder, running, repo: diffProject?.path === folder && diffProject.repo };
     diffProject = check;
     request('/api/project/git-status', { method: 'POST', body: JSON.stringify({ path: folder }) }).catch(() => null).then(result => {
@@ -520,7 +538,12 @@ function syncDiff() {
       syncDiff();
     });
   }
-  renderInspectorTabs(diffProject?.repo === true, expanded);
+  const repo = diffProject?.repo === true;
+  const live = projectPreview.enabled && repo && !selected?.draft && !selected?.archivedAt;
+  const wasLive = inspectorTab === 'live';
+  renderInspectorTabs(repo, expanded, live);
+  projectPreview.sync(expanded && inspectorTab === 'live' ? selected : null);
+  if (wasLive && inspectorTab !== 'live') applyRightWidth();
   const visible = expanded && inspectorTab === 'diff';
   if (visible && running && !diffPoll) diffPoll = setInterval(() => loadDiff({ quiet: true }), DIFF_POLL_MS);
   if ((!visible || !running) && diffPoll) { clearInterval(diffPoll); diffPoll = null; }
@@ -689,6 +712,14 @@ function renderDiff(result) {
       });
       if (edits && result.patch) button(summary, 'Merge this one', () => confirmAction('Apply candidate changes?', 'Stage the complete candidate diff in the attached project.', false, () => action('merge')));
     }
+  }
+  if (projectPreview.enabled && !conversation.archivedAt) {
+    const launch = child(summary, 'button', 'secondary-button', 'Live app');
+    launch.type = 'button';
+    launch.onclick = () => {
+      projectPreview.select(conversation, tree?.id || '');
+      setInspectorTab('live');
+    };
   }
   if (edits) {
     if (result.files.some(f => f.worktree !== ' ')) button(summary, 'Stage all', () => action('stage-all'));
@@ -6747,7 +6778,7 @@ function renderResearchViews() {
     tab.textContent = research?.runCount ? `Experiments (${research.runCount})` : 'Experiments';
   }
   if (!research && inspectorTab === 'research') {
-    renderInspectorTabs(diffProject?.repo === true, inspectorOpen());
+    syncDiff();
   }
   if (!research || (researchDiffSha && !research.runs?.some(r => r.commit === researchDiffSha))) {
     researchDiffSha = '';

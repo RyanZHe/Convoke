@@ -116,6 +116,8 @@ for (const id of AVATAR_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.we
 // The bottom terminal drawer: each terminal runs in its own same-origin frame (see TERMINAL_FRAME_CSP).
 allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/project-preview.js', ['project-preview.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/project-preview-url.js', ['project-preview-url.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/xterm.js', ['../node_modules/@xterm/xterm/lib/xterm.mjs', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/vendor/xterm.css', ['../node_modules/@xterm/xterm/css/xterm.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/vendor/xterm-fit.js', ['../node_modules/@xterm/addon-fit/lib/addon-fit.mjs', 'text/javascript; charset=utf-8']);
@@ -1201,11 +1203,23 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (terminalsMatch && ['GET', 'POST'].includes(req.method)) {
         const conversation = getRoom(storage, terminalsMatch[1]);
         if (req.method === 'GET') return respond(res, 200, { terminals: terminals.list(conversation.id) });
-        const { cols, rows } = await readBody(req);
+        const { cols, rows, candidateId, projectPath } = await readBody(req);
         if (conversation.archivedAt) throw new Error('Restore this conversation before opening a terminal.');
-        if (!conversation.project?.path) throw new Error('Attach a Git project folder to open a terminal.');
-        const root = await gitWorkTreeRoot(conversation.project.path);
-        if (!root) throw new Error('The project folder is not a Git repository.');
+        const project = conversation.project;
+        if (!project?.path) throw new Error('Attach a Git project folder to open a terminal.');
+        if (projectPath && projectPath !== project.path) throw new Error('The attached project changed. Reopen the terminal from the current project.');
+        let root;
+        if (candidateId != null) {
+          const tree = conversation.worktrees?.find(item => item.id === candidateId && item.source === project.path);
+          if (!tree) throw new Error('Candidate unavailable.');
+          await checkCandidate(tree, project);
+          root = tree.path;
+        } else {
+          root = await gitWorkTreeRoot(project.path);
+          if (!root) throw new Error('The project folder is not a Git repository.');
+        }
+        const current = getRoom(storage, conversation.id);
+        if (current.archivedAt || current.project?.path !== project.path) throw new Error('The project conversation changed. Reopen the terminal from the current project.');
         return respond(res, 200, { terminal: terminals.create({ conversationId: conversation.id, cwd: path.resolve(root), cols, rows }) });
       }
       const terminalMatch = pathname.match(/^\/api\/terminals\/([\w-]+)(?:\/(stream|input|resize))?$/);

@@ -79,17 +79,17 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     return loading.get(roomId);
   }
 
-  async function createTerminal(roomId) {
+  async function createTerminal(roomId, target = {}) {
     const body = $('terminalBody').getBoundingClientRect();
     const cols = Math.max(20, Math.floor((body.width - 16) / 7.5)), rows = Math.max(5, Math.floor((body.height - 8) / 15));
     try {
-      const { terminal } = await request(`/api/conversations/${roomId}/terminals`, { method: 'POST', body: JSON.stringify({ cols, rows }) });
+      const { terminal } = await request(`/api/conversations/${roomId}/terminals`, { method: 'POST', body: JSON.stringify({ cols, rows, ...target }) });
       const list = roomTerminals.get(roomId) || [];
       list.push({ id: terminal.id, title: terminal.title, cwd: terminal.cwd, exited: false });
       roomTerminals.set(roomId, list);
       activeTerminal.set(roomId, terminal.id);
       sync();
-      requestAnimationFrame(focusActive);
+      if (shownRoom === roomId) requestAnimationFrame(() => { if (shownRoom === roomId) focusActive(); });
       return terminal;
     } catch (error) {
       toast('Could not open a terminal: ' + error.message, { tone: 'error' });
@@ -194,6 +194,19 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     return true;
   }
 
+  async function openProjectTerminal(room, candidateId) {
+    try {
+      await loadTerminals(room.id);
+      if (getRoom()?.id !== room.id || getRoom()?.project?.path !== room.project.path) return;
+      openRooms.add(room.id);
+      saveOpen();
+      sync();
+      await createTerminal(room.id, { projectPath: room.project.path, ...(candidateId ? { candidateId } : {}) });
+    } catch (error) {
+      toast('Could not load terminals: ' + error.message, { tone: 'error' });
+    }
+  }
+
   // Messages from the terminal frames.
   window.addEventListener('message', event => {
     const data = event.data;
@@ -253,6 +266,7 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
   return {
     sync,
     toggle,
+    openProjectTerminal,
     // Forget a project's Git status after its folder changes, so the next sync checks again.
     invalidate(folder) { if (folder) repoStatus.delete(folder); else repoStatus.clear(); },
     focus: focusActive,
