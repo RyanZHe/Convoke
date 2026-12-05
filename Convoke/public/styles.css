@@ -2780,6 +2780,7 @@ dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
 .dialog-help { font-size: 12.5px; line-height: 1.6; color: var(--theme-text-secondary); margin: 0; }
 #phoneSetup select { width: 100%; padding: 8px; background: var(--theme-canvas); color: var(--theme-text); border: 1px solid var(--theme-border); border-radius: 8px; }
 #phoneSetup .dialog-help, #phoneStatus { margin-top: 12px; }
+#phoneSetup .avatar-toggle { margin-top: 10px; }
 #phoneQr { display: block; max-width: 100%; height: auto; margin: 12px auto; image-rendering: pixelated; }
 #phoneError { color: var(--theme-danger-text); font-size: 13px; }
 .form-label { display: block; margin-bottom: 7px; margin-top: 15px; color: var(--theme-text-secondary); font-size: 12px; font-weight: 600; }
@@ -4891,6 +4892,7 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 }
 .research-advanced summary { cursor: pointer; font-size: 12px; font-weight: 550; color: var(--theme-text-secondary); }
 .research-advanced-body { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.research-advanced-body .avatar-toggle { margin-top: 10px; }
 @media (max-width: 560px) {
   .research-form-row { grid-template-columns: 1fr; }
 }

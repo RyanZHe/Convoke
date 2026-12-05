@@ -24,9 +24,11 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   const roomSelect = el('phoneConversation');
   const addressSelect = el('phoneAddress');
   const link = el('phoneLink');
+  const plaintext = el('phoneAllowPlaintext');
   let revision = 0;
   let timer;
   let busy = false;
+  let tls = false;
   el('phoneSharingSettings').hidden = el('openPhoneSharing').hidden = false;
 
   function error(message = '') {
@@ -45,12 +47,14 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     addressSelect.replaceChildren(...data.addresses.map(ip => new Option(ip, ip)));
     if (data.addresses.includes(address)) addressSelect.value = address;
     el('phoneSetup').hidden = data.active;
-    el('phoneTransport').textContent = data.tlsConfigured
+    tls = data.tlsConfigured;
+    el('phoneTransport').textContent = tls
       ? 'Local HTTPS. Your phone must trust the certificate for the selected PC address.'
-      : 'Use a trusted home network. Messages and pairing credentials travel over unencrypted local HTTP.';
+      : 'HTTPS is not set up, so messages and the pairing link would travel unencrypted over local HTTP. To use HTTPS, set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY before starting Convoke.';
+    el('phonePlaintextOption').hidden = tls;
     el('startPhoneSharing').hidden = data.active;
     el('stopPhoneSharing').hidden = !data.active;
-    el('startPhoneSharing').disabled = busy || !addressSelect.value || !roomSelect.value;
+    syncStart();
     el('stopPhoneSharing').disabled = busy;
     const name = rooms().find(r => r.id === data.conversationId)?.title || 'Conversation';
     let status;
@@ -67,6 +71,10 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
       link.value = data.pairingUrl;
       el('phonePairing').hidden = el('copyPhoneLink').hidden = false;
     } else clearCode();
+  }
+
+  function syncStart() {
+    el('startPhoneSharing').disabled = busy || !addressSelect.value || !roomSelect.value || (!tls && !plaintext.checked);
   }
 
   async function refresh() {
@@ -86,6 +94,7 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     const available = rooms().filter(r => !r.archivedAt && !r.project && !r.goal && !r.research && !r.loopSchedule);
     roomSelect.replaceChildren(...available.map(r => new Option(r.title || 'Conversation', r.id)));
     if (available.some(r => r.id === currentRoom())) roomSelect.value = currentRoom();
+    plaintext.checked = false;
     clearCode();
     error();
     el('phoneStatus').textContent = 'Checking connection…';
@@ -112,7 +121,8 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   el('managePhoneSharing').onclick = el('openPhoneSharing').onclick = open;
-  el('startPhoneSharing').onclick = () => change('start', { conversationId: roomSelect.value, address: addressSelect.value });
+  el('startPhoneSharing').onclick = () => change('start', { conversationId: roomSelect.value, address: addressSelect.value, allowPlaintext: !tls && plaintext.checked });
+  plaintext.onchange = syncStart;
   el('stopPhoneSharing').onclick = () => change('stop', {});
   el('copyPhoneLink').onclick = async () => {
     try { await copyText(link.value); el('phoneStatus').textContent = 'Pairing link copied.'; }

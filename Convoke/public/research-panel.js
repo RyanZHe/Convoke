@@ -356,6 +356,8 @@ export function renderResearchInspector(container, research, {
   if (research.checksCommand) dl.append(el('dt', '', 'Checks'), el('dd', '', research.checksCommand));
   if (research.metricPattern) dl.append(el('dt', '', 'Regex'), el('dd', '', research.metricPattern));
   if (research.targetFiles) dl.append(el('dt', '', 'Scope'), el('dd', '', research.targetFiles));
+  const hookNames = Object.keys(research.hooks?.digests || {}).map(name => `${name}.sh`).join(', ');
+  if (hookNames) dl.append(el('dt', '', 'Hooks'), el('dd', '', `${hookNames} · ${research.hooks.allowed ? 'approved' : 'not allowed'}`));
   if (research.worktree?.path) dl.append(el('dt', '', 'Worktree'), el('dd', '', research.worktree.path));
   cfg.append(dl);
   scroll.append(cfg);

@@ -472,6 +472,8 @@
               <input id="researchTimeout" type="number" min="5" max="1800" value="120" />
             </div>
           </div>
+          <label class="avatar-toggle"><input id="researchRunHooks" type="checkbox" aria-describedby="researchRunHooksHelp"> Run this repository's <code>.auto/hooks</code> scripts around each benchmark</label>
+          <p id="researchRunHooksHelp" class="dialog-help">Only allow scripts you trust. They run without your API keys, and a script that changes during the session is skipped.</p>
         </div>
       </details>
       <div class="dialog-actions">
@@ -526,6 +528,7 @@
         <label class="form-label" for="phoneConversation">Conversation</label><select id="phoneConversation"></select>
         <label class="form-label" for="phoneAddress">PC network address</label><select id="phoneAddress"></select>
         <p id="phoneTransport" class="dialog-help"></p>
+        <label id="phonePlaintextOption" class="avatar-toggle" hidden><input id="phoneAllowPlaintext" type="checkbox"> I trust this network. Share without encryption.</label>
       </div>
       <p id="phoneStatus" class="dialog-help" role="status"></p>
       <div id="phonePairing" hidden>

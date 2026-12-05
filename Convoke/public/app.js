@@ -6678,6 +6678,8 @@ function openResearchSetup(prefillObjective = '') {
   if (prefillObjective) $('researchObjective').value = prefillObjective;
   else if (!$('researchObjective').value && selected.research?.objective) $('researchObjective').value = selected.research.objective;
   setResearchDirection(researchDirection);
+  // Hook approval covers one session, so it never carries over to the next.
+  $('researchRunHooks').checked = false;
   syncResearchDialogPrereqs();
   dialog.showModal();
   ($('researchObjective').value ? $('researchBenchmark') : $('researchObjective')).focus();
@@ -6818,6 +6820,7 @@ $('researchForm')?.addEventListener('submit', async event => {
       maxRuns: $('researchMaxRuns').value ? Number($('researchMaxRuns').value) : 25,
       tokenBudget: $('researchTokenBudget').value ? Number($('researchTokenBudget').value) : null,
       timeoutSec: $('researchTimeout').value ? Number($('researchTimeout').value) : 120,
+      runHooks: $('researchRunHooks').checked,
       runtimeId,
       model,
       effort,

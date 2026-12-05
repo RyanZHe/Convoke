@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "type": "module",
   "private": true,
+  "license": "MIT",
   "main": "desktop/main.js",
   "description": "Local workspace for agent chats, comparisons, and project work",
   "scripts": {

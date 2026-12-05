@@ -48,7 +48,7 @@ Codex, Claude, and Cursor also offer **CLI compatibility** under **Settings → 
 
 ## Work on a repository
 
-Attach a local folder to a conversation, or clone a repository from inside Convoke using your existing Git credentials. In **Ask**, choose the project's permission level. **Ask** prompts before edits. **Auto** allows ordinary edits and asks before shell commands or deletions. **Approve all** allows project operations without prompting. Approved Claude shell commands run with your operating-system account's access.
+Attach a local folder to a conversation, or clone a repository from inside Convoke using your existing Git credentials. In **Ask**, choose the project's permission level. **Ask** prompts before edits. **Auto** allows ordinary edits and asks before shell commands or deletions. **Approve all** allows project operations without prompting. Approved Claude shell commands run with your operating-system account's access. Convoke refuses folders that are too broad or too sensitive to hand to an agent: drive roots, your whole home folder, operating system folders, and credential stores such as `~/.ssh` or `~/.aws`.
 
 To compare implementations, attach a Git repository root and select **Use worktrees** in **Compare**. Give agents the same task, such as “Fix the failing parser test and explain the edge case.” Each starts from the same committed revision in a separate worktree. Open **Git diff → Compare diffs** to inspect the patches. **Merge this one** stages your chosen patch for review when the original checkout is clean and still at the starting revision.
 
@@ -70,7 +70,7 @@ Conversation history and settings live on your computer. Requests and any contex
 | Windows | `%APPDATA%\Convoke` |
 | macOS | `~/Library/Application Support/Convoke` |
 
-Existing installations may keep using a profile named `Teammates`. To move saved chats, close the app and copy `state.json` into the destination profile. For phone access, pair a phone with a conversation through **Settings → Phone access** on the same private network. Keep the development server bound to loopback.
+Existing installations may keep using a profile named `Teammates`. To move saved chats, close the app and copy `state.json` into the destination profile. For phone access, pair a phone with a conversation through **Settings → Phone access** on the same private network. To serve it over HTTPS, set `CONVOKE_MOBILE_TLS_CERT` and `CONVOKE_MOBILE_TLS_KEY` to a certificate your phone trusts. Without them, sharing uses unencrypted local HTTP, and Convoke asks you to confirm that you trust the network first. Keep the development server bound to loopback.
 
 ## Development
 
@@ -94,3 +94,7 @@ CI runs the Node suite on Linux for code changes. Manual builds and version tags
 The optional desktop avatars are unofficial fan art based on character designs by **ZipZipPipe (胖次狐)**. The chibi style draws on [AI Moe Atlas](https://github.com/SelinLee/ai-moe-atlas) and the character references in [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets).
 
 The [pose sheets](Convoke/pet-art/sheets/) and [app sprites](Convoke/public/pet/) are for **non-commercial use only**. Credit ZipZipPipe and the reference projects, and share adaptations under the same terms. Replace the artwork before distributing Convoke commercially. These terms apply to the avatar artwork. [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+## License
+
+The code is available under the [MIT License](LICENSE). The avatar artwork described above is excluded and keeps its non-commercial terms.

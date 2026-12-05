@@ -208,12 +208,15 @@ export function createMobileLan({ snapshot, send, interfaces = privateInterfaces
     fail(404);
   }
 
-  async function start({ address, conversationId }) {
+  async function start({ address, conversationId, allowPlaintext = false }) {
     if (current) throw new Error('Stop mobile sharing before starting it again.');
     const nic = interfaces().find(entry => entry.address === address);
     if (!nic) throw new Error('Choose a private IPv4 address on this PC.');
     if (!conversationId || snapshot(conversationId) == null) throw new Error('Choose a conversation to share.');
-    const run = { nic, conversationId, tls: tlsConfigured(), streams: new Set(), stale: new WeakSet(), pair: randomBytes(32).toString('base64url') };
+    const tls = tlsConfigured();
+    // Plain HTTP exposes the chat and session token to anyone watching the network, so it needs explicit consent.
+    if (!tls && allowPlaintext !== true) throw new Error('Confirm unencrypted sharing, or set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY to use HTTPS.');
+    const run = { nic, conversationId, tls, streams: new Set(), stale: new WeakSet(), pair: randomBytes(32).toString('base64url') };
     current = run;
     const handler = (req, res) => {
       handle(run, req, res).catch(error => {

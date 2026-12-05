@@ -6,7 +6,7 @@ import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createActivityTracker, finalizeActivity, displayPath, unwrapShell } from '../src/activity.js';
-import { validateProject, projectName } from '../src/projects.js';
+import { validateProject, projectName, projectPathProblem } from '../src/projects.js';
 import { agentArguments, agentCommand, createLocalRunner } from '../src/local-agents.js';
 import { buildProjectMessages } from '../src/providers.js';
 import { createApp } from '../src/server.js';
@@ -163,6 +163,37 @@ test('project validation requires an existing absolute folder and a known access
     assert.equal(projectName({ path: 'C:\\work\\my-app\\' }), 'my-app');
     assert.equal(projectName({ path: '/srv/my-app' }), 'my-app');
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('folders that are too broad or hold credentials cannot be attached', () => {
+  const windows = (folder, env = { SystemRoot: 'C:\\WINDOWS' }) => projectPathProblem(folder, { home: 'C:\\Users\\Ada', platform: 'win32', env });
+  assert.match(windows('C:\\'), /root of a drive/);
+  assert.match(windows('D:\\'), /root of a drive/);
+  assert.match(windows('C:\\Users\\Ada'), /whole home folder/);
+  assert.match(windows('c:\\users\\ada'), /whole home folder/, 'Windows paths compare without case');
+  assert.match(windows('C:\\Users'), /whole home folder/);
+  assert.match(windows('C:\\Users\\Ada\\.ssh'), /credentials/);
+  assert.match(windows('C:\\Users\\Ada\\.aws\\sso'), /credentials/);
+  assert.match(windows('C:\\Users\\Ada\\.config'), /credentials/, 'a folder containing a credential store is refused');
+  assert.match(windows('C:\\Windows\\System32'), /operating system/);
+  assert.equal(windows('C:\\Users\\Ada\\code\\app'), null);
+  assert.equal(windows('C:\\Users\\Ada\\.sshkeys-demo'), null, 'a similar name is not a credential folder');
+  assert.equal(windows('D:\\work\\app'), null);
+  const mac = folder => projectPathProblem(folder, { home: '/Users/ada', platform: 'darwin', env: {} });
+  assert.match(mac('/'), /root of a drive/);
+  assert.match(mac('/Users/Ada'), /whole home folder/);
+  assert.match(mac('/Users/ada/Library'), /credentials/);
+  assert.match(mac('/private/etc'), /operating system/);
+  assert.match(mac('/usr'), /operating system/);
+  assert.equal(mac('/private/var/folders/x/T/convoke-project-1'), null);
+  assert.equal(mac('/Users/ada/Projects/site'), null);
+  const linux = folder => projectPathProblem(folder, { home: '/home/ada', platform: 'linux', env: {} });
+  assert.match(linux('/home'), /whole home folder/);
+  assert.match(linux('/home/ada/.gnupg'), /credentials/);
+  assert.match(linux('/etc/nginx'), /operating system/);
+  assert.equal(linux('/home/Ada'), null, 'Linux paths are case-sensitive');
+  assert.equal(linux('/srv/app'), null);
+  assert.throws(() => validateProject({ path: os.homedir() }), /whole home folder/);
 });
 
 test('runner works in the project folder, reports activity live, and never deletes the folder', async () => {

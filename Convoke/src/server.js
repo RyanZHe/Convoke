@@ -1176,10 +1176,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (!accessToken) return respond(res, 403, { error: 'Open Convoke on the desktop to manage phone sharing.' });
         if (req.method === 'POST' && pathname === '/api/mobile/start') {
           const revision = ++mobileRevision;
-          const { address, conversationId } = await readBody(req);
+          const { address, conversationId, allowPlaintext } = await readBody(req);
           await prepareMobileRoom(conversationId);
           if (closing || revision !== mobileRevision) return respond(res, 409, { error: 'Sharing settings changed. Try again.' });
-          await mobile.start({ address, conversationId });
+          await mobile.start({ address, conversationId, allowPlaintext: allowPlaintext === true });
         } else if (req.method === 'POST' && pathname === '/api/mobile/stop') {
           ++mobileRevision;
           await mobile.stop();

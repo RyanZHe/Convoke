@@ -17,7 +17,7 @@ async function fixture(t, options = {}) {
     ...options,
   });
   t.after(() => lan.stop());
-  const { pairingUrl } = await lan.start({ address, conversationId });
+  const { pairingUrl } = await lan.start({ address, conversationId, allowPlaintext: true });
   const url = new URL(pairingUrl);
   const token = new URLSearchParams(url.hash.slice(1)).get('token');
   function post(path, input, headers = {}) {
@@ -102,10 +102,21 @@ test('reconnecting beyond MAX_STREAMS evicts the oldest stream instead of blocki
 test('starting only binds a selected interface, and sharing ends when the room is withdrawn', async t => {
   let shared = true;
   const { lan } = await fixture(t, { snapshot: () => shared ? { messages: [] } : null });
-  await assert.rejects(lan.start({ address, conversationId }), /Stop mobile sharing/);
+  await assert.rejects(lan.start({ address, conversationId, allowPlaintext: true }), /Stop mobile sharing/);
   shared = false;
   lan.publish();
   assert.equal(lan.status().active, false);
-  await assert.rejects(lan.start({ address: '0.0.0.0', conversationId }), /private IPv4/);
-  await assert.rejects(lan.start({ address, conversationId }), /conversation/);
+  await assert.rejects(lan.start({ address: '0.0.0.0', conversationId, allowPlaintext: true }), /private IPv4/);
+  await assert.rejects(lan.start({ address, conversationId, allowPlaintext: true }), /conversation/);
+});
+
+test('sharing over plain HTTP needs explicit consent when no certificate is configured', async () => {
+  const lan = createMobileLan({ interfaces, snapshot: () => ({ messages: [] }), send() {} });
+  for (const allowPlaintext of [undefined, false, 'true', 1]) {
+    await assert.rejects(lan.start({ address, conversationId, allowPlaintext }), /Confirm unencrypted sharing/);
+  }
+  assert.equal(lan.status().active, false);
+  const tls = createMobileLan({ interfaces, snapshot: () => ({ messages: [] }), send() {}, env: { CONVOKE_MOBILE_TLS_CERT: '' } });
+  // With HTTPS requested, the certificate settings are checked instead of asking for consent.
+  await assert.rejects(tls.start({ address, conversationId }), /Set both CONVOKE_MOBILE_TLS_CERT/);
 });

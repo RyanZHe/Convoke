@@ -12,6 +12,10 @@ import {
   extractHypothesis,
   buildResearchPrompt,
   readLedger,
+  startResearchSession,
+  evaluateResearchTurn,
+  hookEnvironment,
+  researchStatusText,
 } from '../src/autoresearch.js';
 import {
   formatResearchMetric,
@@ -284,6 +288,66 @@ test('full /research lifecycle runs in isolated worktree, keeps wins, reverts re
   assert.equal(clearRes.status, 200);
   assert.equal(room.research, undefined);
   assert.equal(fs.existsSync(wtPath), false);
+});
+
+test('repository hooks run only when allowed, only while unchanged, and without secrets', async t => {
+  const { dir: repoDir, git } = initTempGitRepo();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-research-hooks-'));
+  t.after(() => {
+    fs.rmSync(repoDir, { recursive: true, force: true });
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+  fs.mkdirSync(path.join(repoDir, '.auto', 'hooks'), { recursive: true });
+  for (const name of ['before', 'after']) fs.writeFileSync(path.join(repoDir, '.auto', 'hooks', `${name}.sh`), `echo ${name}\n`);
+  git('add', '-A');
+  git('commit', '-m', 'Add hooks');
+
+  const secret = 'CONVOKE_TEST_PROVIDER_KEY';
+  process.env[secret] = 'sk-should-not-leak';
+  t.after(() => { delete process.env[secret]; });
+  const calls = [];
+  const runCommandImpl = async (command, { cwd, env }) => {
+    calls.push({ command, env });
+    if (command.startsWith('sh ')) return { code: 0, stdout: '', stderr: '', durationMs: 1 };
+    const { ms } = JSON.parse(fs.readFileSync(path.join(cwd, 'score.json'), 'utf8'));
+    return { code: 0, stdout: `METRIC runtime=${ms}`, stderr: '', durationMs: 1 };
+  };
+  const hookCalls = () => calls.filter(call => call.command.startsWith('sh ')).map(call => path.basename(call.command.replaceAll('"', '')));
+  const experiment = (research, ms) => {
+    fs.writeFileSync(path.join(research.worktree.path, 'score.json'), `${JSON.stringify({ ms, ok: true })}\n`);
+    return evaluateResearchTurn(research, { content: 'HYPOTHESIS: faster', usage: { total_tokens: 10 } }, { runCommandImpl });
+  };
+  const start = (id, runHooks) => startResearchSession({ id, project: { path: repoDir, access: 'auto' } }, {
+    objective: 'Lower runtime', benchmarkCommand: 'bench', metricName: 'runtime', runHooks,
+  }, { storeFilename: path.join(dataDir, 'state.json'), runCommandImpl });
+
+  const declined = await start('room-h1', undefined);
+  assert.equal(declined.hooks.allowed, false);
+  assert.deepEqual(Object.keys(declined.hooks.digests).sort(), ['after', 'before']);
+  assert.match(researchStatusText(declined), /not allowed, so they will not run/);
+  await experiment(declined, 90);
+  assert.deepEqual(hookCalls(), [], 'hooks never run without approval');
+
+  const approved = await start('room-h2', true);
+  assert.match(researchStatusText(approved), /Approved repository hooks: before\.sh, after\.sh/);
+  await experiment(approved, 90);
+  assert.deepEqual(hookCalls(), ['before.sh', 'after.sh']);
+  const hookEnv = calls.find(call => call.command.startsWith('sh ')).env;
+  assert.equal(hookEnv[secret], undefined, 'the app environment is not passed to hooks');
+  assert.equal(hookEnv.CONVOKE_RESEARCH_RUN, '1');
+
+  // An agent that edits a hook during its turn cannot get the new version run.
+  calls.length = 0;
+  fs.appendFileSync(path.join(approved.worktree.path, '.auto', 'hooks', 'before.sh'), 'echo changed\n');
+  const { entry, report } = await experiment(approved, 80);
+  assert.deepEqual(hookCalls(), ['after.sh']);
+  assert.deepEqual(entry.hooksSkipped, ['before.sh']);
+  assert.match(report, /Skipped before\.sh because it changed after you approved it/);
+});
+
+test('hook environment keeps shell basics and drops everything else', () => {
+  const base = { Path: 'C:\\bin', HOME: '/home/ada', ANTHROPIC_API_KEY: 'k', GITHUB_TOKEN: 't', AWS_SECRET_ACCESS_KEY: 's' };
+  assert.deepEqual(hookEnvironment(base, { CONVOKE_RESEARCH_RUN: '2' }), { Path: 'C:\\bin', HOME: '/home/ada', CONVOKE_RESEARCH_RUN: '2' });
 });
 
 test('/research slash commands handle status, pause, resume, and restart recovery cleanly', async t => {

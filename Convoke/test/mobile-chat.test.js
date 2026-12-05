@@ -27,7 +27,7 @@ async function fixture(t, options = {}) {
   function desktop(route, body, token = 'desktop-test') {
     return fetch(base + route, { method: body === undefined ? 'GET' : 'POST', headers: { 'x-convoke-token': token, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   }
-  const start = () => desktop('/api/mobile/start', { address, conversationId: room.id });
+  const start = (allowPlaintext = true) => desktop('/api/mobile/start', { address, conversationId: room.id, allowPlaintext });
   return { store, room, desktop, start };
 }
 
@@ -69,6 +69,7 @@ test('a paired phone sees only selected text and starts an independent tool-free
   addMessage(store.data, other.id, 'you', 'PRIVATE_OTHER');
   addMessage(store.data, room.id, 'you', 'First prompt', 'message', { attachments: [{ name: 'PRIVATE_ATTACHMENT_NAME' }] });
   addMessage(store.data, room.id, 'system', 'PRIVATE_ERROR', 'error');
+  assert.match((await (await start(false)).json()).error, /Confirm unencrypted sharing/);
   const share = await (await start()).json();
   assert.ok(share.active);
   assert.ok(Array.isArray(share.addresses));

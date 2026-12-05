@@ -1,7 +1,6 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import fs from 'node:fs';
 import { mkdir, readFile, writeFile, appendFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { canEditProject } from './projects.js';
@@ -103,6 +102,7 @@ export function normalizeResearchConfig(input = {}) {
     maxRuns,
     tokenBudget,
     timeoutSec,
+    runHooks: input.runHooks === true,
   };
 }
 
@@ -430,19 +430,77 @@ export async function commitExperiment(worktreePath, { run, description, metric,
   return git(worktreePath, ['rev-parse', 'HEAD']);
 }
 
-async function runOptionalHook(worktreePath, hookName, extraEnv, { runCommandImpl, signal }) {
-  const hookPath = path.join(worktreePath, AUTO_DIR, 'hooks', `${hookName}.sh`);
-  if (!fs.existsSync(hookPath)) return;
+export const RESEARCH_HOOKS = Object.freeze(['before', 'after']);
+
+// Hooks get only what a shell needs to start, so provider keys and other secrets stay out of them.
+const HOOK_ENV_KEYS = new Set([
+  'PATH', 'PATHEXT', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC',
+  'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TERM', 'SHELL', 'USER', 'USERNAME', 'LOGNAME',
+]);
+
+export function hookEnvironment(base = process.env, extra = {}) {
+  const env = {};
+  for (const [key, value] of Object.entries(base)) {
+    if (HOOK_ENV_KEYS.has(key.toUpperCase())) env[key] = value;
+  }
+  return { ...env, ...extra };
+}
+
+function hookFile(worktreePath, hookName) {
+  return path.join(worktreePath, AUTO_DIR, 'hooks', `${hookName}.sh`);
+}
+
+async function hookDigest(worktreePath, hookName) {
   try {
-    await runCommandImpl(`sh "${hookPath}"`, {
+    return createHash('sha256').update(await readFile(hookFile(worktreePath, hookName))).digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+// Fingerprints the hook scripts present when the session starts, so a later edit can be detected.
+export async function researchHookDigests(worktreePath) {
+  const digests = {};
+  for (const hookName of RESEARCH_HOOKS) {
+    const digest = await hookDigest(worktreePath, hookName);
+    if (digest) digests[hookName] = digest;
+  }
+  return digests;
+}
+
+// A hook may run only when the user allowed hooks and the script still matches what they approved.
+async function checkResearchHooks(research) {
+  const runnable = new Set();
+  const skipped = [];
+  if (!research.hooks?.allowed) return { runnable, skipped };
+  for (const hookName of RESEARCH_HOOKS) {
+    const digest = await hookDigest(research.worktree.path, hookName);
+    if (!digest) continue;
+    if (digest === research.hooks.digests?.[hookName]) runnable.add(hookName);
+    else skipped.push(`${hookName}.sh`);
+  }
+  return { runnable, skipped };
+}
+
+async function runResearchHook(worktreePath, hookName, extraEnv, { runCommandImpl, signal }) {
+  try {
+    await runCommandImpl(`sh "${hookFile(worktreePath, hookName)}"`, {
       cwd: worktreePath,
       timeoutMs: 30000,
       signal,
-      env: { ...process.env, ...extraEnv },
+      env: hookEnvironment(process.env, extraEnv),
     });
   } catch {
     // Lifecycle hooks are best-effort and never break the experiment harness.
   }
+}
+
+function hookStatusText(research) {
+  const found = Object.keys(research.hooks?.digests || {}).map(hookName => `${hookName}.sh`);
+  if (!found.length) return '';
+  return research.hooks.allowed
+    ? `Approved repository hooks: ${found.join(', ')}. A hook that changes after approval is skipped.`
+    : `Repository hooks found (${found.join(', ')}) but not allowed, so they will not run.`;
 }
 
 export async function startResearchSession(room, rawConfig, {
@@ -458,7 +516,7 @@ export async function startResearchSession(room, rawConfig, {
     throw new Error('Clear the existing research session before starting a new one.');
   }
 
-  const config = normalizeResearchConfig(rawConfig);
+  const { runHooks, ...config } = normalizeResearchConfig(rawConfig);
   const base = await projectBase(room.project.path);
   const worktreesDir = path.join(projectsRoot(env, storeFilename), 'worktrees');
   const worktree = await createCandidate(worktreesDir, room.project, base, 'research');
@@ -466,6 +524,7 @@ export async function startResearchSession(room, rawConfig, {
   const research = {
     id: randomUUID(),
     ...config,
+    hooks: { allowed: runHooks, digests: await researchHookDigests(worktree.path) },
     status: 'active',
     note: '',
     projectPath: room.project.path,
@@ -646,10 +705,13 @@ export async function evaluateResearchTurn(research, agentResult, {
 
   research.consecutiveNoChange = 0;
 
-  await runOptionalHook(worktreePath, 'before', {
-    CONVOKE_RESEARCH_RUN: String(runNum),
-    CONVOKE_RESEARCH_OBJECTIVE: research.objective,
-  }, { runCommandImpl, signal });
+  const hooks = await checkResearchHooks(research);
+  if (hooks.runnable.has('before')) {
+    await runResearchHook(worktreePath, 'before', {
+      CONVOKE_RESEARCH_RUN: String(runNum),
+      CONVOKE_RESEARCH_OBJECTIVE: research.objective,
+    }, { runCommandImpl, signal });
+  }
 
   const bench = await runCommandImpl(research.benchmarkCommand, {
     cwd: worktreePath,
@@ -730,6 +792,7 @@ export async function evaluateResearchTurn(research, agentResult, {
     checksPassed,
     tokensUsed: tokens ?? 0,
     ...(errorDetail ? { error: errorDetail } : {}),
+    ...(hooks.skipped.length ? { hooksSkipped: hooks.skipped } : {}),
   };
 
   research.runs.push(entry);
@@ -738,11 +801,13 @@ export async function evaluateResearchTurn(research, agentResult, {
 
   await appendLedgerEntry(worktreePath, entry);
   await writeAutoState(worktreePath, research);
-  await runOptionalHook(worktreePath, 'after', {
-    CONVOKE_RESEARCH_RUN: String(runNum),
-    CONVOKE_RESEARCH_STATUS: status,
-    CONVOKE_RESEARCH_METRIC: metric === null ? '' : String(metric),
-  }, { runCommandImpl, signal });
+  if (hooks.runnable.has('after')) {
+    await runResearchHook(worktreePath, 'after', {
+      CONVOKE_RESEARCH_RUN: String(runNum),
+      CONVOKE_RESEARCH_STATUS: status,
+      CONVOKE_RESEARCH_METRIC: metric === null ? '' : String(metric),
+    }, { runCommandImpl, signal });
+  }
 
   return { entry, report: formatRunReport(research, entry, content) };
 }
@@ -777,6 +842,9 @@ function formatRunReport(research, entry, agentContent) {
   const bestPart = `Best: **${formatMetricValue(research.bestMetric, research.metricUnit)}** · Confidence: **${research.confidence?.label || 'pending'}**`;
   const commitPart = entry.commit ? ` · Commit \`${entry.commit.slice(0, 7)}\`` : '';
   const errPart = entry.error ? `\n\n> ${entry.error}` : '';
+  const hookPart = entry.hooksSkipped?.length
+    ? `\n\n> Skipped ${entry.hooksSkipped.join(' and ')} because ${entry.hooksSkipped.length > 1 ? 'they' : 'it'} changed after you approved ${entry.hooksSkipped.length > 1 ? 'them' : 'it'}. Start a new session to approve the new version.`
+    : '';
   const summaryBody = agentContent.replace(/(?:^|\n)(?:HYPOTHESIS|RESEARCH_STATUS):.*$/gim, '').trim();
   const statusFooter = research.status !== 'active' ? `\n\nResearch **${research.status}**${research.note ? ` — ${research.note}` : ''}` : '';
 
@@ -785,6 +853,7 @@ function formatRunReport(research, entry, agentContent) {
     `${metricPart} · ${bestPart}`,
     summaryBody ? `\n${summaryBody}` : '',
     errPart,
+    hookPart,
     statusFooter,
   ].filter(Boolean).join('\n');
 }
@@ -799,6 +868,7 @@ export function researchStatusText(research) {
     `Baseline: ${formatMetricValue(research.baselineMetric, research.metricUnit)} → Best: ${formatMetricValue(research.bestMetric, research.metricUnit)}${pctText}`,
     research.tokenBudget ? `Token budget: ${research.tokensUsed.toLocaleString('en-US')} / ${research.tokenBudget.toLocaleString('en-US')} reported tokens.` : '',
     research.finalized ? `Finalized branch: \`${research.finalized.branch}\` (${research.finalized.commit.slice(0, 7)})` : '',
+    hookStatusText(research),
     research.note || '',
   ].filter(Boolean).join('\n\n');
 }
