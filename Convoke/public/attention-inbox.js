@@ -14,25 +14,33 @@ const APPROVAL_ACTION_TEXT = {
 
 export const ATTENTION_PRIORITY = Object.freeze({
   approval: 100,
+  terminal_blocked: 95,
   error: 85,
   goal_blocked: 78,
   goal_budget: 76,
   goal_paused: 74,
   discuss_paused: 70,
   worktrees_ready: 60,
+  team_message: 58,
   goal_complete: 55,
+  reminder: 45,
+  terminal_done: 42,
   finished: 40,
 });
 
 export const ATTENTION_FILTER_GROUP = Object.freeze({
   approval: 'approval',
+  terminal_blocked: 'approval',
   error: 'issue',
   goal_blocked: 'issue',
   goal_budget: 'issue',
   goal_paused: 'issue',
   discuss_paused: 'issue',
   worktrees_ready: 'finished',
+  team_message: 'finished',
   goal_complete: 'finished',
+  reminder: 'finished',
+  terminal_done: 'finished',
   finished: 'finished',
 });
 
@@ -98,7 +106,7 @@ function toMap(entries) {
   return new Map(Object.entries(entries));
 }
 
-const ATTENTION_KEY = /^(?:error|goal|discuss_paused|worktrees|finished):[^\s]{1,400}$/;
+const ATTENTION_KEY = /^(?:error|goal|discuss_paused|worktrees|reminder|finished|terminal):[^\s]{1,400}$/;
 const ATTENTION_ROOM = /^[\w-]{1,80}$/;
 const FINISHED_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 
@@ -234,6 +242,15 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     const msgs = messagesByRoom.get(room.id) || [];
     const lastMsg = msgs.at(-1) || null;
     const latestTs = timestampOf(lastMsg?.createdAt, timestampOf(room.updatedAt, timestampOf(room.createdAt, 0)));
+    for (const reminder of msgs.filter(message => message.reminder).slice(-3)) {
+      const key = 'reminder:' + room.id + ':' + reminder.id;
+      if (dismissed.has(key)) continue;
+      items.push({
+        key, kind: 'reminder', group: 'finished', priority: ATTENTION_PRIORITY.reminder, urgency: 'success',
+        conversationId: room.id, roomTitle: room.title || 'Chat', label: 'Reminder', summary: 'Scheduled reminder',
+        detail: clip(reminder.body, 140), messageId: reminder.id, timestamp: timestampOf(reminder.createdAt, latestTs), dismissible: true,
+      });
+    }
     let hasHigherSignal = false;
 
     // 2a. Latest turn ended with an error (or partial comparison/synthesis failure on latest prompt).
@@ -389,6 +406,70 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     }
   }
 
+  // 3. Teammates' posts in shared rooms that the host has not answered yet.
+  for (const room of conversations) {
+    if (!room.team) continue;
+    const msgs = messagesByRoom.get(room.id) || [];
+    const lastHost = msgs.findLastIndex(message => message.senderId === 'you' && !message.member);
+    const posts = msgs.slice(lastHost + 1).filter(message => message.member && message.teamNote);
+    if (!posts.length) continue;
+    const latest = posts.at(-1);
+    const key = `team:${room.id}:${latest.id}`;
+    if (dismissed.has(key)) continue;
+    const names = [...new Set(posts.map(message => clip(message.member.name || 'A teammate', 40)))];
+    const who = names.length > 2 ? `${names.slice(0, 2).join(', ')} and others` : names.join(' and ');
+    items.push({
+      key,
+      kind: 'team_message',
+      group: ATTENTION_FILTER_GROUP.team_message,
+      priority: ATTENTION_PRIORITY.team_message,
+      urgency: 'info',
+      conversationId: room.id,
+      roomTitle: room.title || 'Chat',
+      agentName: who,
+      runtimeId: null,
+      label: 'Team message',
+      summary: posts.length === 1 ? `${who} wrote in ${clip(room.title || 'a shared room', 40)}` : `${posts.length} messages from ${who}`,
+      detail: clip(latest.body, 140),
+      messageId: latest.id,
+      timestamp: timestampOf(latest.createdAt, now),
+      dismissible: true,
+    });
+  }
+
+  // 4. CLI agents in Convoke terminals: a question waiting for an answer, or a finished request.
+  let terminalWorking = 0;
+  for (const entry of Array.isArray(state?.terminalAgents) ? state.terminalAgents : []) {
+    const room = roomsById.get(entry?.conversationId);
+    const agent = entry?.agent;
+    if (!room || !agent || typeof entry.terminalId !== 'string') continue;
+    if (agent.state === 'working') { terminalWorking++; continue; }
+    if (agent.state !== 'blocked' && agent.state !== 'done') continue;
+    const key = `terminal:${entry.terminalId}:${Number(agent.seq) || 0}`;
+    if (dismissed.has(key)) continue;
+    const name = clip(agent.name || 'Terminal agent', 40);
+    const where = clip(entry.title || 'a terminal', 40) + (entry.machine?.name ? ` on ${clip(entry.machine.name, 40)}` : '');
+    const blocked = agent.state === 'blocked';
+    const kind = blocked ? 'terminal_blocked' : 'terminal_done';
+    items.push({
+      key,
+      kind,
+      group: ATTENTION_FILTER_GROUP[kind],
+      priority: ATTENTION_PRIORITY[kind],
+      urgency: blocked ? 'urgent' : 'success',
+      conversationId: room.id,
+      roomTitle: room.title || 'Chat',
+      agentName: name,
+      runtimeId: null,
+      label: blocked ? 'Waiting in terminal' : 'Terminal agent done',
+      summary: blocked ? `${name} needs an answer in ${where}` : `${name} finished in ${where}`,
+      detail: clip(agent.detail || (blocked ? 'Open the terminal to answer.' : 'Ready for your next request.'), 140),
+      terminalId: entry.terminalId,
+      timestamp: timestampOf(agent.changedAt, now),
+      dismissible: true,
+    });
+  }
+
   items.sort((a, b) => (b.priority - a.priority) || (b.timestamp - a.timestamp));
 
   const counts = { total: items.length, approval: 0, issue: 0, finished: 0 };
@@ -403,6 +484,7 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
   return {
     items,
     runningCount: runningRoomIds.size,
+    terminalWorking,
     counts,
     byRoom,
   };
@@ -447,7 +529,7 @@ export function detectCompletedRuns(prevOperations = [], nextState = null, now =
 }
 
 export function notificationCategoryFor(kind) {
-  if (kind === 'approval') return 'approvals';
+  if (kind === 'approval' || kind === 'terminal_blocked') return 'approvals';
   if (kind === 'error') return 'errors';
   if (['discuss_paused', 'goal_blocked', 'goal_budget', 'goal_paused'].includes(kind)) return 'paused';
   return 'finished';

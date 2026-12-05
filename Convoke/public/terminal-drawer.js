@@ -6,6 +6,7 @@ const DEFAULT_HEIGHT = 260;
 const MIN_HEIGHT = 120;
 const MIN_CHAT_HEIGHT = 220;
 
+const AGENT_STATE_LABELS = { working: 'working', blocked: 'waiting for your answer', done: 'done', idle: 'idle' };
 const readJson = (key, fallback) => { try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch { return fallback; } };
 const writeJson = (key, value) => { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} };
 
@@ -20,6 +21,7 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
   const loading = new Map(); // conversation id -> Promise
   const activeTerminal = new Map(); // conversation id -> terminal id
   const frames = new Map(); // terminal id -> iframe
+  let agentStates = new Map(); // terminal id -> { name, state, detail } for CLI agents running in terminals
   let height = Number(readJson(HEIGHT_KEY, DEFAULT_HEIGHT)) || DEFAULT_HEIGHT;
   let shownRoom = null;
 
@@ -34,6 +36,8 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
 
   function eligibleRoom() {
     const room = getRoom();
+    // Remote folders always get terminals; they open over SSH on the remote machine.
+    if (room?.remote && !room.draft && !room.archivedAt) return room;
     const folder = room?.project?.path;
     if (!room || room.draft || room.archivedAt || !folder) return null;
     const status = repoStatus.get(folder);
@@ -129,6 +133,16 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
       select.title = terminal.cwd + (terminal.exited ? ' (exited)' : '');
       select.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 4 4-4 4"/><path d="M12 17h7"/></svg>';
       select.append(terminal.title);
+      const agent = agentStates.get(terminal.id);
+      if (agent?.state) {
+        const dot = document.createElement('span');
+        dot.className = `terminal-agent-state state-${agent.state}`;
+        const label = `${agent.name}: ${AGENT_STATE_LABELS[agent.state] || agent.state}`;
+        dot.title = agent.detail ? `${label} — ${agent.detail}` : label;
+        dot.setAttribute('role', 'img');
+        dot.setAttribute('aria-label', label);
+        select.append(dot);
+      }
       select.onclick = () => { activeTerminal.set(roomId, terminal.id); sync(); focusActive(); };
       select.addEventListener('keydown', event => {
         if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || list.length < 2) return;
@@ -153,9 +167,17 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     $('terminalCwd').title = current?.cwd || '';
   }
 
+  function syncToggleAttention(room) {
+    const states = room ? (roomTerminals.get(room.id) || []).map(item => agentStates.get(item.id)?.state).filter(Boolean) : [];
+    const top = ['blocked', 'done', 'working'].find(value => states.includes(value)) || '';
+    toggleButton.classList.toggle('has-terminal-agent', Boolean(top));
+    if (top) toggleButton.dataset.agentState = top; else delete toggleButton.dataset.agentState;
+  }
+
   function sync() {
     const room = eligibleRoom();
     toggleButton.hidden = !room;
+    syncToggleAttention(room);
     const open = Boolean(room && openRooms.has(room.id));
     toggleButton.setAttribute('aria-pressed', String(open));
     toggleButton.setAttribute('aria-expanded', String(open));
@@ -263,10 +285,55 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     applyHeight();
   });
 
+  // Opens an SSH terminal in a conversation's remote folder, optionally starting an agent with a task.
+  async function openRemoteTerminal(room, target = {}) {
+    try {
+      await loadTerminals(room.id);
+      if (getRoom()?.id !== room.id || !getRoom()?.remote) return null;
+      openRooms.add(room.id);
+      saveOpen();
+      sync();
+      return await createTerminal(room.id, target);
+    } catch (error) {
+      toast('Could not open a terminal: ' + error.message, { tone: 'error' });
+      return null;
+    }
+  }
+
+  // Opens the drawer on a chat's terminal, e.g. from the Attention Inbox.
+  async function showTerminal(roomId, terminalId) {
+    try { await loadTerminals(roomId); } catch (error) { toast('Could not load terminals: ' + error.message, { tone: 'error' }); return false; }
+    if (getRoom()?.id !== roomId || !(roomTerminals.get(roomId) || []).some(item => item.id === terminalId)) return false;
+    openRooms.add(roomId);
+    saveOpen();
+    activeTerminal.set(roomId, terminalId);
+    sync();
+    requestAnimationFrame(focusActive);
+    return true;
+  }
+
+  // Terminal agent states from the server, for tab badges.
+  function setAgents(entries) {
+    const next = new Map();
+    for (const entry of entries || []) {
+      if (entry?.terminalId && entry.agent) next.set(entry.terminalId, { name: entry.agent.name, state: entry.agent.state, detail: entry.agent.detail || '' });
+      // Terminals started elsewhere (another window or the CLI) appear on the next load.
+      if (entry?.conversationId && roomTerminals.has(entry.conversationId) && entry.terminalId && !entry.closed && !roomTerminals.get(entry.conversationId).some(item => item.id === entry.terminalId)) roomTerminals.delete(entry.conversationId);
+    }
+    const before = JSON.stringify([...agentStates]);
+    agentStates = next;
+    if (JSON.stringify([...agentStates]) !== before) sync();
+  }
+
   return {
     sync,
     toggle,
     openProjectTerminal,
+    openRemoteTerminal,
+    showTerminal,
+    setAgents,
+    // The terminal on screen, if the drawer is open.
+    visibleTerminal() { return shownRoom ? { roomId: shownRoom, terminalId: activeTerminal.get(shownRoom) || null } : null; },
     // Forget a project's Git status after its folder changes, so the next sync checks again.
     invalidate(folder) { if (folder) repoStatus.delete(folder); else repoStatus.clear(); },
     focus: focusActive,

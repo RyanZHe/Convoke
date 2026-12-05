@@ -1,0 +1,10 @@
+{
+  "id": "kanban",
+  "name": "Kanban board",
+  "version": "1.0.0",
+  "description": "A board of cards for each project or chat. Send a card to the message box as a task for an agent.",
+  "author": "Convoke examples",
+  "panels": [{ "id": "board", "title": "Board", "entry": "panel.html" }],
+  "permissions": ["conversation", "composer", "storage", "notify"],
+  "events": ["context"]
+}

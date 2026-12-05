@@ -7,7 +7,7 @@ const MAX_VISIBLE_MESSAGES = 100;
 // a conversation's capabilities while a phone is connected.
 export function mobileChatRoom(data, id) {
   const room = data.conversations.find(item => item.id === id);
-  if (!room || room.archivedAt || room.project || room.goal || room.research || room.loopSchedule) return null;
+  if (!room || room.archivedAt || room.project || room.remote || room.goal || room.research || room.loopSchedule) return null;
   if (data.projectTasks?.some(task => task.conversationId === id)) return null;
   const latest = data.messages.findLast(item => item.conversationId === id && item.senderId === 'you');
   if ((latest?.mode ?? latest?.requestOptions?.mode ?? 'ask') !== 'ask') return null;
@@ -45,4 +45,33 @@ export function mobileSnapshot(data, id, operation, busy) {
   const liveText = agent?.activity?.entries?.filter(entry => entry.kind === 'text' && typeof entry.text === 'string')
     .map(entry => entry.text).join('\n\n').slice(0, 64000) || '';
   return { title: room.title, messages: messages.reverse(), liveText, busy };
+}
+
+export function mobileProjectRoom(data, id, projectPath) {
+  const room = data.conversations.find(item => item.id === id);
+  return room?.project?.path === projectPath && projectPath && !room.archivedAt ? room : null;
+}
+
+export function mobileProjectSnapshot(data, id, scope, operation, busy) {
+  const room = mobileProjectRoom(data, id, scope.projectPath);
+  if (!room) return null;
+  const canControl = scope.mode === 'control';
+  const agents = (operation?.agents || []).map(agent => ({
+    name: agent.runtimeName || agent.runtimeId,
+    phase: agent.phase,
+    status: agent.approvals?.length ? 'Awaiting approval' : agent.status || 'Working',
+  }));
+  const pending = (operation?.agents || []).flatMap(agent => (agent.approvals || []).map(approval => ({
+    id: approval.id, title: canControl ? String(approval.title || 'Approval needed').slice(0, 200) : 'Approval needed', agent: agent.runtimeName || agent.runtimeId,
+    ...(canControl ? { detail: String(approval.detail || '').slice(0, 3000), options: approval.options.map(({ optionId, label }) => ({ optionId, label })) } : {}),
+  })));
+  const latestReply = data.messages.findLast(message => message.conversationId === id && (message.senderId?.startsWith('local:') || message.kind === 'error'));
+  const messages = canControl ? activeMessages(data.messages.filter(message => message.conversationId === id)).filter(message => message.kind === 'message'
+    && (message.senderId === 'you' || message.senderId?.startsWith('local:'))).slice(-20).map(message => ({
+      id: message.id, role: message.senderId === 'you' ? 'user' : 'assistant', text: String(message.body || '').slice(0, 4000),
+    })) : [];
+  return {
+    title: room.title, messages, busy, canSend: canControl, mode: scope.mode,
+    projectRun: { mode: operation?.mode || null, agents, pending, latestReplyAt: latestReply?.createdAt || null, failed: latestReply?.kind === 'error' },
+  };
 }

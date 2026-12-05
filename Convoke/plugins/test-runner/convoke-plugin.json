@@ -1,0 +1,11 @@
+{
+  "id": "test-runner",
+  "name": "Test runner",
+  "version": "1.0.0",
+  "description": "Runs your test command in the project folder, optionally after each agent run, and sends failures to the message box.",
+  "author": "Convoke examples",
+  "panels": [{ "id": "tests", "title": "Tests", "entry": "panel.html" }],
+  "permissions": ["conversation", "composer", "storage", "commands", "attention"],
+  "events": ["context", "run-finished"],
+  "background": true
+}

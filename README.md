@@ -52,16 +52,21 @@ Attach a local folder to a conversation, or clone a repository from inside Convo
 
 To compare implementations, attach a Git repository root and select **Use worktrees** in **Compare**. Give agents the same task, such as “Fix the failing parser test and explain the edge case.” Each starts from the same committed revision in a separate worktree. Open **Git diff → Compare diffs** to inspect the patches. **Merge this one** stages your chosen patch for review when the original checkout is clean and still at the starting revision.
 
+To work on a dev box or server, add it in **Settings → Remote machines**, then choose **Remote (SSH)** in a conversation's project folder dialog. Convoke uses your OpenSSH client, SSH config, keys, and agent. It shows the remote branch and changed files, opens SSH terminals in the folder, and can start Claude Code, Codex, OpenCode, Gemini CLI, or Aider there with your message as the task. Chat replies, worktrees, and **Compare** stay on your computer.
+
 ## Keep work moving
 
 - **Goals** keep one objective active across Ask turns. Try `/goal --budget 20000 Fix the failing parser test and run the parser suite`. Use `/goal` to check progress or `/goal pause` to pause. Token budgets are checked between turns.
-- **Task loops** give a second agent a review pass. With Codex selected, try `/loop --reviewer claude Draft a release checklist with an owner and a completion check for each step`. The worker can revise its answer for up to three attempts. Add `--every 30m` to schedule a recurring loop while Convoke is running, and use `/loop --unschedule` to end the schedule.
+- **Task loops** give a second agent a review pass. With Codex selected, try `/loop --reviewer claude Draft a release checklist with an owner and a completion check for each step`. The worker can revise its answer for up to three attempts. Add `--every 30m` for a recurring loop, or manage cron tasks, reminders, and existing loops in **Settings → Scheduled tasks**.
 - **Attention inbox** collects approval requests and finished or blocked work across conversations. Open it with the header bell or `Alt+I`. Optional desktop avatars also signal when an agent needs you.
+- **Terminal agents** such as Claude Code or Codex, started in a Convoke terminal (`Ctrl+J`), show whether they are working, waiting for an answer, or done. Waiting and finished agents also appear in the Attention inbox.
+- **React previews** run `jsx` and `tsx` code blocks as interactive components in the sandboxed **Preview** tab.
+- **Plugins** add your own panels to the right side, such as the bundled Kanban board and test runner. Panels run sandboxed with the permissions you grant. [Plugin guide](Convoke/docs/PLUGINS.md)
 - **Usage** shows reported tokens, provider limits, and costs where available. Parallel modes forecast quota impact before you send. API-equivalent cost estimates can differ from your subscription bill.
 
 ![Sample usage dashboard showing 30 days of processed tokens broken down by Codex, Claude Code, and Antigravity.](docs/readme/usage.png)
 
-## Local data and phone access
+## Local data, phone access, and team mode
 
 Conversation history and settings live on your computer. Requests and any context needed for a turn go to the providers you use. The desktop backend listens on a private loopback port with a per-launch token.
 
@@ -70,7 +75,11 @@ Conversation history and settings live on your computer. Requests and any contex
 | Windows | `%APPDATA%\Convoke` |
 | macOS | `~/Library/Application Support/Convoke` |
 
-Existing installations may keep using a profile named `Teammates`. To move saved chats, close the app and copy `state.json` into the destination profile. For phone access, pair a phone with a conversation through **Settings → Phone access** on the same private network. To serve it over HTTPS, set `CONVOKE_MOBILE_TLS_CERT` and `CONVOKE_MOBILE_TLS_KEY` to a certificate your phone trusts. Without them, sharing uses unencrypted local HTTP, and Convoke asks you to confirm that you trust the network first. Keep the development server bound to loopback.
+Existing installations may keep using a profile named `Teammates`. To move saved chats, choose **Settings → Background runtime → Stop runtime and quit** before copying `state.json` into the destination profile. Closing the window alone keeps the runtime active.
+
+Pair a phone through **Settings → Phone access** on the same private network. Read-only project monitoring supports local HTTP with explicit consent. Project replies and approvals require HTTPS, configured with `CONVOKE_MOBILE_TLS_CERT` and `CONVOKE_MOBILE_TLS_KEY` for a certificate the phone trusts. Keep the development server bound to loopback.
+
+To work with other people, start sharing in **Settings → Team** and send each person a one-time invite link. They join from a browser on the same network and keep their name across visits. Choose **Team access** in a conversation's menu to let the team read it, let members post, or let members also ask its agents. Asking agents requires HTTPS, configured with `CONVOKE_TEAM_TLS_CERT` and `CONVOKE_TEAM_TLS_KEY`. Grant agent access only to people you trust with the host agent’s permissions, which can include reading files outside the project. You manage approvals, settings, and member removal. After switching between HTTP and HTTPS, issue a new sign-in link for each member.
 
 ## Development
 

@@ -21,7 +21,13 @@ import { installTerminalDrawer } from './terminal-drawer.js';
 import { installProjectPreview } from './project-preview.js';
 import { installPullRequests } from './pull-requests.js';
 import { installWorkspaceTools } from './workspace-tools.js';
+import { installSchedulesPanel } from './schedules-panel.js';
+import { installMemoryPanel } from './memory-panel.js';
+import { installPromptApps } from './prompt-apps-panel.js';
 import { installPhoneSharing } from './phone-sharing.js';
+import { installTeamSharing, teamAccessLabel } from './team-sharing.js';
+import { installPluginPanels } from './plugin-panels.js';
+import { installRemoteMachines, remoteLabel } from './remote-machines.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
@@ -48,6 +54,7 @@ function installWindowControls() {
   desktop.isMaximized().then(sync).catch(() => {});
 }
 installWindowControls();
+const teamSharing = globalThis.convokeNavigation ? installTeamSharing({ request, child, toast, copyText, confirmAction, getState: () => state, getRoom: id => state?.conversations?.find(item => item.id === id), onChange: () => render() }) : null;
 if (globalThis.convokeNavigation) {
   installPhoneSharing({ request, rooms: () => state?.conversations || [], currentRoom: () => room()?.id, copyText });
 }
@@ -69,6 +76,57 @@ const pullRequests = installPullRequests({
   toast,
 });
 const workspaceTools = installWorkspaceTools({ request, child, toast, getRoom: () => room() });
+const schedulePanel = installSchedulesPanel({ request, child, toast,
+  conversations: () => state?.conversations || [], agents: () => chatRuntimes.filter(runtime => runtime.enabled),
+});
+const memoryPanel = installMemoryPanel({ request, child, toast, conversations: () => state?.conversations || [] });
+const promptApps = installPromptApps({ request, child, toast, getRoom: () => room(), run: runPromptApp });
+const remoteMachines = installRemoteMachines({
+  request, child, toast, confirmAction,
+  getState: () => state,
+  getRoom: () => room(),
+  openTerminal: selected => terminalDrawer.openRemoteTerminal(selected),
+  // Text in the message box becomes the agent's first task; it is cleared once the terminal opens.
+  async startAgent(selected, agent) {
+    const draft = $('draft');
+    const task = selected.id === room()?.id ? draft.value.trim() : '';
+    const terminal = await terminalDrawer.openRemoteTerminal(selected, { agent, ...(task ? { prompt: task } : {}) });
+    if (terminal && task && draft.value.trim() === task) { draft.value = ''; saveDraft(); growComposer(); }
+  },
+  showDiff: (text, title) => openArtifact({ kind: 'text', code: text, title, filename: 'remote-changes.diff' }),
+  onFilterChange: () => { navStructureKey = ''; if (state) renderNavigation(); },
+});
+const pluginPanels = installPluginPanels({
+  request, child, toast, confirmAction, activeMessages,
+  getRoom: () => room(),
+  getState: () => state,
+  getAttention: () => latestAttention,
+  isRunning: id => Boolean(state?.operations?.some(op => op.conversationId === id)),
+  insertDraft(text) {
+    const draft = $('draft');
+    if (!state || auxiliaryHash() || !room() || draft.disabled) return false;
+    draft.value = draft.value.trim() ? `${draft.value.trimEnd()}\n\n${text}` : text;
+    saveDraft(); growComposer();
+    draft.focus();
+    return true;
+  },
+  openConversation(id) {
+    if (!state?.conversations?.some(item => item.id === id && !item.archivedAt)) throw new Error('That conversation is not available.');
+    if (auxiliaryHash()) location.hash = '';
+    setRoom(id);
+    return true;
+  },
+  registerTab: (...args) => registerInspectorTab(...args),
+  unregisterTab: name => unregisterInspectorTab(name),
+});
+if (globalThis.convokeBackground) {
+  $('backgroundSettings').hidden = false;
+  $('stopBackgroundRuntime').onclick = () => confirmAction('Stop the background runtime?', 'This stops active runs and terminals and ends phone sharing.', false, async () => {
+    try {
+      if (!await globalThis.convokeBackground.stop()) toast('The background runtime is unavailable.');
+    } catch (error) { toast(error.message, { tone: 'error' }); }
+  }, { confirmLabel: 'Stop and quit' });
+}
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
   readingPrefs = normalizeReadingPrefs(JSON.parse(localStorage.getItem('convoke-reading-prefs') || 'null'));
@@ -373,7 +431,8 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
 };
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 // Right panel views: workspace summary, project tasks, or the project folder's uncommitted Git changes.
-let preferredInspectorTab = ['workspace', 'tasks', 'research', 'diff'].includes(localStorage.getItem('convoke-inspector-tab'))
+const PLUGIN_TAB = /^plugin:[a-z][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,39}$/;
+let preferredInspectorTab = ['workspace', 'tasks', 'research', 'diff'].includes(localStorage.getItem('convoke-inspector-tab')) || PLUGIN_TAB.test(localStorage.getItem('convoke-inspector-tab') || '')
   ? localStorage.getItem('convoke-inspector-tab')
   : 'workspace';
 let inspectorTab = 'workspace';
@@ -420,12 +479,15 @@ function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvaila
   researchTab.hidden = !researchAvailable;
   liveTab.hidden = !liveAvailable;
   prTab.hidden = !prsAvailable;
-  if (!['preview', 'live', 'prs'].includes(inspectorTab) || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
+  const sticky = ['preview', 'live', 'prs'].includes(inspectorTab) || PLUGIN_TAB.test(inspectorTab);
+  if (!INSPECTOR_TABS[inspectorTab] || !sticky || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
     if (preferredInspectorTab === 'research' && researchAvailable) inspectorTab = 'research';
     else if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
     else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
+    else if (PLUGIN_TAB.test(preferredInspectorTab) && INSPECTOR_TABS[preferredInspectorTab]) inspectorTab = preferredInspectorTab;
     else inspectorTab = 'workspace';
   }
+  pluginTabShow.get(inspectorTab)?.();
   for (const [name, [id, view]] of Object.entries(INSPECTOR_TABS)) {
     const active = inspectorTab === name;
     $(id).setAttribute('aria-selected', String(active));
@@ -437,6 +499,7 @@ function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvaila
 function setInspectorTab(tab) {
   if (!inspectorTabs().includes(tab)) return;
   inspectorTab = tab;
+  pluginTabShow.get(tab)?.();
   livePreviewWiden = tab === 'live';
   if (!['preview', 'live', 'prs'].includes(tab)) {
     preferredInspectorTab = tab;
@@ -448,7 +511,8 @@ function setInspectorTab(tab) {
   if (tab === 'tasks') renderTasksInspectorView();
   if (tab === 'research') renderResearchViews();
 }
-for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
+function bindInspectorTab(name) {
+  const [id] = INSPECTOR_TABS[name];
   $(id).onclick = () => setInspectorTab(name);
   $(id).addEventListener('keydown', event => {
     if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
@@ -460,19 +524,74 @@ for (const [name, [id]] of Object.entries(INSPECTOR_TABS)) {
     $(INSPECTOR_TABS[next][0]).focus();
   });
 }
+for (const name of Object.keys(INSPECTOR_TABS)) bindInspectorTab(name);
+// Plugin panels add and remove their own tabs; `onShow` loads a panel the first time it opens.
+const pluginTabShow = new Map();
+function registerInspectorTab(name, tabId, viewId, onShow) {
+  if (!PLUGIN_TAB.test(name)) return;
+  INSPECTOR_TABS[name] = [tabId, viewId];
+  pluginTabShow.set(name, onShow);
+  bindInspectorTab(name);
+  if (state) syncDiff();
+}
+function unregisterInspectorTab(name) {
+  delete INSPECTOR_TABS[name];
+  pluginTabShow.delete(name);
+  if (inspectorTab === name) inspectorTab = 'workspace';
+  if (state) syncDiff();
+}
 // Artifact preview: a sandboxed frame renders HTML/SVG; text attachments open in code view.
 let artifact = null;
 let artifactFrame = null;
-const ARTIFACT_EXTENSIONS = { html: 'html', svg: 'svg', text: 'txt' };
+const ARTIFACT_EXTENSIONS = { html: 'html', svg: 'svg', text: 'txt', react: 'jsx' };
+const PREVIEW_TAILWIND_KEY = 'convoke-preview-tailwind';
+let reactBuild = 0;
 function artifactTitle(code, kind, explicitTitle) {
   if (explicitTitle) return explicitTitle;
+  if (kind === 'react') {
+    const name = code.match(/export\s+default\s+(?:function|class)\s+([A-Z][\w$]*)/)?.[1] || code.match(/export\s+default\s+([A-Z][\w$]*)\s*;?\s*$/m)?.[1] || (/\bfunction\s+App\b|\b(?:const|let)\s+App\s*=/.test(code) ? 'App' : '');
+    return name ? `${name} component` : 'React component';
+  }
   const title = kind === 'html' && code.match(/<title[^>]*>([^<]{1,120})<\/title>/i)?.[1]?.trim();
   return title || (kind === 'svg' ? 'SVG image' : kind === 'text' ? 'Text file' : 'HTML page');
+}
+function previewTailwind() { try { return localStorage.getItem(PREVIEW_TAILWIND_KEY) === '1'; } catch { return false; } }
+// React previews compile on the local server first; the frame then runs the built page.
+async function buildReactPreview(body, current) {
+  const build = ++reactBuild;
+  const status = child(body, 'p', 'preview-status', 'Building preview…');
+  status.setAttribute('role', 'status');
+  try {
+    const result = await request('/api/artifacts/react', { method: 'POST', body: JSON.stringify({ code: current.code, language: current.language || 'jsx', tailwind: previewTailwind() }) });
+    if (build !== reactBuild || artifact !== current || current.showCode) return;
+    current.html = result.html;
+    const missing = Array.isArray(result.missing) ? result.missing : [];
+    $('previewMissing').hidden = !missing.length;
+    $('previewMissing').textContent = missing.length ? `Not included in the preview, shown as outlined placeholders: ${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''}.` : '';
+    status.remove();
+    mountArtifactFrame(body);
+  } catch (error) {
+    if (build !== reactBuild || artifact !== current) return;
+    status.className = 'preview-status preview-error';
+    status.setAttribute('role', 'alert');
+    status.textContent = error.message;
+  }
+}
+function mountArtifactFrame(body) {
+  const frame = child(body, 'iframe', 'preview-frame');
+  frame.title = artifact.title;
+  frame.setAttribute('sandbox', 'allow-scripts allow-modals');
+  frame.setAttribute('referrerpolicy', 'no-referrer');
+  frame.src = '/artifact-frame';
+  artifactFrame = frame;
 }
 function renderArtifact() {
   const body = $('previewBody');
   body.replaceChildren();
   artifactFrame = null;
+  reactBuild++;
+  $('previewMissing').hidden = true;
+  $('previewTailwind').hidden = artifact?.kind !== 'react' || Boolean(artifact?.showCode);
   if (!artifact) return;
   const isText = artifact.kind === 'text';
   const modeSwitch = document.querySelector('.preview-mode');
@@ -481,25 +600,22 @@ function renderArtifact() {
   $('previewShowRender').setAttribute('aria-pressed', String(!artifact.showCode));
   $('previewShowCode').setAttribute('aria-pressed', String(artifact.showCode));
   $('previewReload').hidden = isText || artifact.showCode;
+  $('previewTailwind').setAttribute('aria-pressed', String(previewTailwind()));
   if (isText || artifact.showCode) {
     const pre = child(body, 'pre', 'preview-code');
     child(pre, 'code', '', artifact.code);
     return;
   }
-  const frame = child(body, 'iframe', 'preview-frame');
-  frame.title = artifact.title;
-  frame.setAttribute('sandbox', 'allow-scripts allow-modals');
-  frame.setAttribute('referrerpolicy', 'no-referrer');
-  frame.src = '/artifact-frame';
-  artifactFrame = frame;
+  if (artifact.kind === 'react') { void buildReactPreview(body, artifact); return; }
+  mountArtifactFrame(body);
 }
 window.addEventListener('message', event => {
   if (!artifact || !artifactFrame || event.source !== artifactFrame.contentWindow || !event.data?.convokeArtifactReady) return;
   // The frame has an opaque origin, so '*' is the only target that reaches it.
-  artifactFrame.contentWindow.postMessage({ html: artifactDocument(artifact.kind, artifact.code) }, '*');
+  artifactFrame.contentWindow.postMessage({ html: artifact.kind === 'react' ? artifact.html : artifactDocument(artifact.kind, artifact.code) }, '*');
 });
-function openArtifact({ kind, code, title, filename }) {
-  artifact = { kind, code, title: artifactTitle(code, kind, title), filename: filename || '', showCode: kind === 'text' };
+function openArtifact({ kind, code, title, filename, language }) {
+  artifact = { kind, code, language: language || '', title: artifactTitle(code, kind, title), filename: filename || '', showCode: kind === 'text' };
   previewWiden = true;
   $('inspectorTabPreview').hidden = false;
   setInspectorTab('preview');
@@ -522,12 +638,16 @@ function closeArtifact() {
 $('previewShowRender').onclick = () => { if (artifact && artifact.kind !== 'text') { artifact.showCode = false; renderArtifact(); } };
 $('previewShowCode').onclick = () => { if (artifact) { artifact.showCode = true; renderArtifact(); } };
 $('previewReload').onclick = () => renderArtifact();
+$('previewTailwind').onclick = () => {
+  try { localStorage.setItem(PREVIEW_TAILWIND_KEY, previewTailwind() ? '0' : '1'); } catch {}
+  renderArtifact();
+};
 $('previewClose').onclick = closeArtifact;
 $('previewCopy').onclick = async () => { if (artifact) toast(await copyText(artifact.code) ? 'Copied.' : 'Could not copy.'); };
 $('previewDownload').onclick = () => {
   if (!artifact) return;
   const name = artifact.filename || ((artifact.title.replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-').toLowerCase() || 'preview') + `.${ARTIFACT_EXTENSIONS[artifact.kind] || 'txt'}`);
-  downloadText(name, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : artifact.kind === 'html' ? 'text/html' : 'text/plain');
+  downloadText(name, artifact.code, artifact.kind === 'svg' ? 'image/svg+xml' : artifact.kind === 'html' ? 'text/html' : artifact.kind === 'react' ? 'text/javascript' : 'text/plain');
 };
 $('refreshDiff').onclick = () => loadDiff();
 function inspectorOpen() {
@@ -1910,6 +2030,12 @@ const AVATAR_ICONS = {
   model: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 12l8 9 8-9-8-9Z"/></svg>',
   system: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="7"/><path d="M12 9v3"/><path d="M12 15h.01"/></svg>',
 };
+function teammateAvatar(name) {
+  const initials = String(name).split(/\s+/).filter(Boolean).slice(0, 2).map(word => [...word][0]).join('').toUpperCase() || '?';
+  const node = elem('div', 'agent-avatar avatar-teammate', initials);
+  node.setAttribute('aria-hidden', 'true');
+  return node;
+}
 function createAvatar(id, fallbackText) {
   const company = agentCompany(id);
   const isYou = id === 'you';
@@ -2104,6 +2230,14 @@ function conversationNavButton(c, times = conversationActivityTimes()) {
   }
   const metadata = child(button, 'div', 'item-meta');
   child(metadata, 'span', 'item-name', c.title);
+  if (c.remote) {
+    const machine = child(metadata, 'span', 'nav-machine', remoteMachines.machineName(c.remote.machineId));
+    machine.title = `Remote folder on ${remoteMachines.machineName(c.remote.machineId)}: ${c.remote.path}`;
+  }
+  if (c.team) {
+    const shared = child(metadata, 'span', 'nav-team', 'Team');
+    shared.title = teamAccessLabel(c.team.access);
+  }
   syncNavTime(child(button, 'span', 'nav-time'), c, running, times);
   button.onclick = () => setRoom(c.id);
   return button;
@@ -2122,7 +2256,7 @@ function folderBadgeHue(name) {
 // Polling refreshes navigation often while an agent works. Rebuilding the whole list
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
 let navStructureKey = '';
-function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId })) {
+function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId }).filter(c => c.id === currentRoomId || remoteMachines.matches(c))) {
   const times = conversationActivityTimes();
   const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
   const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
@@ -2135,7 +2269,9 @@ function navigationStructureKey(conversations = filterConversations(state.conver
       return [folder.id, summary.open, summary.needsYou, summary.running];
     }),
     tasksHash: tasksFolderHash() || '',
-    rooms: active.map(c => [c.id, c.folderId || '', c.pinnedAt || '']),
+    rooms: active.map(c => [c.id, c.folderId || '', c.pinnedAt || '', c.remote?.machineId || '', c.team?.access || '']),
+    machineFilter: remoteMachines.filter,
+    machines: (state.machines || []).map(machine => [machine.id, machine.name]),
     archived: archived.map(c => [c.id, c.pinnedAt || '']),
     sort: conversationSort,
     search: conversationSearch,
@@ -2211,7 +2347,8 @@ function renderNavigation() {
   $('newChat').classList.toggle('active', onDraftScreen() && !auxiliaryHash());
   syncConversationSortControl();
   const times = conversationActivityTimes();
-  const conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId });
+  const conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId }).filter(c => c.id === currentRoomId || remoteMachines.matches(c));
+  remoteMachines.renderFilter();
   const searching = Boolean(conversationSearch.trim());
   const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
   const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
@@ -2757,10 +2894,10 @@ function renderMessages({ preserveScroll = true } = {}) {
       if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
       continue;
     }
-    const wrap = child(parent, 'article', `message ${msg.senderId === 'you' ? 'you' : ''} ${msg.kind || 'message'}`);
+    const wrap = child(parent, 'article', `message ${msg.senderId === 'you' ? 'you' : ''}${msg.member ? ' teammate' : ''} ${msg.kind || 'message'}`);
     wrap.dataset.messageId = msg.id;
     nextCache.set(msg.id, { signature, node: wrap });
-    wrap.append(createAvatar(msg.senderId));
+    wrap.append(msg.member ? teammateAvatar(teammateName(msg.member)) : createAvatar(msg.senderId));
     const inner = child(wrap, 'div', 'message-body');
     const heading = child(inner, 'div', 'message-top');
     const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
@@ -2846,7 +2983,8 @@ function renderMessages({ preserveScroll = true } = {}) {
       child(cont, 'span', '', ' →');
       cont.onclick = () => continueDiscussion();
     }
-    if (msg.senderId === 'you') {
+    // A teammate's post to people (not a request to agents) has no prompt actions.
+    if (msg.senderId === 'you' && !msg.teamNote) {
       const actions = child(inner, 'div', 'prompt-actions');
       for (const [action, label, title] of [
         ['edit', 'Edit prompt', 'Edit this prompt and resend using its original agent settings. The current conversation is saved as a separate chat.'],
@@ -3126,11 +3264,12 @@ function renderProject() {
   const selected = room(); if (!selected) return;
   const isBusy = roomBusy(selected.id);
   const project = selected.project;
+  const remote = selected.remote;
   $('newProjectChat').hidden = !project?.path || selected.draft;
   const chip = $('projectChip');
-  chip.textContent = project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
-  chip.className = `project-chip${project ? ` attached access-${projectMode(project)}` : ''}`;
-  chip.title = project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let an agent work inside a folder on this computer.';
+  chip.textContent = remote ? remoteLabel(remote, state.machines) : project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
+  chip.className = `project-chip${project ? ` attached access-${projectMode(project)}` : ''}${remote ? ' attached remote' : ''}`;
+  chip.title = remote ? `${remoteMachines.machineName(remote.machineId)}:${remote.path}\nRemote folder over SSH. Terminals and agents you start here run on that machine. Click to change.` : project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let an agent work inside a folder on this computer or on a remote machine.';
   $('worktreeOption').hidden = !project || currentMode === 'ask';
   $('useWorktrees').checked = worktreeMode();
   $('useWorktrees').disabled = currentMode === 'discuss' && (isBusy || discussionSaves.has(selected.id));
@@ -3141,6 +3280,10 @@ function renderProject() {
     tools.type = 'button';
     tools.disabled = Boolean(selected.archivedAt);
     tools.onclick = workspaceTools.openScope;
+  }
+  if (remote && !selected.draft) {
+    remoteMachines.renderRemotePanel(panel, selected, { busy: isBusy, change: openProjectDialog });
+    return;
   }
   if (!project) {
     child(panel, 'p', 'project-empty', 'No folder attached. Replies are conversation only.');
@@ -3174,19 +3317,38 @@ async function saveProject(project) {
 }
 let projectSource = 'local';
 function setProjectSource(source) {
-  projectSource = source === 'git' ? 'git' : 'local';
+  projectSource = ['git', 'remote'].includes(source) ? source : 'local';
   $('projectSourceLocal').setAttribute('aria-pressed', String(projectSource === 'local'));
   $('projectSourceGit').setAttribute('aria-pressed', String(projectSource === 'git'));
+  $('projectSourceRemote').setAttribute('aria-pressed', String(projectSource === 'remote'));
   $('projectLocalFields').hidden = projectSource !== 'local';
   $('projectGitFields').hidden = projectSource !== 'git';
+  $('projectRemoteFields').hidden = projectSource !== 'remote';
+  $('projectAccessLabel').hidden = $('projectPermissions').hidden = projectSource === 'remote';
   $('projectPath').required = projectSource === 'local';
   $('projectGitUrl').required = projectSource === 'git';
+  $('projectRemotePath').required = projectSource === 'remote';
+  if (projectSource === 'remote') {
+    const machines = state?.machines || [];
+    const select = $('projectMachine');
+    const current = room()?.remote?.machineId || select.value;
+    select.replaceChildren(...machines.map(machine => { const option = elem('option', '', machine.name); option.value = machine.id; return option; }));
+    if (machines.some(machine => machine.id === current)) select.value = current;
+    $('projectRemoteEmpty').hidden = machines.length > 0;
+    $('projectRemoteChoice').hidden = !machines.length;
+    $('saveProject').textContent = 'Connect';
+    $('saveProject').disabled = !machines.length;
+    return;
+  }
+  $('saveProject').disabled = false;
   const project = room()?.project;
   $('saveProject').textContent = projectSource === 'git' ? 'Clone & use' : project ? 'Save' : 'Use folder';
 }
 function openProjectDialog() {
   const project = room()?.project; if (roomBusy() || !room()) return;
+  const remote = room()?.remote;
   $('projectPath').value = project?.path || '';
+  $('projectRemotePath').value = remote?.path || '';
   $('projectGitUrl').value = '';
   $('projectGitBranch').value = '';
   const choices = $('projectPermissions');
@@ -3200,11 +3362,11 @@ function openProjectDialog() {
     const description = child(label, 'span');
     child(description, 'strong', '', name); child(description, 'small', '', help);
   }
-  $('browseProject').hidden = !state.capabilities.folderPicker;
-  $('detachProject').hidden = !project;
-  setProjectSource('local');
+  $('browseProject').hidden = !globalThis.convokeFiles && !state.capabilities.folderPicker;
+  $('detachProject').hidden = !project && !remote;
+  setProjectSource(remote ? 'remote' : 'local');
   $('projectDialog').showModal();
-  $('projectPath').focus();
+  (remote ? $('projectRemotePath') : $('projectPath')).focus();
 }
 $('projectChip').onclick = openProjectDialog;
 $('useWorktrees').onchange = () => {
@@ -3216,16 +3378,49 @@ $('useWorktrees').onchange = () => {
 $('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog').close();
 $('projectSourceLocal').onclick = () => { setProjectSource('local'); $('projectPath').focus(); };
 $('projectSourceGit').onclick = () => { setProjectSource('git'); $('projectGitUrl').focus(); };
+$('projectRemoteEmpty').querySelector('a').onclick = () => $('projectDialog').close();
+$('projectSourceRemote').onclick = () => { setProjectSource('remote'); (state?.machines?.length ? $('projectRemotePath') : $('projectSourceRemote')).focus(); };
+// Attaches a folder on a remote machine. On the new-chat screen this first creates the conversation.
+async function saveRemote(remote) {
+  let selected = room(); if (!selected || roomBusy(selected.id)) return false;
+  try {
+    if (selected.draft) {
+      const machine = state.machines.find(item => item.id === remote.machineId);
+      const folder = remote.path.replace(/\/+$/, '').split('/').pop() || remote.path;
+      const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title: `${folder} on ${machine?.name || remote.machineId}` }) });
+      try { await request(`/api/conversations/${created.id}/remote`, { method: 'PUT', body: JSON.stringify({ remote }) }); }
+      catch (error) { await request(`/api/conversations/${created.id}`, { method: 'DELETE' }).catch(() => {}); throw error; }
+      draftProject = null;
+      setRoom(created.id);
+    } else {
+      await request(`/api/conversations/${selected.id}/remote`, { method: 'PUT', body: JSON.stringify({ remote }) });
+    }
+    render();
+    return true;
+  } catch (error) { toast(error.message, { tone: 'error' }); render(); return false; }
+}
 $('browseProject').onclick = async () => {
   $('browseProject').disabled = true;
-  try { const picked = await request('/api/project/pick', { method: 'POST', body: '{}' }); if (picked.path) $('projectPath').value = picked.path; }
+  try {
+    const folder = globalThis.convokeFiles ? await globalThis.convokeFiles.pickFolder() : (await request('/api/project/pick', { method: 'POST', body: '{}' })).path;
+    if (folder) $('projectPath').value = folder;
+  }
   catch (error) { toast(error.message); }
   finally { $('browseProject').disabled = false; }
 };
-$('detachProject').onclick = async () => { if (await saveProject(null)) $('projectDialog').close(); };
+$('detachProject').onclick = async () => { if (await (room()?.remote ? saveRemote(null) : saveProject(null))) $('projectDialog').close(); };
 $('projectForm').addEventListener('submit', async event => {
   event.preventDefault();
   const access = document.querySelector('[name="projectAccess"]:checked')?.value || 'read';
+  if (projectSource === 'remote') {
+    const path = $('projectRemotePath').value.trim();
+    if (!path) { $('projectRemotePath').reportValidity(); return; }
+    $('saveProject').disabled = true;
+    $('saveProject').textContent = 'Connecting…';
+    try { if (await saveRemote({ machineId: $('projectMachine').value, path })) $('projectDialog').close(); }
+    finally { $('saveProject').disabled = false; $('saveProject').textContent = 'Connect'; }
+    return;
+  }
   if (projectSource === 'git') {
     const url = $('projectGitUrl').value.trim();
     const branch = $('projectGitBranch').value.trim();
@@ -3249,6 +3444,7 @@ function render() {
   else localStorage.removeItem('teammates-room');
   renderApprovals(); syncOperationState();
   renderNavigation(); renderPage(); renderTokenUsage(state, currentRoomId);
+  pluginPanels.update();
   $('roomActionsButton').hidden = !selected || selected.draft;
   $('roomActionsButton').disabled = conversationMutation;
   if (!selected || selected.draft || conversationMutation) $('roomActionsMenu').hidePopover();
@@ -3278,11 +3474,11 @@ function render() {
     renderQueueTray();
     renderReplyBanner();
     syncThreadFindVisibility();
-    terminalDrawer.sync();
+    terminalDrawer.setAgents(state?.terminalAgents); terminalDrawer.sync();
     return;
   }
   renderModes(); renderInspector(); renderMessages(); renderLinkedTaskBanner(); renderResearchViews();
-  terminalDrawer.sync();
+  terminalDrawer.setAgents(state?.terminalAgents); terminalDrawer.sync();
   renderQueueTray();
   renderReplyBanner();
   syncSendButton();
@@ -3342,6 +3538,8 @@ function syncConversationContextMenu() {
   if (!selected || conversationMutation) { menu.hidePopover(); return; }
   $('contextRenameRoom').disabled = conversationMutation;
   $('contextRegenerateTitle').disabled = !titleRegenerable(selected);
+  $('contextTeamRoom').hidden = !teamSharing;
+  $('contextTeamRoom').disabled = conversationMutation || Boolean(selected.archivedAt);
   $('contextPinRoom').textContent = selected.pinnedAt ? 'Unpin' : 'Pin';
   $('contextPinRoom').disabled = conversationMutation;
   $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
@@ -3386,6 +3584,11 @@ $('contextPinRoom').onclick = () => {
   const selected = contextConversation();
   closeConversationContextMenu();
   pinConversation(selected);
+};
+$('contextTeamRoom').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  if (selected && !selected.draft) teamSharing?.editRoom(selected);
 };
 $('contextArchiveRoom').onclick = () => {
   const selected = contextConversation();
@@ -3629,6 +3832,8 @@ function scheduleSseFrame(fullState = false) {
     sseDiscussionChanged = false;
     if (!state) return;
     syncAttention({ notify: true });
+    pluginPanels.update();
+    teamSharing?.update();
     renderApprovals();
     syncOperationState();
     syncSendButton();
@@ -3684,6 +3889,17 @@ function connectEvents() {
         lastChatUpdateAt = Date.now();
         scheduleSseFrame(false);
         syncFallbackPoll();
+      }
+    } catch {}
+  });
+  eventSource.addEventListener('terminal-agents', event => {
+    if (!state) return;
+    try {
+      const data = JSON.parse(event.data);
+      if (Array.isArray(data?.terminalAgents)) {
+        state.terminalAgents = data.terminalAgents;
+        terminalDrawer.setAgents(state.terminalAgents);
+        syncAttention({ notify: true });
       }
     } catch {}
   });
@@ -3939,7 +4155,13 @@ function openConversationFromInbox(item, { openDiff = false, continueDiscuss = f
   try { $('attentionInbox')?.hidePopover(); } catch {}
   if (!item?.conversationId || !state?.conversations?.some(c => c.id === item.conversationId)) return;
   setRoom(item.conversationId);
-  if (openDiff) {
+  if (item.kind === 'team_message') dismissAttentionKey(item.key);
+  if (item.terminalId) {
+    void terminalDrawer.showTerminal(item.conversationId, item.terminalId).then(shown => {
+      if (!shown) toast('That terminal has closed.', { tone: 'error' });
+      else if (item.kind === 'terminal_done') dismissAttentionKey(item.key);
+    });
+  } else if (openDiff) {
     if (rightCollapsed()) document.getElementById('toggleInfo')?.click();
     setInspectorTab('diff');
   } else if (continueDiscuss) {
@@ -4029,14 +4251,21 @@ function renderAttentionInboxList() {
           contBtn.type = 'button';
           contBtn.onclick = () => openConversationFromInbox(item, { continueDiscuss: true });
         }
+        if (item.terminalId) {
+          const terminalBtn = child(actions, 'button', item.kind === 'terminal_blocked' ? 'approval-allow' : 'secondary-button', item.kind === 'terminal_blocked' ? 'Answer in terminal' : 'Open terminal');
+          terminalBtn.type = 'button';
+          terminalBtn.onclick = () => openConversationFromInbox(item);
+        }
         if (item.openDiff) {
           const diffBtn = child(actions, 'button', 'approval-allow', 'Review diff');
           diffBtn.type = 'button';
           diffBtn.onclick = () => openConversationFromInbox(item, { openDiff: true });
         }
-        const openBtn = child(actions, 'button', 'secondary-button attention-open-btn', 'Open');
-        openBtn.type = 'button';
-        openBtn.onclick = () => openConversationFromInbox(item);
+        if (!item.terminalId) {
+          const openBtn = child(actions, 'button', 'secondary-button attention-open-btn', 'Open');
+          openBtn.type = 'button';
+          openBtn.onclick = () => openConversationFromInbox(item);
+        }
         if (item.dismissible) {
           const dismissBtn = child(actions, 'button', 'icon-button attention-dismiss-btn', '×');
           dismissBtn.type = 'button';
@@ -4054,9 +4283,11 @@ function renderAttentionInboxList() {
   const runningSummary = $('attentionRunningSummary');
   if (runningSummary) {
     const n = latestAttention.runningCount;
-    runningSummary.textContent = n > 0
-      ? `${n} chat${n === 1 ? '' : 's'} running in the background`
-      : 'No active background runs';
+    const working = latestAttention.terminalWorking || 0;
+    const parts = [];
+    if (n > 0) parts.push(`${n} chat${n === 1 ? '' : 's'} running in the background`);
+    if (working > 0) parts.push(`${working} terminal agent${working === 1 ? '' : 's'} working`);
+    runningSummary.textContent = parts.join(' · ') || 'No active background runs';
   }
 }
 
@@ -4068,6 +4299,7 @@ function syncAttention({ notify = true } = {}) {
   // Detect any operations that finished since the last snapshot.
   let attentionChanged = false;
   const completed = detectCompletedRuns(prevOperationsSnapshot, state);
+  for (const done of completed) pluginPanels.emit('run-finished', { conversationId: done.conversationId, mode: done.mode, agentName: done.agentName, runtimeId: done.runtimeId, failed: done.failed, snippet: done.snippet, finishedAt: done.finishedAt });
   for (const done of completed) {
     if (done.failed || done.discussPaused) continue;
     const key = finishedAttentionKey(done.conversationId, done);
@@ -4106,6 +4338,14 @@ function syncAttention({ notify = true } = {}) {
   if (attentionChanged) persistAttentionInbox();
 
   latestAttention = deriveAttentionItems({ state, dismissedKeys: dismissedAttention, finishedRooms });
+  // A finished terminal agent you are looking at is already read.
+  const shownTerminal = focused && activeRoom ? terminalDrawer.visibleTerminal() : null;
+  const seenTerminal = shownTerminal && latestAttention.items.find(item => item.kind === 'terminal_done' && item.terminalId === shownTerminal.terminalId && item.conversationId === shownTerminal.roomId);
+  if (seenTerminal) {
+    dismissedAttention.add(seenTerminal.key);
+    saveDismissedAttention();
+    latestAttention = deriveAttentionItems({ state, dismissedKeys: dismissedAttention, finishedRooms });
+  }
 
   if (!attentionSeeded) {
     for (const item of latestAttention.items) notifiedAttentionKeys.add(item.key);
@@ -4785,6 +5025,32 @@ function runLabelFor(mode, working, targetRoom, runtimeId) {
   if (mode === 'discuss') return 'Starting the discussion…';
   return `Waiting for ${chatRuntimeNames[activeRuntime] || 'a local agent'}…`;
 }
+async function runPromptApp({ body, mode, preset, roomId, templateSkills }) {
+  const selected = room();
+  if (selected?.id !== roomId || selected.archivedAt || roomBusy(roomId)) return toast('Choose an idle, unarchived conversation to run the template.');
+  const working = mode === 'ask' && Boolean(selected.project?.path);
+  const modelPreset = preset == null ? null : resolveModelPresets(chatRuntimes, chatModels, { project: working })[preset];
+  if (preset != null && !modelPreset) return toast('The template’s model preset is unavailable for this conversation.', { tone: 'error' });
+  const { runtimeId = 'auto', model = '', effort = '' } = modelPreset || {};
+  const payload = { body, mode, runtimeId, model, effort, templateSkills };
+  if (mode === 'fusion' && modelPreset) payload.pinSynthesis = true;
+  if (mode === 'compare') {
+    const enabled = chatRuntimes.filter(runtime => runtime.enabled).map(runtime => runtime.id);
+    const preferred = compareAgentIds();
+    const participants = preferred.length >= 2 ? preferred.filter(id => enabled.includes(id)) : enabled;
+    payload.compareRuntimeIds = [...new Set([...participants, ...(modelPreset ? [runtimeId] : [])])];
+    if (payload.compareRuntimeIds.length < 2) return toast('Enable at least two agents to run a Compare template.');
+    if (modelPreset) {
+      payload.compareModels = { [runtimeId]: model };
+      payload.compareEfforts = { [runtimeId]: effort };
+    }
+  }
+  try {
+    if (selected.draft) { await createFromDraft(body); render(); }
+    const id = room().id;
+    await runPromptRequest(id, `/api/conversations/${encodeURIComponent(id)}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId) });
+  } catch (error) { toast(error.message, { tone: 'error' }); }
+}
 async function dispatchQueuedItem(conversationId, item) {
   const targetRoom = state?.conversations?.find(c => c.id === conversationId);
   if (!targetRoom || targetRoom.archivedAt) return;
@@ -5349,7 +5615,7 @@ $('toggleInfo').onclick = () => {
 };
 function renderPage() {
   const settings = location.hash === '#settings';
-  if (settings) void workspaceTools.loadCatalog();
+  if (settings) { void workspaceTools.loadCatalog(); void schedulePanel.load(); void memoryPanel.load(); void promptApps.load(); }
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
   const tasksFolderId = tasksFolderHash();
@@ -5868,7 +6134,7 @@ $('avatarExpressions').addEventListener('change', event => saveAvatarSettings({ 
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
-window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { loadAvatarSettings(); syncNotificationSettingsUI(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { void pluginPanels.refresh(); void remoteMachines.refresh(); loadAvatarSettings(); syncNotificationSettingsUI(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 
 // Project Tasks state (must initialize before the top-level await & initial render below)
 let selectedProjectTaskId = null;
@@ -5935,6 +6201,8 @@ try {
   currentMode = defaultMode();
   connectEvents();
   installAttentionFromServer(state.attentionInbox);
+  void pluginPanels.refresh();
+  void remoteMachines.refresh();
   syncAttention({ notify: false });
   render();
   migrateLocalStars();
@@ -6297,8 +6565,12 @@ function quoteToComposer(text) {
   if (!composerQuotes.includes(text)) setComposerQuotes([...composerQuotes, text]);
   input.focus();
 }
+function teammateName(member) {
+  return state?.team?.members?.find(item => item.id === member.id)?.name || member.name || 'Teammate';
+}
 function senderName(msg) {
   const runtimeName = chatRuntimeNames[msg.runtimeId] || msg.runtimeName;
+  if (msg.senderId === 'you' && msg.member) return teammateName(msg.member);
   return msg.senderId === 'you' ? 'You' : msg.senderId === 'fusion' ? 'Synthesis' : msg.senderId.startsWith('local:') ? chatRuntimeNames[msg.senderId.slice(6)] || msg.senderId.slice(6) : msg.senderId.startsWith('model:') ? msg.senderId.replace('model:', '') : runtimeName || (msg.senderId === 'system' ? 'System' : msg.senderId);
 }
 async function setStarred(id, starred) {

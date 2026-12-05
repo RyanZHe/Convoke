@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Kanban board</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="bar">
+    <div>
+      <h1>Board</h1>
+      <p id="scope" class="muted">Open a conversation to see its board.</p>
+    </div>
+  </header>
+  <form id="addForm" class="add">
+    <label class="sr-only" for="newCard">New card</label>
+    <input id="newCard" maxlength="200" placeholder="Add a card" autocomplete="off" disabled>
+    <button type="submit" disabled>Add</button>
+  </form>
+  <main id="board" class="board" aria-live="polite"></main>
+  <script src="panel.js"></script>
+</body>
+</html>

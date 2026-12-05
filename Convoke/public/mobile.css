@@ -45,3 +45,7 @@ button { min-height: 44px; padding: .4rem .9rem; border: 0; border-radius: .65re
 button:disabled { background: #35322d; color: #b4afa6; }
 :focus-visible { outline: 2px solid #e69579; outline-offset: 2px; }
 #feedback { color: #efb3a8; font-size: .875rem; margin: 0 0 .6rem; }
+#composer[hidden], #projectStatus[hidden] { display: none; }
+#projectSummary { white-space: pre-line; }
+#projectApprovals article { margin: 10px 0; }
+#projectApprovals button { margin: 4px 4px 0 0; }

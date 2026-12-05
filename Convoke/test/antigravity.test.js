@@ -366,8 +366,8 @@ test('ACP turn deadline pauses while a permission request waits for the user', a
       if (m.method === 'session/prompt') { prompt = m; emit({id:90,method:'session/request_permission',params:{toolCall:{kind:'search',title:'search_web'},options:[{kind:'allow_once',optionId:'allow'}]}}); }
       else if (m.id === 90) emit({id:prompt.id,result:{stopReason:'end_turn',answer:m.result.outcome.optionId}});
     });`);
-  const rpc = openAcp({ executablePath: process.execPath, cwd: root, env: process.env, timeoutMs: 300, spawnImpl: (fileName, args, options) => spawn(process.execPath, [file], options),
-    onPermission: () => new Promise(resolve => setTimeout(() => resolve({ outcome: { outcome: 'selected', optionId: 'allow' } }), 600)) });
+  const rpc = openAcp({ executablePath: process.execPath, cwd: root, env: process.env, timeoutMs: 1000, spawnImpl: (fileName, args, options) => spawn(process.execPath, [file], options),
+    onPermission: () => new Promise(resolve => setTimeout(() => resolve({ outcome: { outcome: 'selected', optionId: 'allow' } }), 2000)) });
   try { assert.equal((await rpc.request('session/prompt', {})).answer, 'allow'); }
   finally { await rpc.close(); }
 }));

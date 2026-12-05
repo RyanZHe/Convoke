@@ -137,8 +137,8 @@ function transcript(messages, history) {
   let size = 0;
   for (const message of messages.slice(-TRANSCRIPT_MESSAGES).reverse()) {
     const target = message.replyToMessageId ? history.find(item => item.id === message.replyToMessageId) : null;
-    const replyTag = target ? ` (replying to ${senderName(target.senderId)}: "${clipExcerpt(target.body, 80)}")` : '';
-    const line = `${senderName(message.senderId)}${replyTag}: ${[message.body, attachmentNote(message)].filter(Boolean).join('\n')}${formatReactions(message.reactions)}`;
+    const replyTag = target ? ` (replying to ${target.member?.name || senderName(target.senderId)}: "${clipExcerpt(target.body, 80)}")` : '';
+    const line = `${message.member?.name ? `${message.member.name} (teammate)` : senderName(message.senderId)}${replyTag}: ${[message.body, attachmentNote(message)].filter(Boolean).join('\n')}${formatReactions(message.reactions)}`;
     if (lines.length && size + line.length > TRANSCRIPT_CHARACTERS) break;
     lines.unshift(line); size += line.length;
   }

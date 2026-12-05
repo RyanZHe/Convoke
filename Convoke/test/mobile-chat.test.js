@@ -39,7 +39,7 @@ test('only the authenticated desktop can enable a native text chat for its phone
   const status = await (await desktop('/api/mobile')).json();
   assert.equal(status.active, false);
   assert.ok(Array.isArray(status.addresses));
-  for (const key of ['project', 'goal', 'research', 'loopSchedule', 'archivedAt']) {
+  for (const key of ['project', 'remote', 'goal', 'research', 'loopSchedule', 'archivedAt']) {
     room[key] = {};
     assert.match((await (await start()).json()).error, /Choose an unarchived Ask chat/);
     delete room[key];

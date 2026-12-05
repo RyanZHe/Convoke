@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#1b1a18">
+  <meta name="referrer" content="no-referrer">
+  <title>Convoke team</title>
+  <link rel="stylesheet" href="/team.css">
+  <script type="module" src="/team.js"></script>
+</head>
+<body>
+  <section id="join" hidden>
+    <div class="card">
+      <div class="brand"><span aria-hidden="true">✳</span> Convoke team</div>
+      <h1 id="joinTitle">Join the team</h1>
+      <p id="joinHint">Choose the name other people and agents will see.</p>
+      <form id="joinForm">
+        <label for="joinName">Your name</label>
+        <input id="joinName" maxlength="40" autocomplete="nickname" required>
+        <button type="submit" id="joinButton">Join</button>
+      </form>
+      <p id="joinError" role="alert" hidden></p>
+    </div>
+  </section>
+  <section id="signedOut" hidden>
+    <div class="card">
+      <div class="brand"><span aria-hidden="true">✳</span> Convoke team</div>
+      <h1>Not signed in</h1>
+      <p id="signedOutText">Open an invite link from the host to join.</p>
+    </div>
+  </section>
+  <main id="app" hidden>
+    <aside id="sidebar" aria-label="Shared rooms">
+      <div class="brand"><span aria-hidden="true">✳</span> Convoke team</div>
+      <p id="whoami"></p>
+      <h2>Rooms</h2>
+      <nav id="rooms"></nav>
+      <p id="noRooms" hidden>The host has not shared any rooms yet.</p>
+      <h2>People</h2>
+      <ul id="people"></ul>
+    </aside>
+    <section id="room" aria-live="off">
+      <header>
+        <button type="button" id="showRooms" aria-label="Show rooms">☰</button>
+        <div class="heading">
+          <h1 id="roomTitle">Choose a room</h1>
+          <p id="roomMeta"></p>
+        </div>
+        <span id="connection" role="status">Connecting…</span>
+      </header>
+      <div id="thread" tabindex="0" aria-label="Conversation">
+        <p id="hint">Pick a shared room to read and join the conversation.</p>
+        <div id="messages"></div>
+        <div id="live"></div>
+      </div>
+      <footer>
+        <p id="feedback" role="alert" hidden></p>
+        <form id="composer" hidden>
+          <textarea id="draft" rows="2" maxlength="20000" aria-label="Message" placeholder="Message the room…" autocomplete="off"></textarea>
+          <div class="actions">
+            <button type="submit" id="send" class="secondary" title="Post to the people in this room">Post</button>
+            <button type="button" id="ask" title="Post and ask the room's agents to reply">Ask agents</button>
+          </div>
+        </form>
+        <p id="readOnly" hidden></p>
+      </footer>
+    </section>
+  </main>
+</body>
+</html>

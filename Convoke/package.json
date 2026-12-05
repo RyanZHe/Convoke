@@ -4,13 +4,15 @@
   "type": "module",
   "private": true,
   "license": "MIT",
-  "main": "desktop/main.js",
+  "main": "desktop/entry.js",
   "description": "Local workspace for agent chats, comparisons, and project work",
   "scripts": {
     "start": "electron .",
     "start:web": "node src/server.js",
+    "convoke": "node src/cli.js",
     "test": "node --test test/*.test.js",
     "test:desktop": "electron . --smoke-test",
+    "test:runtime": "electron . --smoke-runtime",
     "pack": "electron-builder --dir",
     "dist:win": "electron-builder --win nsis",
     "dist:mac": "electron-builder --mac dmg zip"
@@ -28,6 +30,7 @@
       "desktop/**",
       "src/**",
       "public/**",
+      "plugins/**",
       "package.json"
     ],
     "win": {
@@ -47,6 +50,8 @@
     },
     "asarUnpack": [
       "src/**",
+      "public/*.js",
+      "plugins/**",
       "node_modules/**"
     ]
   },
@@ -66,7 +71,11 @@
     "katex": "^0.19.1",
     "marked": "^18.1.3",
     "mermaid": "^12.3.0",
-    "qrcode-generator": "2.0.4"
+    "qrcode-generator": "2.0.4",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "sucrase": "3.35.1",
+    "zod": "^4.6.7"
   },
   "overrides": {
     "@electron/asar": "^4.3.4",

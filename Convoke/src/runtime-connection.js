@@ -1,0 +1,47 @@
+import { readFile } from 'node:fs/promises';
+import { createHmac, randomBytes } from 'node:crypto';
+import { request } from 'node:http';
+import path from 'node:path';
+
+export const runtimeFile = directory => path.join(directory, 'runtime.json');
+export const browserPassword = token => createHmac('sha256', token).update('convoke/browser-login').digest('hex');
+export const runtimeProof = (token, port, pid, challenge) =>
+  createHmac('sha256', token).update(`convoke/runtime/1/${port}/${pid}/${challenge}`).digest('hex');
+
+export async function readRuntime(directory) {
+  try {
+    const result = JSON.parse(await readFile(runtimeFile(directory), 'utf8'));
+    const url = URL.parse(result.url);
+    if (url?.hostname !== '127.0.0.1' || url?.protocol !== 'http:' || url.origin !== result.url || !/^\d+$/.test(url.port) ||
+      !/^[a-f0-9]{64}$/.test(result.token) || !Number.isInteger(result.pid) || result.protocol !== 1) return null;
+    // A stale descriptor can point at a recycled port. Authenticate the listener before sending credentials.
+    const challenge = randomBytes(32).toString('hex');
+    const response = await fetch(result.url + '/api/runtime/identity', { headers: { 'X-Convoke-Challenge': challenge }, signal: AbortSignal.timeout(1200), redirect: 'error' });
+    await response.body?.cancel();
+    return response.status === 204 && response.headers.get('X-Convoke-Proof') === runtimeProof(result.token, url.port, result.pid, challenge) ? result : null;
+  } catch { return null; }
+}
+
+export function runtimeRequest(runtime, route, { method = 'GET', body, timeout = 10000, useSocket = false } = {}) {
+  return new Promise((resolve, reject) => {
+    const url = new URL(runtime.url);
+    const data = body === undefined ? undefined : JSON.stringify(body);
+    const transport = useSocket && runtime.socket ? { socketPath: runtime.socket } : { hostname: url.hostname, port: url.port };
+    const req = request({
+      ...transport, path: route, method,
+      headers: { Host: url.host, 'X-Convoke-Token': runtime.token, ...(data === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }) },
+      signal: AbortSignal.timeout(timeout),
+    }, async res => {
+      try {
+        res.setEncoding('utf8');
+        let text = '';
+        for await (const chunk of res) text += chunk;
+        const result = JSON.parse(text);
+        if (res.statusCode < 200 || res.statusCode >= 300) throw Object.assign(new Error(result.error || 'Local runtime request failed.'), { statusCode: res.statusCode });
+        resolve(result);
+      } catch (error) { reject(error); }
+    });
+    req.once('error', reject);
+    req.end(data);
+  });
+}

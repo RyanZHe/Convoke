@@ -1,6 +1,6 @@
 import qrcode from './vendor/qrcode.mjs';
 
-function drawPairingCode(canvas, url) {
+export function drawPairingCode(canvas, url) {
   const code = qrcode(0, 'M');
   code.addData(url);
   code.make();
@@ -25,6 +25,7 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   const addressSelect = el('phoneAddress');
   const link = el('phoneLink');
   const plaintext = el('phoneAllowPlaintext');
+  const mode = el('phoneMode');
   let revision = 0;
   let timer;
   let busy = false;
@@ -63,7 +64,9 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
       else if (data.pairingUrl) status = 'On the same Wi-Fi, scan the code to open “' + name + '”.';
       else status = 'The pairing link expired. Stop sharing and start again for a new code.';
     } else if (!addressSelect.value) status = 'Connect your PC to a private IPv4 network, then reopen this dialog.';
-    else if (!roomSelect.value) status = 'Create an Ask conversation without a project on the PC first.';
+    else if (!roomSelect.value) status = 'Choose a conversation that supports this access level.';
+    else if (mode.value === 'monitor') status = 'The phone can see run status and approval alerts.';
+    else if (mode.value === 'control') status = tls ? 'The phone can reply and answer project approvals until sharing ends.' : 'Set up HTTPS before enabling project replies and approvals.';
     else status = 'Phone messages use native Claude or Cursor with tools disabled.';
     el('phoneStatus').textContent = status;
     if (data.pairingUrl) {
@@ -74,7 +77,16 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   function syncStart() {
-    el('startPhoneSharing').disabled = busy || !addressSelect.value || !roomSelect.value || (!tls && !plaintext.checked);
+    el('startPhoneSharing').disabled = busy || !addressSelect.value || !roomSelect.value || (!tls && (mode.value === 'control' || !plaintext.checked));
+  }
+
+  function chooseRooms() {
+    const selected = roomSelect.value || currentRoom();
+    const available = rooms().filter(room => !room.archivedAt && (mode.value === 'chat'
+      ? !room.project && !room.remote && !room.goal && !room.research && !room.loopSchedule : room.project?.path));
+    roomSelect.replaceChildren(...available.map(room => new Option(room.title || 'Conversation', room.id)));
+    if (available.some(room => room.id === selected)) roomSelect.value = selected;
+    syncStart();
   }
 
   async function refresh() {
@@ -91,9 +103,8 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   function open() {
-    const available = rooms().filter(r => !r.archivedAt && !r.project && !r.goal && !r.research && !r.loopSchedule);
-    roomSelect.replaceChildren(...available.map(r => new Option(r.title || 'Conversation', r.id)));
-    if (available.some(r => r.id === currentRoom())) roomSelect.value = currentRoom();
+    mode.value = rooms().find(room => room.id === currentRoom())?.project ? 'monitor' : 'chat';
+    chooseRooms();
     plaintext.checked = false;
     clearCode();
     error();
@@ -121,7 +132,9 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   el('managePhoneSharing').onclick = el('openPhoneSharing').onclick = open;
-  el('startPhoneSharing').onclick = () => change('start', { conversationId: roomSelect.value, address: addressSelect.value, allowPlaintext: !tls && plaintext.checked });
+  el('startPhoneSharing').onclick = () => change('start', { conversationId: roomSelect.value, address: addressSelect.value, mode: mode.value, allowPlaintext: !tls && plaintext.checked });
+  mode.onchange = () => { chooseRooms(); void refresh(); };
+  roomSelect.onchange = addressSelect.onchange = syncStart;
   plaintext.onchange = syncStart;
   el('stopPhoneSharing').onclick = () => change('stop', {});
   el('copyPhoneLink').onclick = async () => {

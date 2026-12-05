@@ -7,7 +7,7 @@ const address = '127.0.0.1';
 const conversationId = 'room-1';
 const interfaces = () => [{ address, netmask: '255.255.255.255' }];
 
-async function fixture(t, options = {}) {
+async function fixture(t, options = {}, scope) {
   const sent = [];
   const state = { messages: [] };
   const lan = createMobileLan({
@@ -17,7 +17,7 @@ async function fixture(t, options = {}) {
     ...options,
   });
   t.after(() => lan.stop());
-  const { pairingUrl } = await lan.start({ address, conversationId, allowPlaintext: true });
+  const { pairingUrl } = await lan.start({ address, conversationId, allowPlaintext: true, scope });
   const url = new URL(pairingUrl);
   const token = new URLSearchParams(url.hash.slice(1)).get('token');
   function post(path, input, headers = {}) {
@@ -30,6 +30,18 @@ async function fixture(t, options = {}) {
   const pair = () => post('/mobile/pair', { token });
   return { lan, sent, state, url, post, pair };
 }
+
+test('monitors cannot send or approve, and project control requires TLS', async t => {
+  const scope = { mode: 'monitor', projectPath: '/repo' };
+  const { post, pair, sent } = await fixture(t, {}, scope);
+  const { sessionToken } = await (await pair()).json();
+  const headers = { Authorization: 'Bearer ' + sessionToken };
+  assert.equal((await post('/mobile/messages', { body: 'not allowed' }, headers)).status, 403);
+  assert.equal((await post('/mobile/approval', { id: 'id', optionId: 'allow' }, headers)).status, 403);
+  assert.deepEqual(sent, []);
+  const plain = createMobileLan({ interfaces, snapshot: () => ({ messages: [] }), send() {}, env: {} });
+  await assert.rejects(plain.start({ address, conversationId, scope: { ...scope, mode: 'control' }, allowPlaintext: true }), /require HTTPS/);
+});
 
 test('one phone redeems the link, sends text to the shared room and reads its snapshot', async t => {
   const { lan, sent, state, url, post, pair } = await fixture(t);

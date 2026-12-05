@@ -114,5 +114,7 @@ export function attachmentNote(message) {
 }
 export function transcriptLine(message) {
   const note = attachmentNote(message);
-  return `${message.senderId}: ${[message.body, note].filter(Boolean).join('\n')}`;
+  // Team members post as the user, under their own name.
+  const sender = message.member?.name ? `${message.member.name} (teammate)` : message.senderId;
+  return `${sender}: ${[message.body, note].filter(Boolean).join('\n')}`;
 }

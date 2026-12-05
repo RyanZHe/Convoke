@@ -14,6 +14,9 @@ import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { createDesktopAvatars } from './avatars.js';
 import { installProjectPreview } from './project-preview.js';
+import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
+import { runtimeRequest } from '../src/runtime-connection.js';
+import { verifyBackgroundRuntime } from './runtime-smoke.js';
 
 // A launcher can close its output pipes while Electron is still running.
 for (const stream of [process.stdout, process.stderr]) {
@@ -30,11 +33,17 @@ let window;
 let baseUrl;
 let desktopAvatars;
 let closing = false;
+let runtimeAvatars;
+let runtimeConnection;
 const integratedTitleBar = process.platform === 'win32';
 
+function isWorkspacePage(value) {
+  const url = URL.parse(value);
+  return url?.origin === baseUrl && (url.pathname === '/' || url.pathname === '/index.html');
+}
 function desktopWindow(event) {
-  const target = BrowserWindow.fromWebContents(event.sender);
-  return target && !target.isDestroyed() ? target : null;
+  return window && !window.isDestroyed() && event.sender === window.webContents &&
+    event.senderFrame === event.sender.mainFrame && isWorkspacePage(event.senderFrame.url) ? window : null;
 }
 ipcMain.on('desktop:minimize', event => desktopWindow(event)?.minimize());
 ipcMain.on('desktop:toggle-maximize', event => {
@@ -45,8 +54,20 @@ ipcMain.on('desktop:toggle-maximize', event => {
 });
 ipcMain.on('desktop:close', event => desktopWindow(event)?.close());
 ipcMain.handle('desktop:is-maximized', event => desktopWindow(event)?.isMaximized() ?? false);
-ipcMain.handle('desktop:notify', (_event, payload) => {
-  if (smokeTest || !Notification.isSupported() || !payload || typeof payload !== 'object') return false;
+async function pickProjectFolder() {
+  const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };
+  const picked = await (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options));
+  return picked.canceled ? null : picked.filePaths[0] || null;
+}
+ipcMain.handle('desktop:pick-folder', event => desktopWindow(event) ? pickProjectFolder() : null);
+ipcMain.handle('desktop:stop-runtime', async event => {
+  if (!runtimeConnection || !desktopWindow(event)) return false;
+  await runtimeRequest(runtimeConnection, '/api/runtime/stop', { method: 'POST', body: {} });
+  app.quit();
+  return true;
+});
+ipcMain.handle('desktop:notify', (event, payload) => {
+  if (!desktopWindow(event) || smokeTest || !Notification.isSupported() || !payload || typeof payload !== 'object') return false;
   const title = typeof payload.title === 'string' ? payload.title.trim().slice(0, 120) : '';
   const body = typeof payload.body === 'string' ? payload.body.trim().slice(0, 240) : '';
   const conversationId = typeof payload.conversationId === 'string' && /^[\w-]{1,120}$/.test(payload.conversationId) ? payload.conversationId : null;
@@ -94,7 +115,7 @@ async function openWindow() {
     return { action: 'deny' };
   });
   window.webContents.on('will-navigate', event => {
-    if (URL.parse(event.url)?.origin !== baseUrl) event.preventDefault();
+    if (!isWorkspacePage(event.url)) event.preventDefault();
   });
   window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
   window.once('ready-to-show', () => {
@@ -445,6 +466,26 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (iframe?.getAttribute('sandbox') !== 'allow-scripts allow-modals') throw new Error('Preview frame is not sandboxed');
       document.getElementById('previewShowCode').click();
       if (!document.querySelector('#previewBody pre')?.textContent.includes('<h1>Hello</h1>')) throw new Error('Code view missing');
+      // A React component compiles locally and runs interactively in the same sandbox.
+      const reactResult = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('React preview did not run: ' + document.getElementById('previewBody').textContent)), 15000);
+        addEventListener('message', function listen(event) {
+          const reactFrame = document.querySelector('#previewBody iframe');
+          if (!reactFrame || event.source !== reactFrame.contentWindow || typeof event.data?.reactCount !== 'number') return;
+          removeEventListener('message', listen);
+          clearTimeout(timer);
+          resolve(event.data);
+        });
+      });
+      const reactAction = reply.querySelectorAll('.preview-action')[1];
+      if (!reactAction) throw new Error('JSX block has no preview');
+      reactAction.click();
+      const react = await reactResult;
+      if (react.reactCount !== 2 || !react.placeholder || !react.text.includes('Clicked 2')) throw new Error('React preview was not interactive: ' + JSON.stringify(react));
+      if (document.getElementById('previewTitle').textContent !== 'Counter component') throw new Error('React preview title: ' + document.getElementById('previewTitle').textContent);
+      if (document.getElementById('previewMissing').hidden || !document.getElementById('previewMissing').textContent.includes('lucide-react')) throw new Error('Packages missing from the React preview were not listed');
+      if (document.getElementById('previewTailwind').hidden) throw new Error('Tailwind toggle missing for React previews');
+      if (document.querySelector('#previewBody iframe')?.getAttribute('sandbox') !== 'allow-scripts allow-modals') throw new Error('React preview frame is not sandboxed');
       document.getElementById('previewClose').click();
       if (!tab.hidden || tab.getAttribute('aria-selected') === 'true') throw new Error('Preview tab did not close');
       if (innerWidth >= 1300 && panelWidth() >= 560) throw new Error('Right panel stayed widened after closing the preview');
@@ -460,6 +501,97 @@ Also \(x_i^2\) and \[y = x + 1\].
       await frame();
     })()`);
     console.log('Code highlighting, table sorting and sandboxed preview checks passed');
+    const pluginOutcome = await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.querySelector('[data-room-id="smoke-room"]').click();
+      await frame();
+      const deadline = Date.now() + 15000;
+      let tab;
+      while (!(tab = document.getElementById('inspectorTabPlugin-smoke-panel-main')) && Date.now() < deadline) await frame();
+      if (!tab) throw new Error('Plugin tab missing');
+      if (document.querySelector('.shell').classList.contains('right-collapsed')) document.getElementById('toggleInfo').click();
+      tab.click();
+      await frame();
+      const view = document.getElementById('inspectorPlugin-smoke-panel-main');
+      const iframe = view.querySelector('iframe');
+      if (view.hidden || tab.getAttribute('aria-selected') !== 'true' || !iframe || iframe.getAttribute('sandbox') !== 'allow-scripts allow-forms allow-modals allow-downloads') throw new Error('Plugin panel did not open sandboxed');
+      const draft = document.getElementById('draft');
+      while (!draft.value.includes('smoke plugin') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+      const value = draft.value;
+      draft.value = '';
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      document.getElementById('inspectorTabWorkspace').click();
+      await frame();
+      return value;
+    })()`);
+    if (pluginOutcome !== 'smoke plugin Smoke room visits=1 api=blocked commands=denied origin=null') throw new Error('Plugin panel bridge failed: ' + JSON.stringify(pluginOutcome));
+    console.log('Plugin panels loaded sandboxed, used the bridge, and were refused access they lacked');
+    const teamLink = await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const json = async (url, options = {}) => {
+        const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await response.json();
+        if (!response.ok) throw new Error(url + ': ' + body.error);
+        return body;
+      };
+      if (document.getElementById('teamSettings').hidden) throw new Error('Team settings are hidden on the desktop');
+      if (!document.getElementById('contextTeamRoom')) throw new Error('Team access menu item missing');
+      await json('/api/conversations/smoke-room/team', { method: 'PUT', body: JSON.stringify({ access: 'chat' }) });
+      const deadline = Date.now() + 5000;
+      while (!document.querySelector('[data-room-id="smoke-room"] .nav-team') && Date.now() < deadline) await frame();
+      if (!document.querySelector('[data-room-id="smoke-room"] .nav-team')) throw new Error('Shared room badge missing');
+      const team = await json('/api/team');
+      await json('/api/team/start', { method: 'POST', body: JSON.stringify({ address: team.addresses[0], allowPlaintext: true }) });
+      return (await json('/api/team/invites', { method: 'POST', body: JSON.stringify({ name: 'Smoke Teammate', role: 'member' }) })).link;
+    })()`);
+    const guest = new BrowserWindow({ show: false, width: 900, height: 700, webPreferences: { partition: 'convoke-team-smoke', sandbox: true, contextIsolation: true } });
+    let teamView;
+    try {
+      await guest.loadURL(teamLink);
+      teamView = await guest.webContents.executeJavaScript(`(async () => {
+        const wait = async (test, label) => {
+          const deadline = Date.now() + 10000;
+          while (!test()) { if (Date.now() > deadline) throw new Error('Timed out waiting for ' + label); await new Promise(resolve => setTimeout(resolve, 50)); }
+        };
+        await wait(() => !document.getElementById('join').hidden, 'the join form');
+        document.getElementById('joinButton').click();
+        await wait(() => !document.getElementById('app').hidden && document.querySelector('#rooms button'), 'the room list');
+        if (location.hash) throw new Error('The invite code stayed in the address bar');
+        document.querySelector('#rooms button').click();
+        await wait(() => document.getElementById('roomTitle').textContent === 'Smoke room' && !document.getElementById('composer').hidden, 'the room and its composer');
+        const draft = document.getElementById('draft');
+        draft.value = 'Hello from the smoke teammate';
+        draft.dispatchEvent(new Event('input', { bubbles: true }));
+        await wait(() => !document.getElementById('send').disabled, 'the Post button');
+        document.getElementById('send').click();
+        await wait(() => [...document.querySelectorAll('#messages article.me p')].some(p => p.textContent === 'Hello from the smoke teammate'), 'the posted message');
+        return { who: document.getElementById('whoami').textContent, askHidden: document.getElementById('ask').hidden, people: document.getElementById('people').textContent, stored: Boolean(localStorage.getItem('convoke-team-token')) };
+      })()`);
+    } finally { guest.destroy(); }
+    if (teamView.who !== 'Signed in as Smoke Teammate' || !teamView.askHidden || !teamView.stored || !teamView.people.includes('Smoke Teammate (you)')) throw new Error('Team page state was wrong: ' + JSON.stringify(teamView));
+    await window.webContents.executeJavaScript(`(async () => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const json = async (url, options = {}) => {
+        const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await response.json();
+        if (!response.ok) throw new Error(url + ': ' + body.error);
+        return body;
+      };
+      document.querySelector('[data-room-id="smoke-room"]').click();
+      const deadline = Date.now() + 5000;
+      const posted = () => [...document.querySelectorAll('#messages article.message.teammate')].find(node => node.querySelector('.message-name')?.textContent === 'Smoke Teammate');
+      while (!posted() && Date.now() < deadline) await frame();
+      const node = posted();
+      if (!node) throw new Error('The host did not see the teammate message');
+      if (node.querySelector('[aria-label="Edit prompt"], [aria-label="Retry"], [aria-label="Delete turn"]')) throw new Error('A teammate post offered prompt actions');
+      if (node.querySelector('.avatar-teammate')?.textContent !== 'ST') throw new Error('Teammate initials missing');
+      const team = await json('/api/team');
+      for (const member of team.members) await json('/api/team/members/' + member.id, { method: 'DELETE' });
+      await json('/api/team/stop', { method: 'POST' });
+      await json('/api/conversations/smoke-room/team', { method: 'PUT', body: JSON.stringify({ access: null }) });
+      while (document.querySelector('[data-room-id="smoke-room"] .nav-team') && Date.now() < deadline + 5000) await frame();
+    })()`);
+    console.log('Team mode: a teammate joined from an invite, posted under their name, and the host saw it');
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
       await window.webContents.executeJavaScript(`(async () => {
@@ -1194,6 +1326,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       })()`);
       if (toggled) throw new Error('Maximize button ' + toggled);
     }
+    await verifyBackgroundRuntime(terminalRepo);
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
   }
@@ -1202,7 +1335,10 @@ Also \(x_i^2\) and \[y = x + 1\].
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => showMain());
+  app.on('second-instance', () => {
+    if (window) showMain();
+    else if (baseUrl) void openWindow().catch(fail);
+  });
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.convoke.workspace');
     const dataDir = smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-${process.pid}`) : app.getPath('userData');
@@ -1223,7 +1359,7 @@ if (!app.requestSingleInstanceLock()) {
       ];
       fixture.data.messages = [
         { id: 'smoke-artifact-prompt', conversationId: 'smoke-artifacts', senderId: 'you', body: 'Make a page', mode: 'ask', createdAt: '2020-01-01T00:00:00.000Z' },
-        { id: 'smoke-artifact-reply', conversationId: 'smoke-artifacts', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'smoke-artifact-prompt', body: 'Here:\n\n[Example](https://example.com/convoke?from=chat#links)\n\n```html\n<title>Smoke page</title><h1>Hello</h1>\n```', createdAt: '2020-01-01T00:00:01.000Z' },
+        { id: 'smoke-artifact-reply', conversationId: 'smoke-artifacts', senderId: 'local:claude', runtimeId: 'claude', replyToId: 'smoke-artifact-prompt', body: 'Here:\n\n[Example](https://example.com/convoke?from=chat#links)\n\n```html\n<title>Smoke page</title><h1>Hello</h1>\n```\n\n```jsx\nimport React, { useState, useEffect } from "react";\nimport { Check } from "lucide-react";\nexport default function Counter() {\n  const [count, setCount] = useState(0);\n  useEffect(() => {\n    if (count < 2) document.querySelector("button").click();\n    else parent.postMessage({ reactCount: count, placeholder: Boolean(document.querySelector("[data-convoke-placeholder]")), text: document.body.textContent }, "*");\n  }, [count]);\n  return <button onClick={() => setCount(c => c + 1)}><Check />Clicked {count}</button>;\n}\n```', createdAt: '2020-01-01T00:00:01.000Z' },
       ];
       for (let day = 0; day < 30; day++) {
         if (![1, 2, 9, 10, 18, 24, 25, 27, 29].includes(day)) continue;
@@ -1232,10 +1368,36 @@ if (!app.requestSingleInstanceLock()) {
           recordTokenUsage(fixture.data, { model, usage: { input_tokens: input, cached_input_tokens: Math.round(input * .85), output_tokens: Math.round(input * .02) } }, { runtimeId, conversationId: day % 2 ? 'smoke-room' : 'smoke-chat', createdAt: new Date(Date.now() - (29 - day) * 86400000).toISOString() });
         }
       }
+      // A plugin that exercises the panel bridge: context, storage, the composer, and refused access.
+      const smokePlugin = path.join(dataDir, 'plugins', 'smoke-panel');
+      await mkdir(smokePlugin, { recursive: true });
+      await writeFile(path.join(smokePlugin, 'convoke-plugin.json'), JSON.stringify({ id: 'smoke-panel', name: 'Smoke panel', panels: [{ id: 'main', title: 'Smoke', entry: 'panel.html' }], permissions: ['conversation', 'composer', 'storage'] }));
+      await writeFile(path.join(smokePlugin, 'panel.html'), '<!doctype html><html><head><meta charset="utf-8"><title>Smoke</title></head><body><p>Smoke panel</p><script src="panel.js"></script></body></html>');
+      await writeFile(path.join(smokePlugin, 'panel.js'), [
+        '(async function () {',
+        '  try {',
+        '    var context = await convoke.getContext();',
+        '    await convoke.storage.set("visits", 1);',
+        '    var visits = await convoke.storage.get("visits");',
+        '    var api = await fetch("/api/state").then(function () { return "reached"; }, function () { return "blocked"; });',
+        '    var commands = await convoke.runCommand("echo hi").then(function () { return "ran"; }, function (error) { return /permission/.test(error.message) ? "denied" : error.message; });',
+        '    await convoke.insertDraft("smoke plugin " + (context.conversation && context.conversation.title) + " visits=" + visits + " api=" + api + " commands=" + commands + " origin=" + window.origin);',
+        '  } catch (error) { convoke.insertDraft("smoke plugin error " + error.message); }',
+        '})();',
+      ].join('\n'));
+      fixture.data.pluginSettings = { 'smoke-panel': { enabled: true, permissions: ['conversation', 'composer', 'storage'], network: [] } };
       fixture.save();
     }
-    const accessToken = randomBytes(32).toString('hex');
-    server = createApp({ desktopAvatars: true, env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
+    let accessToken;
+    if (!smokeTest) {
+      const runtime = await attachRuntime(app, dataDir);
+      runtimeConnection = runtime;
+      accessToken = runtime.token;
+      baseUrl = runtime.url;
+      runtimeAvatars = await runtimeAvatarClient(runtime);
+    } else {
+      accessToken = randomBytes(32).toString('hex');
+      server = createApp({ desktopAvatars: true, env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
       // The renderer is sandboxed and has no file access, so the native folder dialog is opened from here.
       pickFolderImpl: async () => {
         const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };
@@ -1244,6 +1406,8 @@ if (!app.requestSingleInstanceLock()) {
       },
       decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
       ...(smokeTest ? {
+        // Team sharing listens on loopback in the smoke test, so no firewall prompt appears.
+        teamInterfacesImpl: () => [{ address: '127.0.0.1', netmask: '255.255.255.255' }],
         ghImpl: async (_cwd, args) => {
           const repo = 'https://github.com/example/smoke';
           if (args[0] === 'repo') return JSON.stringify({ defaultBranchRef: { name: 'main' }, url: repo });
@@ -1284,6 +1448,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     baseUrl = `http://127.0.0.1:${server.address().port}`;
+    }
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${baseUrl}/*`] }, (details, callback) => {
       callback({ requestHeaders: { ...details.requestHeaders, 'X-Convoke-Token': accessToken } });
     });
@@ -1294,7 +1459,7 @@ if (!app.requestSingleInstanceLock()) {
       { role: 'editMenu' },
       { label: 'View', submenu: [{ role: 'reload' }, { role: 'resetZoom' }, { role: 'zoomIn' }, { role: 'zoomOut' }, { role: 'togglefullscreen' }] },
     ]));
-    desktopAvatars = createDesktopAvatars({ server, baseUrl, openMain: showMain, show: !smokeTest });
+    desktopAvatars = createDesktopAvatars({ server: runtimeAvatars || server, baseUrl, openMain: showMain, show: !smokeTest });
     await openWindow();
     app.on('activate', () => { if (!BrowserWindow.getAllWindows().length) openWindow().catch(fail); });
   }).catch(fail);
@@ -1308,6 +1473,7 @@ function fail(error) {
 }
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.on('before-quit', event => {
+  runtimeAvatars?.dispose();
   if (!server || closing) return;
   event.preventDefault();
   closing = true;

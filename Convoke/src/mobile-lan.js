@@ -73,7 +73,7 @@ async function readJson(req, limit) {
   fail(400);
 }
 
-export function createMobileLan({ snapshot, send, interfaces = privateInterfaces, env = process.env }) {
+export function createMobileLan({ snapshot, send, approve, interfaces = privateInterfaces, env = process.env }) {
   let current = null;
   const tlsConfigured = () => env.CONVOKE_MOBILE_TLS_CERT !== undefined || env.CONVOKE_MOBILE_TLS_KEY !== undefined;
 
@@ -83,6 +83,7 @@ export function createMobileLan({ snapshot, send, interfaces = privateInterfaces
     return {
       active, tlsConfigured: active ? run.tls : tlsConfigured(), paired: active && !!run.session, address: active ? run.nic.address : null,
       conversationId: active ? run.conversationId : null,
+      ...(active && run.scope ? { mode: run.scope.mode } : {}),
       pairingUrl: active && run.pair && Date.now() < run.deadline ? `${run.origin}/mobile#token=${run.pair}` : null,
       expiresAt: active ? new Date(run.deadline).toISOString() : null,
     };
@@ -119,7 +120,7 @@ export function createMobileLan({ snapshot, send, interfaces = privateInterfaces
 
   function sharedState(run) {
     if (run !== current || Date.now() >= run.deadline) fail(401);
-    const data = snapshot(run.conversationId);
+    const data = snapshot(run.conversationId, run.scope);
     if (data == null) {
       void stop();
       fail(403);
@@ -195,28 +196,38 @@ export function createMobileLan({ snapshot, send, interfaces = privateInterfaces
       return;
     }
     if (req.method === 'POST' && req.url === '/mobile/messages') {
+      if (run.scope?.mode === 'monitor') fail(403);
       const input = await readJson(req, 128 * 1024);
       if (typeof input.body !== 'string' || !input.body.trim() || input.body.length > 20_000 || Object.keys(input).length !== 1) fail(400);
       sharedState(run);
       if (run.sending) fail(409);
       run.sending = true;
       const isActive = () => current === run && !!run.session && Date.now() < run.deadline;
-      try { await send(run.conversationId, input.body.trim(), isActive); }
+      try { await send(run.conversationId, input.body.trim(), isActive, run.scope); }
       finally { run.sending = false; }
       return json(res, 202, { ok: true });
+    }
+    if (req.method === 'POST' && req.url === '/mobile/approval') {
+      if (run.scope?.mode !== 'control' || !run.tls) fail(403);
+      const { id, optionId } = await readJson(req, 4096);
+      if (typeof id !== 'string' || typeof optionId !== 'string') fail(400);
+      sharedState(run);
+      await approve(run.conversationId, id, optionId, run.scope);
+      return json(res, 200, { ok: true });
     }
     fail(404);
   }
 
-  async function start({ address, conversationId, allowPlaintext = false }) {
+  async function start({ address, conversationId, allowPlaintext = false, scope }) {
     if (current) throw new Error('Stop mobile sharing before starting it again.');
     const nic = interfaces().find(entry => entry.address === address);
     if (!nic) throw new Error('Choose a private IPv4 address on this PC.');
-    if (!conversationId || snapshot(conversationId) == null) throw new Error('Choose a conversation to share.');
+    if (!conversationId || snapshot(conversationId, scope) == null) throw new Error('Choose a conversation to share.');
     const tls = tlsConfigured();
     // Plain HTTP exposes the chat and session token to anyone watching the network, so it needs explicit consent.
+    if (!tls && scope?.mode === 'control') throw new Error('Project replies and approvals require HTTPS phone sharing.');
     if (!tls && allowPlaintext !== true) throw new Error('Confirm unencrypted sharing, or set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY to use HTTPS.');
-    const run = { nic, conversationId, tls, streams: new Set(), stale: new WeakSet(), pair: randomBytes(32).toString('base64url') };
+    const run = { nic, conversationId, tls, scope, streams: new Set(), stale: new WeakSet(), pair: randomBytes(32).toString('base64url') };
     current = run;
     const handler = (req, res) => {
       handle(run, req, res).catch(error => {

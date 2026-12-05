@@ -19,9 +19,15 @@ export function codeLanguage(value = '') {
   return match ? match[1].toLowerCase() : '';
 }
 
-// Which code blocks open in the preview panel: full HTML documents or fragments, and SVG images.
+// JSX in a JavaScript or TypeScript block that uses React.
+const REACT_USE = /\bfrom\s+['"]react['"]|\brequire\(\s*['"]react['"]\s*\)|\bReact\.|\buse(?:State|Effect|Ref|Memo|Reducer)\s*\(/;
+const JSX_TAG = /(?:return|=>|=|\()\s*<(?:[A-Za-z][\w.]*|>)[\s/>]/;
+
+// Which code blocks open in the preview panel: full HTML documents or fragments, SVG images, and React components.
 export function artifactKind(language, code) {
   const text = String(code ?? '').trimStart();
+  if (['jsx', 'tsx'].includes(language)) return 'react';
+  if (['js', 'javascript', 'ts', 'typescript', 'react'].includes(language) && REACT_USE.test(text) && JSX_TAG.test(text)) return 'react';
   if (['html', 'htm', 'xhtml'].includes(language)) return 'html';
   if (language === 'svg' || (['xml', ''].includes(language) && /^(<\?xml[^>]*>\s*)?<svg[\s>]/i.test(text))) return 'svg';
   if (!language && /^<!doctype html/i.test(text)) return 'html';

@@ -166,7 +166,7 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
   room.project = { path: repo, access: 'edit' };
   const ids = ['codex', 'claude'];
   const runs = [];
-  const app = createApp({ store, env: {},
+  const app = createApp({ store, env: {}, backgroundRuntime: {},
     detectRuntimesImpl: async () => ({ runtimes: ids.map(id => ({ id, name: id, enabled: true, installed: true, executablePath: id })) }),
     discoverChatModelsImpl: async () => ({}),
     runLocalAgentImpl: async options => {
@@ -257,6 +257,20 @@ test('project comparison isolates edits, synthesizes actual diffs and applies th
     assert.equal(run.project.path, discussionTrees[run.runtime.id]);
     assert.equal(run.persistent, true);
   }
+  const { room: child } = await post('isolated-agent', { title: 'CLI candidate' });
+  const response = await fetch(url.replace('test-room/', child.id + '/messages'), {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mode: 'ask', worktrees: true, runtimeId: 'codex', body: 'Implement in isolation', background: true }),
+  });
+  assert.equal(response.status, 202);
+  const { turnId } = await response.json();
+  for (let i = 0; i < 60 && !store.data.messages.some(message => message.replyToId === turnId); i++) await new Promise(resolve => setTimeout(resolve, 30));
+  const worktree = store.data.conversations.find(item => item.id === child.id).worktrees?.[0];
+  assert.ok(worktree);
+  assert.equal(runs.at(-1).project.path, worktree.path);
+  assert.notEqual(worktree.path, repo);
+  assert.equal(fs.existsSync(path.join(repo, 'answer.txt')), false);
+  assert.equal(store.data.messages.find(message => message.replyToId === turnId)?.kind, 'message');
 });
 
 

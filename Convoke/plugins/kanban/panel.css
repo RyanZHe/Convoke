@@ -1,0 +1,14 @@
+.bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+h1 { margin: 0; font-size: 15px; }
+.add { display: flex; gap: 6px; margin: 12px 0; }
+.add input { flex: 1; min-width: 0; }
+.board { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.column { background: var(--convoke-surface-sunken); border: 1px solid var(--convoke-border); border-radius: 10px; padding: 8px; min-height: 90px; }
+.column.drop { outline: 2px dashed var(--convoke-accent); outline-offset: -3px; }
+.column h2 { display: flex; justify-content: space-between; margin: 2px 4px 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--convoke-text-secondary); }
+.card { background: var(--convoke-surface); border: 1px solid var(--convoke-border); border-radius: 8px; padding: 8px; margin-bottom: 6px; cursor: grab; }
+.card:focus-visible { outline: 2px solid var(--convoke-accent); outline-offset: 1px; }
+.card p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.card .actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.card button { font-size: 11px; padding: 2px 7px; }
+.empty { margin: 4px; font-size: 12px; color: var(--convoke-text-muted); }

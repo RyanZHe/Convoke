@@ -1,0 +1,19 @@
+/* Shared look for the example plugins. Convoke sets the --convoke-* tokens to match its theme. */
+:root {
+  --convoke-bg: #fbfaf7; --convoke-surface: #ffffff; --convoke-surface-sunken: #f3f1ec; --convoke-text: #2b2722;
+  --convoke-text-secondary: #5f5850; --convoke-text-muted: #847e74; --convoke-border: #e3ded5; --convoke-accent: #a54626;
+  --convoke-accent-text: #a54626; --convoke-success: #2f7a4b; --convoke-warning: #9a6416; --convoke-danger: #b42318;
+  --convoke-font: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light;
+}
+:root[data-convoke-theme="dark"] { color-scheme: dark; }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 14px; background: var(--convoke-bg); color: var(--convoke-text); font: 13px/1.45 var(--convoke-font); }
+.muted { margin: 2px 0 0; color: var(--convoke-text-muted); font-size: 12px; }
+input, textarea, select { font: inherit; color: inherit; background: var(--convoke-surface); border: 1px solid var(--convoke-border); border-radius: 7px; padding: 6px 8px; }
+button { font: inherit; color: var(--convoke-text); background: var(--convoke-surface); border: 1px solid var(--convoke-border); border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+button:hover:not(:disabled) { border-color: var(--convoke-accent); }
+button.primary { background: var(--convoke-accent); border-color: transparent; color: #fff; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid var(--convoke-accent); outline-offset: 1px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

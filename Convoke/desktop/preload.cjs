@@ -14,6 +14,14 @@ contextBridge.exposeInMainWorld('convokeNotifications', {
   notify(payload) { return ipcRenderer.invoke('desktop:notify', payload); },
 });
 
+contextBridge.exposeInMainWorld('convokeFiles', {
+  pickFolder() { return ipcRenderer.invoke('desktop:pick-folder'); },
+});
+
+contextBridge.exposeInMainWorld('convokeBackground', {
+  stop() { return ipcRenderer.invoke('desktop:stop-runtime'); },
+});
+
 if (process.platform === 'win32') {
   contextBridge.exposeInMainWorld('convokeDesktop', {
     minimize() { ipcRenderer.send('desktop:minimize'); },

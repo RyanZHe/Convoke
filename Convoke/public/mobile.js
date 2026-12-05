@@ -10,10 +10,13 @@ let retryTimer;
 let connected = false;
 let busy = false;
 let sending = false;
+let canSend = true;
+const approvalRequests = new Set();
 
 function syncComposer() {
-  draft.disabled = !session;
-  element('send').disabled = !connected || sending || busy || !draft.value.trim();
+  element('composer').hidden = !canSend;
+  draft.disabled = !session || !canSend;
+  element('send').disabled = !canSend || !connected || sending || busy || !draft.value.trim();
 }
 
 function connection(label, online = false) {
@@ -50,6 +53,8 @@ function requirePairing(hint) {
   element('title').textContent = 'Mobile chat';
   element('live').hidden = true;
   element('liveText').textContent = '';
+  element('projectStatus').hidden = true;
+  canSend = true;
   element('hint').textContent = hint;
   element('hint').hidden = false;
   feedback();
@@ -67,6 +72,54 @@ async function request(path, options = {}) {
     throw error;
   }
   return response;
+}
+
+function renderProjectStatus(summary) {
+  const panel = element('projectStatus');
+  panel.hidden = !summary;
+  if (!summary) return;
+  const latest = summary.latestReplyAt ? new Date(summary.latestReplyAt).toLocaleTimeString() : '';
+  const label = summary.mode ? 'Running ' + summary.mode
+    : latest ? (summary.failed ? 'Last reply failed at ' : 'Last reply finished at ') + latest : 'Waiting for a project run';
+  const agents = summary.agents.map(agent => agent.name + ' · ' + agent.status);
+  const text = [label, ...agents, summary.pending.length ? summary.pending.length + ' approval request(s)' : ''].filter(Boolean).join('\n');
+  if (element('projectSummary').textContent !== text) element('projectSummary').textContent = text;
+  const approvals = element('projectApprovals');
+  const signature = JSON.stringify(summary.pending);
+  if (approvals.dataset.signature === signature) return;
+  approvals.dataset.signature = signature;
+  approvals.replaceChildren();
+  for (const approval of summary.pending) {
+    const entry = document.createElement('article');
+    const subject = document.createElement('h2');
+    subject.textContent = approval.agent + ' · ' + approval.title;
+    entry.append(subject);
+    if (approval.detail) {
+      const detail = document.createElement('p');
+      detail.textContent = approval.detail;
+      entry.append(detail);
+    }
+    for (const option of approval.options || []) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = option.label;
+      button.onclick = async () => {
+        if (approvalRequests.has(approval.id)) return;
+        approvalRequests.add(approval.id);
+        for (const control of entry.querySelectorAll('button')) control.disabled = true;
+        feedback();
+        try {
+          await request('approval', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: approval.id, optionId: option.optionId }) });
+          feedback('Approval response sent.');
+        } catch (error) {
+          for (const control of entry.querySelectorAll('button')) control.disabled = false;
+          feedback(error.message);
+        } finally { approvalRequests.delete(approval.id); }
+      };
+      entry.append(button);
+    }
+    approvals.append(entry);
+  }
 }
 
 function renderSnapshot(snapshot) {
@@ -94,11 +147,13 @@ function renderSnapshot(snapshot) {
     if (!keep.has(id)) { row.remove(); rows.delete(id); }
   }
   busy = Boolean(snapshot.busy);
-  element('live').hidden = !busy;
+  canSend = snapshot.canSend !== false;
+  renderProjectStatus(snapshot.projectRun);
+  element('live').hidden = !busy || Boolean(snapshot.projectRun);
   const text = snapshot.liveText || 'Waiting for a response…';
   if (element('liveText').textContent !== text) element('liveText').textContent = text;
   element('hint').textContent = 'Send a message to start this conversation.';
-  element('hint').hidden = !!snapshot.messages.length || busy;
+  element('hint').hidden = Boolean(snapshot.projectRun) || !!snapshot.messages.length || busy;
   syncComposer();
   if (atBottom) thread.scrollTop = thread.scrollHeight;
 }
