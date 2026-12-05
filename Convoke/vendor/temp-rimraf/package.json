@@ -1,0 +1,8 @@
+{
+  "name": "rimraf",
+  "version": "2.7.1-convoke.0",
+  "description": "rimraf 2's callback and sync API on fs.rm, for the temp package used by electron-winstaller",
+  "private": true,
+  "main": "index.js",
+  "license": "MIT"
+}
