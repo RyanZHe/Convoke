@@ -100,8 +100,9 @@ const json = (base, url, init = {}) => fetch(base + url, { headers: { 'Content-T
 test('terminals only open for chats attached to a Git project', async t => {
   if (!hasGit) return t.skip('git not installed');
   const { spawnImpl } = fakePty();
-  const repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-repo-')));
-  const plain = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-plain-')));
+  // The native form also expands Windows short names, as project validation does.
+  const repo = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-repo-')));
+  const plain = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-terminal-plain-')));
   execFileSync('git', ['init', '-q', repo]);
   fs.mkdirSync(path.join(repo, 'sub'));
   try {

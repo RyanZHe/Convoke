@@ -86,7 +86,8 @@ test('repository names work against a real Git work tree', async t => {
 });
 
 test('attaching a repository files the conversation, and existing ones are backfilled once', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-repo-folders-'));
+  // Attached projects are stored resolved, and macOS and Windows temp paths may not be.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-repo-folders-')));
   const filename = path.join(dir, 'state.json');
   const store = new Store(filename);
   store.data = seededData();

@@ -151,7 +151,8 @@ test('diff API reads the conversation project, and layout saves a right panel wi
 
 test('project comparison isolates edits, synthesizes actual diffs and applies the reviewed candidate', async t => {
   if (!hasGit) return t.skip('git not installed');
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-review-api-'));
+  // Attached projects are stored resolved, and macOS and Windows temp paths may not be.
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-review-api-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const repo = path.join(dir, 'repo');
   fs.mkdirSync(repo);
