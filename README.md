@@ -1,6 +1,10 @@
-# Convoke
+<p align="center"><img src="Convoke/public/icons/convoke.png" width="64" height="64" alt=""></p>
+<h1 align="center">Convoke</h1>
 
-Convoke is a desktop workspace for using AI agents together. Ask one agent a question, compare independent answers, or bring several agents into the same discussion. When a question turns into code, attach a Git repository and compare the changes each agent makes in its own worktree.
+<p align="center">Ask several AI agents the same question, compare their answers, and try their code in separate Git worktrees.</p>
+<p align="center"><a href="#run-convoke">Run Convoke</a> · <a href="#connect-a-provider">Connect a provider</a> · <a href="#work-on-a-repository">Work on a repository</a></p>
+
+![Convoke in Compare mode. Codex outlines a staged database migration while Claude explains how to keep rollback possible.](docs/readme/compare.png)
 
 ## Run Convoke
 
@@ -54,6 +58,8 @@ To compare implementations, attach a Git repository root and select **Use worktr
 - **Task loops** give a second agent a review pass. With Codex selected, try `/loop --reviewer claude Draft a release checklist with an owner and a completion check for each step`. The worker can revise its answer for up to three attempts. Add `--every 30m` to schedule a recurring loop while Convoke is running, and use `/loop --unschedule` to end the schedule.
 - **Attention inbox** collects approval requests and finished or blocked work across conversations. Open it with the header bell or `Alt+I`. Optional desktop avatars also signal when an agent needs you.
 - **Usage** shows reported tokens, provider limits, and costs where available. Parallel modes forecast quota impact before you send. API-equivalent cost estimates can differ from your subscription bill.
+
+![Sample usage dashboard showing 30 days of processed tokens broken down by Codex, Claude Code, and Antigravity.](docs/readme/usage.png)
 
 ## Local data and phone access
 
