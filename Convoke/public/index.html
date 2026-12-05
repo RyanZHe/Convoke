@@ -24,7 +24,7 @@
       <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64 5.64 18.36"/></svg></span><span>Convoke</span></div>
       <button id="newChat" type="button" class="nav-item new-chat"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></span><span class="item-name">New chat</span></button>
       <button id="sidebarInboxButton" type="button" class="nav-item sidebar-inbox-alert" popovertarget="attentionInbox" aria-haspopup="dialog" aria-controls="attentionInbox" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span><span class="item-name">Needs attention</span><span id="sidebarInboxCount" class="sidebar-inbox-count">0</span></button>
-      <div class="side-section-head spaces"><span>CONVERSATIONS</span><div class="side-section-actions"><button id="conversationSortButton" type="button" class="icon-button" popovertarget="conversationSortMenu" aria-haspopup="menu" aria-controls="conversationSortMenu" title="Sort conversations" aria-label="Sort conversations"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></button><button id="addFolder" class="icon-button" title="New folder" aria-label="New folder"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg></button><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></button></div></div>
+      <div class="side-section-head spaces"><span>CONVERSATIONS</span><div class="side-section-actions"><button id="conversationSortButton" type="button" class="icon-button" popovertarget="conversationSortMenu" aria-haspopup="menu" aria-controls="conversationSortMenu" aria-expanded="false" title="Sort conversations" aria-label="Sort conversations"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></button><button id="addFolder" class="icon-button" title="New folder" aria-label="New folder"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg></button><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></button></div></div>
       <div class="conversation-search" role="search" aria-label="Conversations">
         <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
         <label for="conversationSearch" class="sr-only">Search conversation titles and messages</label>
@@ -73,241 +73,280 @@
         <p id="agentStatusScan" class="settings-help" role="status" aria-live="polite">Checking local installations…</p>
         <div class="runtime-notice">Codex, Cursor, and Antigravity sign in through Settings. Claude and OpenCode use their existing sign-ins. Installation status does not verify account access.</div>
         <div id="agentStatusCards" class="status-grid"></div>
-        <p class="settings-help">Refreshes every 30 seconds while this tab is open. <a href="#settings">Manage agents and executable paths →</a></p>
+        <p class="settings-help">Refreshes every 30 seconds while this tab is open. <a href="#settings/agents">Manage agents and executable paths →</a></p>
       </div>
     </main>
     <main class="settings-panel" id="settingsPage" hidden aria-labelledby="settingsTitle">
       <header class="chat-header"><button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button><div class="room-symbol" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg></div><div class="room-ident"><h1 id="settingsTitle">Settings</h1><span>Make this workspace yours</span></div><a href="#chat" class="secondary-button settings-back">Back to chat</a></header>
-      <section class="settings-content appearance-settings" aria-labelledby="appearanceTitle">
-        <div class="settings-section-title"><h2 id="appearanceTitle">Appearance</h2></div>
-        <div class="appearance-grid">
-          <label class="settings-field" for="themeSelector">Theme
-            <select id="themeSelector" aria-describedby="themeHelp">
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
-              <option value="system" selected>Follow system</option>
-            </select>
-          </label>
-          <label class="settings-field" for="readingWidthSelector">Reading width
-            <select id="readingWidthSelector">
-              <option value="standard" selected>Standard</option>
-              <option value="wide">Wide</option>
-            </select>
-          </label>
-          <label class="settings-field" for="fontSizeSelector">Chat text size
-            <select id="fontSizeSelector">
-              <option value="small">Compact</option>
-              <option value="medium" selected>Default</option>
-              <option value="large">Large</option>
-            </select>
-          </label>
-        </div>
-        <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
-      </section>
-      <section class="settings-content composer-settings" aria-labelledby="composerSettingsTitle">
-        <div class="settings-section-title">
-          <h2 id="composerSettingsTitle">Suggest next prompt</h2>
-          <label class="avatar-switch"><input id="suggestPromptEnabled" type="checkbox" role="switch" aria-describedby="suggestPromptHelp"><span id="suggestPromptState">Off</span></label>
-        </div>
-        <p id="suggestPromptHelp" class="settings-help">Show a predicted next message in the empty composer turn. Tab uses it. Each is an extra cached request on your plan.</p>
-      </section>
-      <section id="phoneSharingSettings" class="settings-content" aria-labelledby="phoneSharingTitle" hidden>
-        <div class="settings-section-title"><h2 id="phoneSharingTitle">Phone access</h2><button id="managePhoneSharing" type="button" class="secondary-button">Manage connection</button></div>
-        <p class="settings-help">Pair a phone on the same private network to chat from its browser.</p>
-      </section>
-      <section id="teamSettings" class="settings-content team-settings" aria-labelledby="teamSettingsTitle" hidden>
-        <div class="settings-section-title"><h2 id="teamSettingsTitle">Team</h2><span id="teamStatus" class="team-status" role="status"></span></div>
-        <p class="settings-help">Invite people on your network to shared conversations. Each person signs in once from their browser and keeps their name. You choose which conversations they see and whether they can post or ask agents. Approvals and settings stay with you.</p>
-        <div class="team-grid">
-          <label for="teamHostName">Your name in shared rooms</label>
-          <div class="team-row"><input id="teamHostName" maxlength="40" autocomplete="nickname"><button type="button" class="secondary-button" id="saveTeamHostName">Save</button></div>
-          <label for="teamAddress">PC network address</label>
-          <div class="team-row"><select id="teamAddress"></select><button type="button" class="send-button" id="startTeam">Start sharing</button><button type="button" class="secondary-button danger-button" id="stopTeam" hidden>Stop sharing</button></div>
-        </div>
-        <p id="teamTransport" class="settings-help"></p>
-        <label id="teamPlaintextOption" class="avatar-toggle" hidden><input id="teamAllowPlaintext" type="checkbox"> I trust this network. Share without encryption.</label>
-        <h3 class="team-subtitle">People</h3>
-        <div id="teamMembers" class="team-list"></div>
-        <form id="teamInviteForm" class="team-row team-invite">
-          <input id="teamInviteName" maxlength="40" placeholder="Name" aria-label="Name of the person to invite" required>
-          <select id="teamInviteRole" aria-label="Access"><option value="member">Member: post and ask agents where allowed</option><option value="viewer">Viewer: read only</option></select>
-          <button type="submit" class="secondary-button" id="teamInvite">Create invite</button>
-        </form>
-        <div id="teamInviteResult" class="team-invite-result" hidden>
-          <canvas id="teamInviteQr" aria-label="Scan to open the invite link"></canvas>
-          <div>
-            <label class="form-label" for="teamInviteLink" id="teamInviteLabel">One-time invite link</label>
-            <input id="teamInviteLink" type="text" readonly autocomplete="off" spellcheck="false">
-            <p class="settings-help">Send it privately. It works once and expires in 24 hours.</p>
-            <button type="button" class="secondary-button" id="copyTeamInvite">Copy link</button>
+      <div class="settings-layout">
+        <nav class="settings-nav" id="settingsNav" role="tablist" aria-label="Settings categories" aria-orientation="vertical">
+          <button type="button" role="tab" class="settings-nav-item" id="settingsTab-general" data-settings-tab="general" aria-controls="settingsPane-general" aria-selected="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>General</span></button>
+          <button type="button" role="tab" class="settings-nav-item" id="settingsTab-agents" data-settings-tab="agents" aria-controls="settingsPane-agents" aria-selected="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/></svg><span>Agents &amp; Routing</span></button>
+          <button type="button" role="tab" class="settings-nav-item" id="settingsTab-automation" data-settings-tab="automation" aria-controls="settingsPane-automation" aria-selected="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>Automation</span></button>
+          <button type="button" role="tab" class="settings-nav-item" id="settingsTab-extensions" data-settings-tab="extensions" aria-controls="settingsPane-extensions" aria-selected="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2 2 7l10 5 10-5-10-5Z"/><path d="m2 17 10 5 10-5"/><path d="m2 12 10 5 10-5"/></svg><span>Extensions</span></button>
+          <button type="button" role="tab" class="settings-nav-item" id="settingsTab-network" data-settings-tab="network" aria-controls="settingsPane-network" aria-selected="false"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></svg><span>Network &amp; Team</span></button>
+        </nav>
+        <div class="settings-body" id="settingsBody">
+          <div class="settings-pane" id="settingsPane-general" data-settings-pane="general" role="tabpanel" aria-labelledby="settingsTab-general">
+            <div class="settings-pane-header"><span class="settings-eyebrow">WORKSPACE / GENERAL</span><h2>General</h2><p>Appearance, composer defaults, alerts, and desktop behavior.</p></div>
+            <section class="settings-card appearance-settings" aria-labelledby="appearanceTitle">
+              <div class="settings-section-title"><h3 id="appearanceTitle">Appearance</h3></div>
+              <div class="appearance-grid">
+                <label class="settings-field" for="themeSelector">Theme
+                  <select id="themeSelector" aria-describedby="themeHelp">
+                    <option value="light">Light</option>
+                    <option value="dark">Dark</option>
+                    <option value="system" selected>Follow system</option>
+                  </select>
+                </label>
+                <label class="settings-field" for="readingWidthSelector">Reading width
+                  <select id="readingWidthSelector">
+                    <option value="standard" selected>Standard</option>
+                    <option value="wide">Wide</option>
+                  </select>
+                </label>
+                <label class="settings-field" for="fontSizeSelector">Chat text size
+                  <select id="fontSizeSelector">
+                    <option value="small">Compact</option>
+                    <option value="medium" selected>Default</option>
+                    <option value="large">Large</option>
+                  </select>
+                </label>
+              </div>
+              <p id="themeHelp" class="settings-help">Applies immediately and is saved on this device. Follow system matches your device appearance.</p>
+            </section>
+            <section class="settings-card composer-settings" aria-labelledby="composerSettingsTitle">
+              <div class="settings-section-title">
+                <h3 id="composerSettingsTitle">Suggest next prompt</h3>
+                <label class="avatar-switch"><input id="suggestPromptEnabled" type="checkbox" role="switch" aria-describedby="suggestPromptHelp"><span id="suggestPromptState">Off</span></label>
+              </div>
+              <p id="suggestPromptHelp" class="settings-help">Show a predicted next message in the empty composer turn. Tab uses it. Each is an extra cached request on your plan.</p>
+            </section>
+            <section class="settings-card task-agent-settings" aria-labelledby="taskAgentSettingsTitle">
+              <div class="settings-section-title"><h3 id="taskAgentSettingsTitle">Agent TODO updates</h3></div>
+              <label class="settings-field" for="taskAgentPolicySelector">When agents add, annotate, or finish project TODOs
+                <select id="taskAgentPolicySelector" aria-describedby="taskAgentPolicyHelp">
+                  <option value="hybrid" selected>Auto-add &amp; note, confirm Done (Recommended)</option>
+                  <option value="suggest">Suggest all updates (1-click confirm)</option>
+                  <option value="auto">Auto-apply all updates (with Undo)</option>
+                  <option value="off">Off (agents see TODOs read-only)</option>
+                </select>
+              </label>
+              <p id="taskAgentPolicyHelp" class="settings-help">Applies to live TODO tools (Claude &amp; Codex) and structured reply directives across all agents in folder chats. Every auto-applied change includes a 1-click Undo.</p>
+            </section>
+            <section id="notificationSettings" class="settings-card notification-settings" aria-labelledby="notificationSettingsTitle">
+              <div class="settings-section-title">
+                <h3 id="notificationSettingsTitle">Desktop notifications</h3>
+                <label class="avatar-switch"><input id="notificationsEnabled" type="checkbox" role="switch" aria-describedby="notificationSettingsHelp"><span id="notificationsEnabledState">Off</span></label>
+              </div>
+              <p id="notificationSettingsHelp" class="settings-help">Alert you when an agent needs approval, finishes a background run, pauses a discussion, or hits an error.</p>
+              <div id="notificationOptions" class="notification-options">
+                <label class="avatar-toggle"><input id="notifyApprovals" type="checkbox"> Approval requests (web search, page fetch, commands)</label>
+                <label class="avatar-toggle"><input id="notifyFinished" type="checkbox"> Finished background runs &amp; ready worktrees</label>
+                <label class="avatar-toggle"><input id="notifyErrors" type="checkbox"> Failed turns &amp; errors</label>
+                <label class="avatar-toggle"><input id="notifyPaused" type="checkbox"> Paused discussions &amp; blocked goals</label>
+                <label class="avatar-toggle"><input id="notifyOnlyUnfocused" type="checkbox"> Only notify when Convoke is in the background</label>
+              </div>
+              <p id="notificationPermissionNote" class="settings-help" role="status" hidden></p>
+            </section>
+            <section id="avatarSettings" class="settings-card avatar-settings" aria-labelledby="avatarSettingsTitle" hidden>
+              <div class="settings-section-title">
+                <h3 id="avatarSettingsTitle">Desktop avatars</h3>
+                <label class="avatar-switch"><input id="avatarsEnabled" type="checkbox" role="switch" aria-describedby="avatarsEnabledState"><span id="avatarsEnabledState">On</span></label>
+              </div>
+              <p id="avatarsOffHelp" class="settings-help" hidden>Avatars are off. Turn them on to show a character on the desktop for each enabled agent.</p>
+              <div id="avatarOptions">
+                <label class="avatar-toggle"><input id="avatarInteractions" type="checkbox"> Let nearby avatars greet and encourage each other</label>
+                <label class="avatar-toggle"><input id="avatarExpressions" type="checkbox"> Let agents choose their avatar's expression and who it turns to</label>
+                <div class="avatar-settings-row">
+                  <label class="settings-field" for="avatarSize">Size
+                    <select id="avatarSize">
+                      <option value="small">Small</option>
+                      <option value="medium">Medium</option>
+                      <option value="large">Large</option>
+                    </select>
+                  </label>
+                  <button id="avatarLineUp" type="button" class="secondary-button">Line up avatars</button>
+                </div>
+                <p id="avatarSettingsHelp" class="settings-help">Avatars show when their agent is working, finished, or waiting for you. Drag to move, double-click to open its chat, right-click for options.</p>
+              </div>
+            </section>
+            <section class="settings-card" id="backgroundSettings" aria-labelledby="backgroundSettingsTitle" hidden>
+              <div class="settings-section-title"><h3 id="backgroundSettingsTitle">Background runtime</h3><button type="button" class="secondary-button" id="stopBackgroundRuntime">Stop runtime and quit</button></div>
+              <p class="settings-help">Closing Convoke keeps the runtime available for chats, terminals, schedules and paired phones.</p>
+            </section>
+          </div>
+          <div class="settings-pane" id="settingsPane-agents" data-settings-pane="agents" role="tabpanel" aria-labelledby="settingsTab-agents" hidden>
+            <div class="settings-pane-header"><span class="settings-eyebrow">WORKSPACE / AGENTS</span><h2>Agents on your computer.</h2><p>Discover installed coding agents, choose allowed models, and configure automatic routing.</p></div>
+            <section class="settings-card benchmark-settings" aria-labelledby="benchmarkSettingsTitle">
+              <div class="settings-section-title"><h3 id="benchmarkSettingsTitle">Auto routing</h3></div>
+              <p class="settings-help">Auto sorts each message into a category of work, such as coding, writing, legal or finance, and picks the enabled model that scores best for it. Scores come from Artificial Analysis (artificialanalysis.ai). Add a free Data API key from your Artificial Analysis account to turn this on.</p>
+              <form id="benchmarkForm" class="benchmark-form">
+                <label class="settings-field" for="benchmarkKey">Artificial Analysis API key
+                  <input id="benchmarkKey" type="password" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Paste your API key">
+                </label>
+                <div class="benchmark-actions"><button id="removeBenchmarkKey" type="button" class="secondary-button" hidden>Remove key</button><button id="saveBenchmarkKey" type="submit" class="send-button">Save key</button></div>
+              </form>
+              <p id="benchmarkStatus" class="settings-help" role="status" aria-live="polite">Checking…</p>
+            </section>
+            <form id="runtimeSettingsForm" class="settings-runtime-form">
+              <div class="settings-section-title settings-runtime-header"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount" class="settings-badge">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>
+              <p class="settings-help" id="scanStatus" role="status" aria-live="polite">Checking command paths and common install locations…</p>
+              <div class="runtime-notice">Native connections keep separate sessions for Ask and Discuss in each conversation. Compare, Synthesize, and CLI compatibility use fresh sessions.</div>
+              <div id="runtimeCards" class="agent-settings-cards"></div>
+              <div class="settings-save" id="runtimeSaveBar"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
+            </form>
+          </div>
+          <div class="settings-pane" id="settingsPane-automation" data-settings-pane="automation" role="tabpanel" aria-labelledby="settingsTab-automation" hidden>
+            <div class="settings-pane-header"><span class="settings-eyebrow">WORKSPACE / AUTOMATION</span><h2>Automation</h2><p>Reuse prompt templates, persist helpful memory across chats, and schedule recurring tasks.</p></div>
+            <section class="settings-card" aria-labelledby="promptAppsTitle">
+              <div class="settings-section-title"><h3 id="promptAppsTitle">Prompt templates</h3><button type="button" class="secondary-button" id="promptAppAdd">Add template</button></div>
+              <p class="settings-help">Save parameterized prompts you run often and launch them from the composer.</p>
+              <div id="promptAppList" class="workspace-tool-catalog"></div>
+              <form id="promptAppEditor" class="room-form settings-editor" hidden>
+                <label>Name <input id="promptAppName" maxlength="100" required></label>
+                <div class="settings-editor-row">
+                  <label>Mode <select id="promptAppMode"><option value="ask">Ask</option><option value="compare">Compare</option><option value="fusion">Synthesize</option></select></label>
+                  <label>Model preset <select id="promptAppPreset"></select></label>
+                </div>
+                <label>Prompt <textarea id="promptAppText" rows="5" maxlength="12000" placeholder="Summarize {{topic}}." required></textarea></label>
+                <label>Fields <textarea id="promptAppFields" rows="3" placeholder="topic: text"></textarea><span class="settings-help">One name and type per line. Types are text, multiline, number and boolean.</span></label>
+                <fieldset class="settings-fieldset"><legend>Skills for this run</legend><div id="promptAppSkills"></div></fieldset>
+                <div class="dialog-actions">
+                  <button type="button" class="secondary-button danger-button" id="promptAppRemove" hidden>Remove</button>
+                  <button type="button" class="secondary-button" id="promptAppCancel">Cancel</button><button class="send-button" id="promptAppSave">Save</button>
+                </div>
+              </form>
+            </section>
+            <section class="settings-card" aria-labelledby="savedMemoryTitle">
+              <div class="settings-section-title"><h3 id="savedMemoryTitle">Saved memory</h3><button type="button" class="secondary-button" id="memoryAdd">Add memory</button></div>
+              <p class="settings-help">Relevant saved preferences and project notes can be reused across conversations.</p>
+              <div id="memoryList"></div>
+              <form id="memoryEditor" class="room-form settings-editor" hidden>
+                <div class="settings-editor-row">
+                  <label>Title <input id="memoryTitle" maxlength="100" required></label>
+                  <label>Scope <select id="memoryScope"></select></label>
+                </div>
+                <label>Memory <textarea id="memoryText" maxlength="2000" rows="5" required></textarea></label>
+                <label class="avatar-toggle"><input type="checkbox" id="memoryEnabled"> Use in future turns</label>
+                <div class="dialog-actions">
+                  <button type="button" class="secondary-button danger-button" id="memoryRemove" hidden>Remove</button>
+                  <button type="button" class="secondary-button" id="memoryCancel">Cancel</button><button class="send-button" id="memorySave">Save</button>
+                </div>
+              </form>
+            </section>
+            <section class="settings-card" aria-labelledby="scheduleTitle">
+              <div class="settings-section-title"><h3 id="scheduleTitle">Scheduled tasks</h3>
+                <div class="schedule-actions"><button type="button" class="secondary-button" id="scheduleRefresh">Refresh</button><button type="button" class="secondary-button" id="scheduleAdd">Add schedule</button></div>
+              </div>
+              <p class="settings-help">Run recurring cron tasks or one-shot reminders against any active conversation.</p>
+              <div id="scheduleList"></div>
+              <form id="scheduleEditor" class="room-form settings-editor" hidden>
+                <div class="settings-editor-row">
+                  <label>Conversation <select id="scheduleRoom" required></select></label>
+                  <label>Schedule <select id="scheduleKind"><option value="cron">Recurring cron task</option><option value="reminder">One-shot reminder</option></select></label>
+                </div>
+                <label id="scheduleCronField">Cron expression <input id="scheduleCron" placeholder="0 9 * * 1-5" maxlength="120">
+                  <span class="settings-help">Minute, hour, day of month, month, weekday. Uses the runtime computer’s local time.</span>
+                </label>
+                <label id="scheduleTimeField" hidden>Reminder time <input id="scheduleTime" type="datetime-local"></label>
+                <label id="scheduleAgentField">Agent <select id="scheduleAgent"></select></label>
+                <label>Task or reminder <textarea id="scheduleText" rows="4" maxlength="12000" required></textarea></label>
+                <div class="dialog-actions"><button type="button" class="secondary-button" id="scheduleCancel">Cancel</button><button class="send-button" id="scheduleSave">Save</button></div>
+              </form>
+            </section>
+          </div>
+          <div class="settings-pane" id="settingsPane-extensions" data-settings-pane="extensions" role="tabpanel" aria-labelledby="settingsTab-extensions" hidden>
+            <div class="settings-pane-header"><span class="settings-eyebrow">WORKSPACE / EXTENSIONS</span><h2>Extensions</h2><p>Register MCP servers, reusable skills, and sandboxed right-panel plugins.</p></div>
+            <section class="settings-card" aria-labelledby="workspaceToolsTitle">
+              <div class="settings-section-title"><h3 id="workspaceToolsTitle">MCP servers and skills</h3><button type="button" class="secondary-button" id="addWorkspaceTool">Add tool or skill</button></div>
+              <p class="settings-help">Registered skills work across providers. Streamable HTTP MCP servers and their allowed tools are available to native Claude and Codex.</p>
+              <div id="workspaceToolCatalog" class="workspace-tool-catalog"></div>
+              <form id="workspaceToolEditor" class="room-form settings-editor" hidden>
+                <div class="settings-editor-row">
+                  <label>Name <input id="workspaceToolName" maxlength="80" required></label>
+                  <label>ID <input id="workspaceToolId" placeholder="team_docs" maxlength="40" pattern="[a-z][a-z0-9_]{0,39}" required></label>
+                </div>
+                <label>Type <select id="workspaceToolKind"><option value="mcp">MCP server</option><option value="skill">Skill</option></select></label>
+                <div id="workspaceMcpFields">
+                  <label>Streamable HTTP URL <input id="workspaceToolUrl" type="url" maxlength="1024" placeholder="https://example.org/mcp"></label>
+                  <label>Allowed tool names <input id="workspaceToolNames" placeholder="search, read_page"></label>
+                  <label>Bearer-token environment variable <input id="workspaceToolToken" placeholder="Optional"></label>
+                </div>
+                <div id="workspaceSkillFields" hidden><label>Instructions <textarea id="workspaceSkillInstructions" maxlength="12000" rows="8"></textarea></label></div>
+                <div class="dialog-actions">
+                  <button type="button" class="secondary-button danger-button" id="deleteWorkspaceTool" hidden>Remove</button>
+                  <button type="button" class="secondary-button" id="cancelWorkspaceTool">Cancel</button>
+                  <button type="submit" class="send-button" id="saveWorkspaceTool">Save</button>
+                </div>
+              </form>
+            </section>
+            <section class="settings-card" aria-labelledby="pluginsTitle">
+              <div class="settings-section-title"><h3 id="pluginsTitle">Plugins</h3><button type="button" class="secondary-button" id="pluginsRescan">Rescan</button></div>
+              <p class="settings-help">Plugins add panels to the right side of a conversation. Put each one in its own folder in <code id="pluginsRoot" class="plugins-root"></code>, then rescan. Panels run in a sandbox, cannot reach Convoke or your files directly, and get only the access you allow when you turn them on.</p>
+              <div id="pluginList" class="plugin-list"></div>
+              <div id="pluginExamples" class="plugin-examples"></div>
+            </section>
+          </div>
+          <div class="settings-pane" id="settingsPane-network" data-settings-pane="network" role="tabpanel" aria-labelledby="settingsTab-network" hidden>
+            <div class="settings-pane-header"><span class="settings-eyebrow">WORKSPACE / NETWORK</span><h2>Network &amp; Team</h2><p>Connect remote SSH dev boxes, share rooms on your network, and pair a phone.</p></div>
+            <section class="settings-card" id="remoteMachinesSettings" aria-labelledby="machinesTitle">
+              <div class="settings-section-title"><h3 id="machinesTitle">Remote machines</h3><button type="button" class="secondary-button" id="addMachine">Add machine</button></div>
+              <p class="settings-help">Attach folders on dev boxes or servers to conversations. Convoke uses this computer’s OpenSSH client and your SSH config, keys, and agent. Status checks never prompt for a password; terminals can.</p>
+              <div id="machineList"></div>
+              <form id="machineEditor" class="room-form settings-editor" hidden>
+                <div class="settings-editor-row">
+                  <label>Name <input id="machineName" maxlength="60" required placeholder="Build box"></label>
+                  <label>ID <input id="machineId" maxlength="40" pattern="[a-z][a-z0-9-]{0,39}" required placeholder="build-box"></label>
+                </div>
+                <div class="settings-editor-row">
+                  <label>SSH destination <input id="machineHost" maxlength="320" required placeholder="dev@build-box or an SSH config alias" autocomplete="off" spellcheck="false"></label>
+                  <label>Port <span class="field-optional">(optional)</span> <input id="machinePort" type="number" min="1" max="65535" placeholder="22"></label>
+                </div>
+                <label>Key file <span class="field-optional">(optional)</span> <input id="machineIdentity" maxlength="1024" placeholder="Uses your SSH config and agent when empty" autocomplete="off" spellcheck="false"></label>
+                <div class="dialog-actions">
+                  <button type="button" class="secondary-button danger-button" id="deleteMachine" hidden>Remove</button>
+                  <button type="button" class="secondary-button" id="cancelMachine">Cancel</button>
+                  <button type="submit" class="send-button" id="saveMachine">Save and check</button>
+                </div>
+              </form>
+            </section>
+            <section id="teamSettings" class="settings-card team-settings" aria-labelledby="teamSettingsTitle" hidden>
+              <div class="settings-section-title"><h3 id="teamSettingsTitle">Team</h3><span id="teamStatus" class="team-status" role="status"></span></div>
+              <p class="settings-help">Invite people on your network to shared conversations. Each person signs in once from their browser and keeps their name. You choose which conversations they see and whether they can post or ask agents. Approvals and settings stay with you.</p>
+              <div class="team-grid">
+                <label for="teamHostName">Your name in shared rooms</label>
+                <div class="team-row"><input id="teamHostName" maxlength="40" autocomplete="nickname"><button type="button" class="secondary-button" id="saveTeamHostName">Save</button></div>
+                <label for="teamAddress">PC network address</label>
+                <div class="team-row"><select id="teamAddress"></select><button type="button" class="send-button" id="startTeam">Start sharing</button><button type="button" class="secondary-button danger-button" id="stopTeam" hidden>Stop sharing</button></div>
+              </div>
+              <p id="teamTransport" class="settings-help"></p>
+              <label id="teamPlaintextOption" class="avatar-toggle" hidden><input id="teamAllowPlaintext" type="checkbox"> I trust this network. Share without encryption.</label>
+              <h4 class="team-subtitle">People</h4>
+              <div id="teamMembers" class="team-list"></div>
+              <form id="teamInviteForm" class="team-row team-invite">
+                <input id="teamInviteName" maxlength="40" placeholder="Name" aria-label="Name of the person to invite" required>
+                <select id="teamInviteRole" aria-label="Access"><option value="member">Member: post and ask agents where allowed</option><option value="viewer">Viewer: read only</option></select>
+                <button type="submit" class="secondary-button" id="teamInvite">Create invite</button>
+              </form>
+              <div id="teamInviteResult" class="team-invite-result" hidden>
+                <canvas id="teamInviteQr" aria-label="Scan to open the invite link"></canvas>
+                <div>
+                  <label class="form-label" for="teamInviteLink" id="teamInviteLabel">One-time invite link</label>
+                  <input id="teamInviteLink" type="text" readonly autocomplete="off" spellcheck="false">
+                  <p class="settings-help">Send it privately. It works once and expires in 24 hours.</p>
+                  <button type="button" class="secondary-button" id="copyTeamInvite">Copy link</button>
+                </div>
+              </div>
+              <div id="teamInvites" class="team-list"></div>
+            </section>
+            <section id="phoneSharingSettings" class="settings-card" aria-labelledby="phoneSharingTitle" hidden>
+              <div class="settings-section-title"><h3 id="phoneSharingTitle">Phone access</h3><button id="managePhoneSharing" type="button" class="secondary-button">Manage connection</button></div>
+              <p class="settings-help">Pair a phone on the same private network to chat from its browser.</p>
+            </section>
           </div>
         </div>
-        <div id="teamInvites" class="team-list"></div>
-      </section>
-      <section id="notificationSettings" class="settings-content notification-settings" aria-labelledby="notificationSettingsTitle">
-        <div class="settings-section-title">
-          <h2 id="notificationSettingsTitle">Desktop notifications</h2>
-          <label class="avatar-switch"><input id="notificationsEnabled" type="checkbox" role="switch" aria-describedby="notificationSettingsHelp"><span id="notificationsEnabledState">Off</span></label>
-        </div>
-        <p id="notificationSettingsHelp" class="settings-help">Alert you when an agent needs approval, finishes a background run, pauses a discussion, or hits an error.</p>
-        <div id="notificationOptions" class="notification-options">
-          <label class="avatar-toggle"><input id="notifyApprovals" type="checkbox"> Approval requests (web search, page fetch, commands)</label>
-          <label class="avatar-toggle"><input id="notifyFinished" type="checkbox"> Finished background runs &amp; ready worktrees</label>
-          <label class="avatar-toggle"><input id="notifyErrors" type="checkbox"> Failed turns &amp; errors</label>
-          <label class="avatar-toggle"><input id="notifyPaused" type="checkbox"> Paused discussions &amp; blocked goals</label>
-          <label class="avatar-toggle"><input id="notifyOnlyUnfocused" type="checkbox"> Only notify when Convoke is in the background</label>
-        </div>
-        <p id="notificationPermissionNote" class="settings-help" role="status" hidden></p>
-      </section>
-      <section class="settings-content task-agent-settings" aria-labelledby="taskAgentSettingsTitle">
-        <div class="settings-section-title"><h2 id="taskAgentSettingsTitle">Agent TODO updates</h2></div>
-        <label class="settings-field" for="taskAgentPolicySelector">When agents add, annotate, or finish project TODOs
-          <select id="taskAgentPolicySelector" aria-describedby="taskAgentPolicyHelp">
-            <option value="hybrid" selected>Auto-add &amp; note, confirm Done (Recommended)</option>
-            <option value="suggest">Suggest all updates (1-click confirm)</option>
-            <option value="auto">Auto-apply all updates (with Undo)</option>
-            <option value="off">Off (agents see TODOs read-only)</option>
-          </select>
-        </label>
-        <p id="taskAgentPolicyHelp" class="settings-help">Applies to live TODO tools (Claude &amp; Codex) and structured reply directives across all agents in folder chats. Every auto-applied change includes a 1-click Undo.</p>
-      </section>
-      <section class="settings-content benchmark-settings" aria-labelledby="benchmarkSettingsTitle">
-        <div class="settings-section-title"><h2 id="benchmarkSettingsTitle">Auto routing</h2></div>
-        <p class="settings-help">Auto sorts each message into a category of work, such as coding, writing, legal or finance, and picks the enabled model that scores best for it. Scores come from Artificial Analysis (artificialanalysis.ai). Add a free Data API key from your Artificial Analysis account to turn this on.</p>
-        <form id="benchmarkForm" class="benchmark-form">
-          <label class="settings-field" for="benchmarkKey">Artificial Analysis API key
-            <input id="benchmarkKey" type="password" autocomplete="off" spellcheck="false" maxlength="200" placeholder="Paste your API key">
-          </label>
-          <div class="benchmark-actions"><button id="removeBenchmarkKey" type="button" class="secondary-button" hidden>Remove key</button><button id="saveBenchmarkKey" type="submit" class="send-button">Save key</button></div>
-        </form>
-        <p id="benchmarkStatus" class="settings-help" role="status" aria-live="polite">Checking…</p>
-      </section>
-      <section id="avatarSettings" class="settings-content avatar-settings" aria-labelledby="avatarSettingsTitle" hidden>
-        <div class="settings-section-title">
-          <h2 id="avatarSettingsTitle">Desktop avatars</h2>
-          <label class="avatar-switch"><input id="avatarsEnabled" type="checkbox" role="switch" aria-describedby="avatarsEnabledState"><span id="avatarsEnabledState">On</span></label>
-        </div>
-        <p id="avatarsOffHelp" class="settings-help" hidden>Avatars are off. Turn them on to show a character on the desktop for each enabled agent.</p>
-        <div id="avatarOptions">
-        <label class="avatar-toggle"><input id="avatarInteractions" type="checkbox"> Let nearby avatars greet and encourage each other</label>
-        <label class="avatar-toggle"><input id="avatarExpressions" type="checkbox"> Let agents choose their avatar's expression and who it turns to</label>
-        <div class="avatar-settings-row">
-          <label class="settings-field" for="avatarSize">Size
-            <select id="avatarSize">
-              <option value="small">Small</option>
-              <option value="medium">Medium</option>
-              <option value="large">Large</option>
-            </select>
-          </label>
-          <button id="avatarLineUp" type="button" class="secondary-button">Line up avatars</button>
-        </div>
-        <p id="avatarSettingsHelp" class="settings-help">Avatars show when their agent is working, finished, or waiting for you. Drag to move, double-click to open its chat, right-click for options.</p>
-        </div>
-      </section>
-      <form id="runtimeSettingsForm" class="settings-content">
-        <div class="settings-intro"><span class="settings-eyebrow">WORKSPACE / AGENT RUNTIMES</span><h2>Agents on your computer.</h2><p>Discover installed coding agents and choose which runtimes are available to your workspace.</p></div>
-        <div class="settings-section-title"><h3>Local runtimes</h3><div class="runtime-scan-actions"><span id="runtimeCount">Scanning…</span><button id="scanRuntimes" type="button" class="secondary-button">Rescan ↻</button></div></div>
-        <p class="settings-help" id="scanStatus" role="status" aria-live="polite">Checking command paths and common install locations…</p>
-        <div class="runtime-notice">Native connections keep separate sessions for Ask and Discuss in each conversation. Compare, Synthesize, and CLI compatibility use fresh sessions.</div>
-        <div id="runtimeCards" class="agent-settings-cards"></div>
-        <div class="settings-save"><p id="settingsStatus" role="status" aria-live="polite">Runtime preferences are saved on this computer.</p><button id="saveRuntimeSettings" type="submit" class="send-button" disabled>Save changes <span>↗</span></button></div>
-      </form>
-      <section class="settings-content" id="backgroundSettings" aria-labelledby="backgroundSettingsTitle" hidden>
-        <div class="settings-section-title"><h2 id="backgroundSettingsTitle">Background runtime</h2><button type="button" class="secondary-button" id="stopBackgroundRuntime">Stop runtime and quit</button></div>
-        <p class="settings-help">Closing Convoke keeps the runtime available for chats, terminals, schedules and paired phones.</p>
-      </section>
-      <section class="settings-content" aria-labelledby="promptAppsTitle">
-        <div class="settings-section-title"><h2 id="promptAppsTitle">Prompt templates</h2><button type="button" class="secondary-button" id="promptAppAdd">Add template</button></div>
-        <div id="promptAppList" class="workspace-tool-catalog"></div>
-        <form id="promptAppEditor" class="room-form settings-editor" hidden>
-          <label>Name <input id="promptAppName" maxlength="100" required></label>
-          <label>Mode <select id="promptAppMode"><option value="ask">Ask</option><option value="compare">Compare</option><option value="fusion">Synthesize</option></select></label>
-          <label>Model preset <select id="promptAppPreset"></select></label>
-          <label>Prompt <textarea id="promptAppText" rows="5" maxlength="12000" placeholder="Summarize {{topic}}." required></textarea></label>
-          <label>Fields <textarea id="promptAppFields" rows="3" placeholder="topic: text"></textarea><span class="settings-help">One name and type per line. Types are text, multiline, number and boolean.</span></label>
-          <fieldset><legend>Skills for this run</legend><div id="promptAppSkills"></div></fieldset>
-          <div class="dialog-actions">
-            <button type="button" class="secondary-button danger-button" id="promptAppRemove" hidden>Remove</button>
-            <button type="button" class="secondary-button" id="promptAppCancel">Cancel</button><button class="send-button" id="promptAppSave">Save</button>
-          </div>
-        </form>
-      </section>
-      <section class="settings-content" aria-labelledby="savedMemoryTitle">
-        <div class="settings-section-title"><h2 id="savedMemoryTitle">Saved memory</h2><button type="button" class="secondary-button" id="memoryAdd">Add memory</button></div>
-        <p class="settings-help">Relevant saved preferences and project notes can be reused across conversations.</p>
-        <div id="memoryList"></div>
-        <form id="memoryEditor" class="room-form settings-editor" hidden>
-          <label>Title <input id="memoryTitle" maxlength="100" required></label>
-          <label>Scope <select id="memoryScope"></select></label>
-          <label>Memory <textarea id="memoryText" maxlength="2000" rows="5" required></textarea></label>
-          <label class="avatar-toggle"><input type="checkbox" id="memoryEnabled"> Use in future turns</label>
-          <div class="dialog-actions">
-            <button type="button" class="secondary-button danger-button" id="memoryRemove" hidden>Remove</button>
-            <button type="button" class="secondary-button" id="memoryCancel">Cancel</button><button class="send-button" id="memorySave">Save</button>
-          </div>
-        </form>
-      </section>
-      <section class="settings-content" aria-labelledby="scheduleTitle">
-        <div class="settings-section-title"><h2 id="scheduleTitle">Scheduled tasks</h2>
-          <div class="schedule-actions"><button type="button" class="secondary-button" id="scheduleRefresh">Refresh</button><button type="button" class="secondary-button" id="scheduleAdd">Add schedule</button></div>
-        </div>
-        <div id="scheduleList"></div>
-        <form id="scheduleEditor" class="room-form settings-editor" hidden>
-          <label>Conversation <select id="scheduleRoom" required></select></label>
-          <label>Schedule <select id="scheduleKind"><option value="cron">Recurring cron task</option><option value="reminder">One-shot reminder</option></select></label>
-          <label id="scheduleCronField">Cron expression <input id="scheduleCron" placeholder="0 9 * * 1-5" maxlength="120">
-            <span class="settings-help">Minute, hour, day of month, month, weekday. Uses the runtime computer’s local time.</span>
-          </label>
-          <label id="scheduleTimeField" hidden>Reminder time <input id="scheduleTime" type="datetime-local"></label>
-          <label id="scheduleAgentField">Agent <select id="scheduleAgent"></select></label>
-          <label>Task or reminder <textarea id="scheduleText" rows="4" maxlength="12000" required></textarea></label>
-          <div class="dialog-actions"><button type="button" class="secondary-button" id="scheduleCancel">Cancel</button><button class="send-button" id="scheduleSave">Save</button></div>
-        </form>
-      </section>
-      <section class="settings-content" aria-labelledby="workspaceToolsTitle">
-        <div class="settings-section-title"><h2 id="workspaceToolsTitle">MCP servers and skills</h2><button type="button" class="secondary-button" id="addWorkspaceTool">Add tool or skill</button></div>
-        <p class="settings-help">Registered skills work across providers. Streamable HTTP MCP servers and their allowed tools are available to native Claude and Codex.</p>
-        <div id="workspaceToolCatalog" class="workspace-tool-catalog"></div>
-        <form id="workspaceToolEditor" class="room-form" hidden>
-          <label>Name <input id="workspaceToolName" maxlength="80" required></label>
-          <label>ID <input id="workspaceToolId" placeholder="team_docs" maxlength="40" pattern="[a-z][a-z0-9_]{0,39}" required></label>
-          <label>Type <select id="workspaceToolKind"><option value="mcp">MCP server</option><option value="skill">Skill</option></select></label>
-          <div id="workspaceMcpFields">
-            <label>Streamable HTTP URL <input id="workspaceToolUrl" type="url" maxlength="1024" placeholder="https://example.org/mcp"></label>
-            <label>Allowed tool names <input id="workspaceToolNames" placeholder="search, read_page"></label>
-            <label>Bearer-token environment variable <input id="workspaceToolToken" placeholder="Optional"></label>
-          </div>
-          <div id="workspaceSkillFields" hidden><label>Instructions <textarea id="workspaceSkillInstructions" maxlength="12000" rows="8"></textarea></label></div>
-          <div class="dialog-actions">
-            <button type="button" class="secondary-button danger-button" id="deleteWorkspaceTool" hidden>Remove</button>
-            <button type="button" class="secondary-button" id="cancelWorkspaceTool">Cancel</button>
-            <button type="submit" class="send-button" id="saveWorkspaceTool">Save</button>
-          </div>
-        </form>
-      </section>
-      <section class="settings-content" aria-labelledby="machinesTitle">
-        <div class="settings-section-title"><h2 id="machinesTitle">Remote machines</h2><button type="button" class="secondary-button" id="addMachine">Add machine</button></div>
-        <p class="settings-help">Attach folders on dev boxes or servers to conversations. Convoke uses this computer’s OpenSSH client and your SSH config, keys, and agent. Status checks never prompt for a password; terminals can.</p>
-        <div id="machineList"></div>
-        <form id="machineEditor" class="room-form settings-editor" hidden>
-          <label>Name <input id="machineName" maxlength="60" required placeholder="Build box"></label>
-          <label>ID <input id="machineId" maxlength="40" pattern="[a-z][a-z0-9-]{0,39}" required placeholder="build-box"></label>
-          <label>SSH destination <input id="machineHost" maxlength="320" required placeholder="dev@build-box or an SSH config alias" autocomplete="off" spellcheck="false"></label>
-          <label>Port <span class="field-optional">(optional)</span> <input id="machinePort" type="number" min="1" max="65535" placeholder="22"></label>
-          <label>Key file <span class="field-optional">(optional)</span> <input id="machineIdentity" maxlength="1024" placeholder="Uses your SSH config and agent when empty" autocomplete="off" spellcheck="false"></label>
-          <div class="dialog-actions">
-            <button type="button" class="secondary-button danger-button" id="deleteMachine" hidden>Remove</button>
-            <button type="button" class="secondary-button" id="cancelMachine">Cancel</button>
-            <button type="submit" class="send-button" id="saveMachine">Save and check</button>
-          </div>
-        </form>
-      </section>
-      <section class="settings-content" aria-labelledby="pluginsTitle">
-        <div class="settings-section-title"><h2 id="pluginsTitle">Plugins</h2><button type="button" class="secondary-button" id="pluginsRescan">Rescan</button></div>
-        <p class="settings-help">Plugins add panels to the right side of a conversation. Put each one in its own folder in <code id="pluginsRoot" class="plugins-root"></code>, then rescan. Panels run in a sandbox, cannot reach Convoke or your files directly, and get only the access you allow when you turn them on.</p>
-        <div id="pluginList" class="plugin-list"></div>
-        <div id="pluginExamples" class="plugin-examples"></div>
-      </section>
+      </div>
     </main>
     <main class="settings-panel tasks-page" id="tasksPage" hidden aria-labelledby="tasksPageTitle">
       <header class="chat-header">
@@ -406,7 +445,7 @@
               <button type="button" id="commandDraftClear" class="command-draft-clear" aria-label="Remove command" title="Remove command"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
             </div>
             <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="200000"></textarea>
-            <input id="attachInput" type="file" multiple hidden />            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><button type="button" id="improvePrompt" class="attach-button improve-prompt-button" aria-label="Improve prompt" title="Improve prompt: answer a few questions about your draft" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3c0 4.4-2.6 7-7 7 4.4 0 7 2.6 7 7 0-4.4 2.6-7 7-7-4.4 0-7-2.6-7-7Z"/><path d="M18 13c0 2.4-1.6 4-4 4 2.4 0 4 1.6 4 4 0-2.4 1.6-4 4-4-2.4 0-4-1.6-4-4Z"/></svg></button><button type="button" id="addRoomNotes" class="secondary-button discuss-notes-button" aria-haspopup="dialog" hidden>Room notes</button><span id="suggestTabHint" class="suggest-tab-hint" hidden><kbd>Tab</kbd> to use suggestion</span><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><span id="contextMeter" class="context-meter" role="img" hidden><span class="context-meter-ring" aria-hidden="true"></span><span class="context-meter-label"></span></span><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button><button type="submit" id="sendButton" class="send-button">Send <span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span></button></div></div>
+            <input id="attachInput" type="file" multiple hidden />            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><button type="button" id="improvePrompt" class="attach-button improve-prompt-button" aria-label="Improve prompt" title="Improve prompt: answer a few questions about your draft" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3c0 4.4-2.6 7-7 7 4.4 0 7 2.6 7 7 0-4.4 2.6-7 7-7-4.4 0-7-2.6-7-7Z"/><path d="M18 13c0 2.4-1.6 4-4 4 2.4 0 4 1.6 4 4 0-2.4 1.6-4 4-4-2.4 0-4-1.6-4-4Z"/></svg></button><button type="button" id="addRoomNotes" class="secondary-button discuss-notes-button" aria-haspopup="dialog" hidden>Room notes</button><span id="suggestTabHint" class="suggest-tab-hint" hidden><kbd>Tab</kbd> to use suggestion</span><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><span id="contextMeter" class="context-meter" role="img" hidden><span class="context-meter-ring" aria-hidden="true"></span><span class="context-meter-label"></span></span><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog" aria-controls="singleAgentPicker" aria-expanded="false"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button><button type="submit" id="sendButton" class="send-button">Send <span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span></button></div></div>
           </form>
         </div>
         <p class="footnote">Chat uses your selected provider account. Messages are sent only when you submit.</p>
@@ -506,7 +545,7 @@
     <div id="attentionInboxList" class="attention-inbox-list" aria-live="polite"></div>
     <div id="attentionInboxFooter" class="attention-inbox-footer">
       <span id="attentionRunningSummary"></span>
-      <a href="#settings" id="inboxNotificationSettingsLink">Notification settings</a>
+      <a href="#settings/notifications" id="inboxNotificationSettingsLink">Notification settings</a>
     </div>
   </div>
   <dialog id="usageReceiptDialog" class="usage-receipt-dialog" aria-labelledby="usageReceiptTitle"><div class="usage-receipt-panel"><div class="dialog-header"><h2 id="usageReceiptTitle">Usage receipt</h2><button id="closeUsageReceipt" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help">Uses the period and provider selected on the usage page. Costs are API-equivalent estimates.</p><div class="usage-receipt-preview"><canvas id="usageReceiptCanvas" role="img" aria-label="Usage receipt preview"></canvas></div><p id="usageReceiptStatus" class="usage-note" role="status"></p><div class="dialog-actions"><button type="button" id="copyUsageReceipt" class="secondary-button">Copy image</button><button type="button" id="saveUsageReceipt" class="send-button">Save PNG</button></div></div></dialog>
@@ -566,7 +605,7 @@
     </div>
   </form>
 </dialog>
-<dialog id="projectDialog" aria-labelledby="projectDialogTitle"><form id="projectForm" class="room-form"><div class="dialog-header"><h2 id="projectDialogTitle">Project folder</h2><button id="closeProject" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help">In Ask, agents can work in this folder and show their activity. Cursor and Antigravity can list, read and edit files. Git clones need Git installed and land in Convoke’s app data <code>projects</code> folder.</p><div class="form-label" id="projectSourceLabel">Source</div><div class="speed-tabs project-source" role="group" aria-labelledby="projectSourceLabel"><button type="button" class="speed-tab" id="projectSourceLocal" data-source="local" aria-pressed="true">Local folder</button><button type="button" class="speed-tab" id="projectSourceGit" data-source="git" aria-pressed="false">Git repository</button><button type="button" class="speed-tab" id="projectSourceRemote" data-source="remote" aria-pressed="false">Remote (SSH)</button></div><div id="projectLocalFields"><label class="form-label" for="projectPath">Folder</label><div class="path-row"><input id="projectPath" placeholder="Full path to the folder" maxlength="1024" autocomplete="off" spellcheck="false"/><button id="browseProject" type="button" class="secondary-button" hidden>Browse…</button></div></div><div id="projectGitFields" hidden><label class="form-label" for="projectGitUrl">Repository URL</label><input id="projectGitUrl" placeholder="https://github.com/org/repo.git" maxlength="2048" autocomplete="off" spellcheck="false"/><label class="form-label" for="projectGitBranch">Branch <span class="field-optional">(optional)</span></label><input id="projectGitBranch" placeholder="main" maxlength="255" autocomplete="off" spellcheck="false"/></div><div id="projectRemoteFields" hidden><p id="projectRemoteEmpty" class="dialog-help">Add a machine in <a href="#settings">Settings → Remote machines</a> first.</p><div id="projectRemoteChoice"><label class="form-label" for="projectMachine">Machine</label><select id="projectMachine"></select><label class="form-label" for="projectRemotePath">Folder on that machine</label><input id="projectRemotePath" placeholder="/home/dev/app or ~/app" maxlength="1024" autocomplete="off" spellcheck="false"/><p class="dialog-help">Terminals open over SSH in this folder, and agents installed there run in them. Git status and changes are read with key-based SSH sign-in.</p></div></div><div class="form-label" id="projectAccessLabel">Project permissions</div><div id="projectPermissions" class="access-choices" role="radiogroup" aria-labelledby="projectAccessLabel"></div><div class="dialog-actions"><button type="button" id="detachProject" class="secondary-button danger-button" hidden>Detach folder</button><button type="button" id="cancelProject" class="secondary-button">Cancel</button><button type="submit" id="saveProject" class="send-button">Use folder</button></div></form></dialog>
+<dialog id="projectDialog" aria-labelledby="projectDialogTitle"><form id="projectForm" class="room-form"><div class="dialog-header"><h2 id="projectDialogTitle">Project folder</h2><button id="closeProject" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><p class="dialog-help">In Ask, agents can work in this folder and show their activity. Cursor and Antigravity can list, read and edit files. Git clones need Git installed and land in Convoke’s app data <code>projects</code> folder.</p><div class="form-label" id="projectSourceLabel">Source</div><div class="speed-tabs project-source" role="group" aria-labelledby="projectSourceLabel"><button type="button" class="speed-tab" id="projectSourceLocal" data-source="local" aria-pressed="true">Local folder</button><button type="button" class="speed-tab" id="projectSourceGit" data-source="git" aria-pressed="false">Git repository</button><button type="button" class="speed-tab" id="projectSourceRemote" data-source="remote" aria-pressed="false">Remote (SSH)</button></div><div id="projectLocalFields"><label class="form-label" for="projectPath">Folder</label><div class="path-row"><input id="projectPath" placeholder="Full path to the folder" maxlength="1024" autocomplete="off" spellcheck="false"/><button id="browseProject" type="button" class="secondary-button" hidden>Browse…</button></div></div><div id="projectGitFields" hidden><label class="form-label" for="projectGitUrl">Repository URL</label><input id="projectGitUrl" placeholder="https://github.com/org/repo.git" maxlength="2048" autocomplete="off" spellcheck="false"/><label class="form-label" for="projectGitBranch">Branch <span class="field-optional">(optional)</span></label><input id="projectGitBranch" placeholder="main" maxlength="255" autocomplete="off" spellcheck="false"/></div><div id="projectRemoteFields" hidden><p id="projectRemoteEmpty" class="dialog-help">Add a machine in <a href="#settings/machines">Settings → Remote machines</a> first.</p><div id="projectRemoteChoice"><label class="form-label" for="projectMachine">Machine</label><select id="projectMachine"></select><label class="form-label" for="projectRemotePath">Folder on that machine</label><input id="projectRemotePath" placeholder="/home/dev/app or ~/app" maxlength="1024" autocomplete="off" spellcheck="false"/><p class="dialog-help">Terminals open over SSH in this folder, and agents installed there run in them. Git status and changes are read with key-based SSH sign-in.</p></div></div><div class="form-label" id="projectAccessLabel">Project permissions</div><div id="projectPermissions" class="access-choices" role="radiogroup" aria-labelledby="projectAccessLabel"></div><div class="dialog-actions"><button type="button" id="detachProject" class="secondary-button danger-button" hidden>Detach folder</button><button type="button" id="cancelProject" class="secondary-button">Cancel</button><button type="submit" id="saveProject" class="send-button">Use folder</button></div></form></dialog>
 <dialog id="renameRoomDialog" aria-labelledby="renameRoomTitle"><form id="renameRoomForm" class="room-form"><div class="dialog-header"><h2 id="renameRoomTitle">Rename conversation</h2><button id="closeRenameRoom" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><label class="form-label" for="renameRoomName">Name</label><input id="renameRoomName" name="name" maxlength="80" required/><div class="dialog-actions"><button id="cancelRenameRoom" type="button" class="secondary-button">Cancel</button><button id="saveRenameRoom" type="submit" class="send-button">Save</button></div></form></dialog>
 <dialog id="deleteRoomDialog" aria-labelledby="deleteRoomTitle"><form id="deleteRoomForm" class="room-form"><div class="dialog-header"><h2 id="deleteRoomTitle">Delete conversation?</h2></div><p id="deleteRoomDescription"></p><p>This permanently deletes its local messages and task links. </p><div class="dialog-actions"><button id="cancelDeleteRoom" type="button" class="secondary-button">Cancel</button><button id="confirmDeleteRoom" type="submit" class="send-button danger-button">Delete conversation</button></div></form></dialog>
   <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerName"><div class="image-viewer-body"><div class="image-viewer-bar"><span id="imageViewerName"></span><button id="closeImageViewer" type="button" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button></div><img id="imageViewerImage" alt="" /></div></dialog>
@@ -661,19 +700,25 @@
   <div id="roomActionsMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation actions">
     <button id="openPhoneSharing" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" hidden>Chat on phone…</button>
     <button id="newProjectChat" type="button" role="menuitem" tabindex="-1" hidden>New chat in this project</button>
-    <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button><button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button><button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
+    <hr class="menu-divider" role="separator" />
+    <button id="copyConversation" type="button" role="menuitem" tabindex="-1">Copy conversation</button>
+    <button id="exportMarkdown" type="button" role="menuitem" tabindex="-1">Export Markdown</button>
+    <button id="exportPdf" type="button" role="menuitem" tabindex="-1">Print / Save as PDF</button>
+    <hr class="menu-divider" role="separator" />
     <button id="compactRoom" type="button" role="menuitem" tabindex="-1">Compact conversation…</button>
     <button id="moveRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move</button>
     <button id="renameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
     <button id="regenerateTitle" type="button" role="menuitem" tabindex="-1">Regenerate title</button>
     <button id="pinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="archiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
+    <hr class="menu-divider" role="separator" />
     <button id="deleteRoom" type="button" role="menuitem" tabindex="-1" class="room-action-danger" aria-haspopup="dialog">Delete</button>
   </div>
   <div id="conversationContextMenu" class="room-actions-menu" popover="auto" role="menu" aria-label="Conversation options">
     <button id="contextRenameRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Rename</button>
     <button id="contextRegenerateTitle" type="button" role="menuitem" tabindex="-1">Regenerate title</button>
     <button id="contextTeamRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog" hidden>Team access…</button>
+    <hr class="menu-divider" role="separator" />
     <button id="contextPinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="contextArchiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
   </div>

@@ -191,11 +191,13 @@ function ensureCopyFormatMenu() {
   addItem('Copy formatted (rich text)', 'rich');
   addItem('Copy plain text', 'plain');
   copyFormatMenu.addEventListener('keydown', event => {
-    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    if (event.key === 'Tab') { copyFormatMenu.hidePopover(); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const options = [...copyFormatMenu.querySelectorAll('button')];
     const index = options.indexOf(document.activeElement);
-    options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    options[next]?.focus();
   });
   window.addEventListener('resize', () => copyFormatMenu.hidePopover());
   document.body.append(copyFormatMenu);
@@ -241,10 +243,12 @@ function ensureQuoteMenu() {
   item('Copy formatted', () => copyText(quoteText, quoteHtml || undefined));
   item('Copy plain text', () => copyText(quoteText));
   quoteMenu.addEventListener('keydown', event => {
-    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    if (event.key === 'Tab') { quoteMenu.hidePopover(); return; }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
     const options = [...quoteMenu.querySelectorAll('button:not([hidden])')], index = options.indexOf(document.activeElement);
-    if (options.length) options[(index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length].focus();
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+    if (options.length) options[next]?.focus();
   });
   window.addEventListener('resize', () => quoteMenu.hidePopover());
   document.body.append(quoteMenu);

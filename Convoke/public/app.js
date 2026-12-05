@@ -1129,7 +1129,8 @@ function renderPlanUsage() {
         status.title = agent.reason || '';
       }
     };
-    card.onclick = showDetails; card.onfocus = showDetails;
+    card.onclick = () => { lastPlanUsageTrigger = card; showDetails(); };
+    card.onfocus = showDetails;
     if ($('planUsageDetail').dataset.agent === agent.runtimeId) showDetails();
   }
   renderUsageForecast();
@@ -1166,9 +1167,20 @@ $('resetAgentMemory').onclick = async () => {
   catch (error) { toast(error.message); }
 };
 
+let lastPlanUsageTrigger = null;
+function positionPlanUsagePopover() {
+  const trigger = lastPlanUsageTrigger?.isConnected ? lastPlanUsageTrigger : $('planUsageCards')?.querySelector('.usage-card');
+  positionAnchoredPopover($('planUsage'), trigger, { prefer: 'below', align: 'right', gap: 8 });
+}
 $('refreshPlanUsage').onclick = () => loadPlanUsage(true);
 document.addEventListener('usage-limits-open', event => loadPlanUsage(Boolean(event.detail?.refresh)));
-$('planUsage').addEventListener('toggle', event => { if (event.newState === 'open') loadPlanUsage(); });
+$('planUsage').addEventListener('toggle', event => {
+  if (event.newState === 'open') {
+    positionPlanUsagePopover();
+    loadPlanUsage();
+  }
+});
+window.addEventListener('resize', positionPlanUsagePopover);
 // Plan checks can start provider CLIs, so poll only while someone is using the window.
 // Replies bring their own fresh limits, and the server caches reads.
 const PLAN_USAGE_POLL_MS = 5 * 60000;
@@ -1485,12 +1497,42 @@ function chatModel(id = resolvedRuntime()?.id, roomId = room()?.id) {
   return typeof chosen === 'string' && validModelId(chosen) ? chosen : chatRuntimes.find(runtime => runtime.id === id)?.model ?? '';
 }
 function modelPresets() { return resolveModelPresets(chatRuntimes, chatModels, { project: projectApplies() }); }
+function positionAnchoredPopover(popover, trigger, { prefer = 'below', align = 'left', gap = 6, margin = 12 } = {}) {
+  if (!popover?.matches(':popover-open')) return;
+  const rect = trigger?.getBoundingClientRect?.();
+  if (!rect || (rect.width === 0 && rect.height === 0)) return;
+  const width = popover.offsetWidth;
+  const height = popover.offsetHeight;
+  const rawLeft = align === 'right' ? rect.right - width : rect.left;
+  const left = Math.max(margin, Math.min(rawLeft, innerWidth - width - margin));
+  const spaceAbove = rect.top - margin;
+  const spaceBelow = innerHeight - rect.bottom - margin;
+  const placeAbove = prefer === 'above'
+    ? (height + gap <= spaceAbove || spaceAbove >= spaceBelow)
+    : (height + gap > spaceBelow && spaceAbove > spaceBelow);
+  const rawTop = placeAbove ? rect.top - height - gap : rect.bottom + gap;
+  const top = Math.max(margin, Math.min(rawTop, innerHeight - height - margin));
+  popover.style.right = 'auto';
+  popover.style.bottom = 'auto';
+  popover.style.left = `${Math.round(left)}px`;
+  popover.style.top = `${Math.round(top)}px`;
+}
+function syncMenuDividers(menu) {
+  if (!menu) return;
+  let seenVisibleItem = false;
+  let pendingDivider = null;
+  for (const el of menu.children) {
+    if (el.classList.contains('menu-divider')) {
+      el.hidden = true;
+      if (seenVisibleItem) pendingDivider = el;
+    } else if (!el.hidden) {
+      if (pendingDivider) { pendingDivider.hidden = false; pendingDivider = null; }
+      seenVisibleItem = true;
+    }
+  }
+}
 function positionModelPopover() {
-  const popover = $('singleAgentPicker');
-  if (!popover.matches(':popover-open')) return;
-  const trigger = $('modelPill').getBoundingClientRect();
-  popover.style.left = `${Math.max(12, Math.min(trigger.right - popover.offsetWidth, innerWidth - popover.offsetWidth - 12))}px`;
-  popover.style.top = `${Math.max(12, Math.min(trigger.top - popover.offsetHeight - 10, innerHeight - popover.offsetHeight - 12))}px`;
+  positionAnchoredPopover($('singleAgentPicker'), $('modelPill'), { prefer: 'above', align: 'right', gap: 10 });
 }
 function renderModelSlider() {
   const presets = modelPresets();
@@ -1570,7 +1612,10 @@ MODEL_PRESETS.forEach((preset, index) => {
 });
 $('modelPresetSlider').addEventListener('input', event => applyModelPreset(Number(event.target.value)));
 $('modelPresetSlider').addEventListener('click', event => { if ($('singleAgentPicker').dataset.custom === 'true') applyModelPreset(Number(event.target.value)); });
-$('singleAgentPicker').addEventListener('toggle', positionModelPopover);
+$('singleAgentPicker').addEventListener('toggle', event => {
+  $('modelPill')?.setAttribute('aria-expanded', String(event.newState === 'open'));
+  if (event.newState === 'open') positionModelPopover();
+});
 $('modelCustomDetails').addEventListener('toggle', positionModelPopover);
 window.addEventListener('resize', positionModelPopover);
 function renderSinglePicker() {
@@ -1684,9 +1729,8 @@ function changeCompareAgents(ids) {
   renderModes(); renderInspector();
 }
 function positionComparePopover(panel) {
-  const trigger = panel.parentElement.querySelector('.compare-agent-tab').getBoundingClientRect();
-  panel.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - panel.offsetWidth - 12))}px`;
-  panel.style.top = `${Math.max(12, Math.min(trigger.top - panel.offsetHeight - 8, innerHeight - panel.offsetHeight - 12))}px`;
+  const trigger = panel.parentElement?.querySelector('.compare-agent-tab');
+  positionAnchoredPopover(panel, trigger, { prefer: 'above', align: 'left', gap: 8 });
 }
 window.addEventListener('resize', () => {
   document.querySelectorAll('.compare-agent-options:popover-open').forEach(positionComparePopover);
@@ -1885,12 +1929,7 @@ function computeCurrentForecast() {
 }
 
 function positionUsageForecastPopover() {
-  const popover = $('usageForecastPopover');
-  const trigger = $('usageForecastTrigger');
-  if (!popover || !trigger || !popover.matches(':popover-open')) return;
-  const rect = trigger.getBoundingClientRect();
-  popover.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - popover.offsetWidth - 12))}px`;
-  popover.style.top = `${Math.max(12, Math.min(rect.top - popover.offsetHeight - 8, innerHeight - popover.offsetHeight - 12))}px`;
+  positionAnchoredPopover($('usageForecastPopover'), $('usageForecastTrigger'), { prefer: 'above', align: 'left', gap: 8 });
 }
 
 function formatForecastUsd(amount) {
@@ -2062,12 +2101,83 @@ let draftProject = null;
 function draftRoom() {
   return { id: DRAFT_ID, draft: true, type: 'chat', title: 'New chat', project: draftProject };
 }
+const SETTINGS_TABS = ['general', 'agents', 'automation', 'extensions', 'network'];
+const SETTINGS_HASH_ALIASES = {
+  notifications: { tab: 'general', target: 'notificationSettings' },
+  appearance: { tab: 'general', target: 'appearanceTitle' },
+  avatars: { tab: 'general', target: 'avatarSettings' },
+  runtimes: { tab: 'agents', target: 'runtimeSettingsForm' },
+  routing: { tab: 'agents', target: 'benchmarkSettingsTitle' },
+  templates: { tab: 'automation', target: 'promptAppsTitle' },
+  memory: { tab: 'automation', target: 'savedMemoryTitle' },
+  schedules: { tab: 'automation', target: 'scheduleTitle' },
+  tools: { tab: 'extensions', target: 'workspaceToolsTitle' },
+  plugins: { tab: 'extensions', target: 'pluginsTitle' },
+  machines: { tab: 'network', target: 'remoteMachinesSettings' },
+  team: { tab: 'network', target: 'teamSettings' },
+  phone: { tab: 'network', target: 'phoneSharingSettings' },
+};
+let activeSettingsTab = 'general';
+let wasOnSettings = false;
+let lastSettingsHash = '';
+function isSettingsHash(hash = location.hash) {
+  return hash === '#settings' || hash.startsWith('#settings/');
+}
+function parseSettingsHash(hash = location.hash) {
+  const raw = hash.startsWith('#settings/') ? hash.slice('#settings/'.length).trim().toLowerCase() : '';
+  if (!raw) return { tab: activeSettingsTab, target: null };
+  if (SETTINGS_TABS.includes(raw)) return { tab: raw, target: null };
+  if (Object.hasOwn(SETTINGS_HASH_ALIASES, raw)) return SETTINGS_HASH_ALIASES[raw];
+  return { tab: 'general', target: null };
+}
+function setSettingsTab(tab, { updateHash = false, scrollTarget = null, resetScroll = false } = {}) {
+  const next = SETTINGS_TABS.includes(tab) ? tab : 'general';
+  activeSettingsTab = next;
+  for (const button of document.querySelectorAll('#settingsNav [data-settings-tab]')) {
+    const selected = button.dataset.settingsTab === next;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+  }
+  for (const pane of document.querySelectorAll('#settingsBody [data-settings-pane]')) {
+    pane.hidden = pane.dataset.settingsPane !== next;
+  }
+  if (updateHash) {
+    const targetHash = next === 'general' ? '#settings' : `#settings/${next}`;
+    if (location.hash !== targetHash) history.replaceState(null, '', targetHash);
+    lastSettingsHash = location.hash;
+  }
+  if (scrollTarget) {
+    requestAnimationFrame(() => document.getElementById(scrollTarget)?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  } else if (resetScroll && $('settingsPage')) {
+    $('settingsPage').scrollTop = 0;
+  }
+}
+$('settingsNav')?.addEventListener('click', event => {
+  const tab = event.target.closest('[data-settings-tab]');
+  if (!tab) return;
+  setSettingsTab(tab.dataset.settingsTab, { updateHash: true, resetScroll: true });
+});
+$('settingsNav')?.addEventListener('keydown', event => {
+  const keys = ['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft', 'Home', 'End'];
+  if (!keys.includes(event.key)) return;
+  const tabs = [...document.querySelectorAll('#settingsNav [data-settings-tab]')];
+  const index = tabs.indexOf(document.activeElement);
+  if (index < 0) return;
+  event.preventDefault();
+  const delta = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0;
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + delta + tabs.length) % tabs.length;
+  const target = tabs[next];
+  if (target) {
+    setSettingsTab(target.dataset.settingsTab, { updateHash: true, resetScroll: true });
+    target.focus();
+  }
+});
 function tasksFolderHash() {
   const match = /^#tasks\/(.+)$/.exec(location.hash);
   if (!match) return null;
   try { return decodeURIComponent(match[1]); } catch { return null; }
 }
-function auxiliaryHash() { return ['#settings', '#status', '#usage'].includes(location.hash) || Boolean(tasksFolderHash()); }
+function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -2331,10 +2441,7 @@ function syncConversationSortControl() {
   }
 }
 function positionConversationSortMenu() {
-  const menu = $('conversationSortMenu');
-  const trigger = $('conversationSortButton').getBoundingClientRect();
-  menu.style.left = `${Math.max(12, Math.min(trigger.left, innerWidth - menu.offsetWidth - 12))}px`;
-  menu.style.top = `${Math.max(12, Math.min(trigger.bottom + 6, innerHeight - menu.offsetHeight - 12))}px`;
+  positionAnchoredPopover($('conversationSortMenu'), $('conversationSortButton'), { prefer: 'below', align: 'left', gap: 6 });
 }
 function setConversationSort(mode) {
   conversationSort = normalizeConversationSort(mode);
@@ -3488,11 +3595,8 @@ function render() {
   }
 }
 function positionRoomActionsMenu() {
-  const menu = $('roomActionsMenu');
-  if (!menu.matches(':popover-open')) return;
-  const trigger = $('roomActionsButton').getBoundingClientRect();
-  menu.style.left = `${Math.max(12, Math.min(trigger.right - menu.offsetWidth, innerWidth - menu.offsetWidth - 12))}px`;
-  menu.style.top = `${Math.max(12, Math.min(trigger.bottom + 6, innerHeight - menu.offsetHeight - 12))}px`;
+  syncMenuDividers($('roomActionsMenu'));
+  positionAnchoredPopover($('roomActionsMenu'), $('roomActionsButton'), { prefer: 'below', align: 'right', gap: 6 });
 }
 $('roomActionsMenu').addEventListener('toggle', event => {
   const open = event.newState === 'open';
@@ -3544,6 +3648,7 @@ function syncConversationContextMenu() {
   $('contextPinRoom').disabled = conversationMutation;
   $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
   $('contextArchiveRoom').disabled = Boolean(conversationArchiveBlocked(selected));
+  syncMenuDividers(menu);
 }
 document.addEventListener('contextmenu', event => {
   const source = event.target.closest('#roomList .nav-item[data-room-id], #archiveList .nav-item[data-room-id], #roomTitle');
@@ -4403,13 +4508,29 @@ function syncAttention({ notify = true } = {}) {
   }
 }
 
+let lastAttentionTrigger = null;
+function positionAttentionInbox() {
+  const trigger = lastAttentionTrigger?.isConnected && !lastAttentionTrigger.hidden ? lastAttentionTrigger : $('inboxButton');
+  const fromSidebar = trigger?.id === 'sidebarInboxButton';
+  positionAnchoredPopover($('attentionInbox'), trigger, { prefer: 'below', align: fromSidebar ? 'left' : 'right', gap: 8 });
+}
+$('inboxButton')?.addEventListener('pointerdown', () => { lastAttentionTrigger = $('inboxButton'); });
+$('inboxButton')?.addEventListener('click', () => { lastAttentionTrigger = $('inboxButton'); });
+$('sidebarInboxButton')?.addEventListener('pointerdown', () => { lastAttentionTrigger = $('sidebarInboxButton'); });
+$('sidebarInboxButton')?.addEventListener('click', () => { lastAttentionTrigger = $('sidebarInboxButton'); });
 $('attentionInbox')?.addEventListener('beforetoggle', event => {
-  $('inboxButton')?.setAttribute('aria-expanded', String(event.newState === 'open'));
-  if (event.newState === 'open') {
+  const open = event.newState === 'open';
+  $('inboxButton')?.setAttribute('aria-expanded', String(open));
+  $('sidebarInboxButton')?.setAttribute('aria-expanded', String(open));
+  if (open) {
     syncNotificationSettingsUI();
     renderAttentionInboxList();
   }
 });
+$('attentionInbox')?.addEventListener('toggle', event => {
+  if (event.newState === 'open') positionAttentionInbox();
+});
+window.addEventListener('resize', positionAttentionInbox);
 $('attentionInboxFilters')?.addEventListener('click', event => {
   const tab = event.target.closest('[data-inbox-filter]');
   if (!tab) return;
@@ -5413,8 +5534,21 @@ $('draft').addEventListener('keydown', event => {
     };
   }
   $('conversationSortMenu').addEventListener('toggle', event => {
-    if (event.newState === 'open') positionConversationSortMenu();
+    const open = event.newState === 'open';
+    $('conversationSortButton')?.setAttribute('aria-expanded', String(open));
+    if (open) {
+      positionConversationSortMenu();
+      const active = menu.querySelector('.conversation-sort-option[aria-checked="true"]') || menu.querySelector('.conversation-sort-option');
+      active?.focus();
+    }
   });
+  $('conversationSortMenu').addEventListener('keydown', event => navigateActionMenu(event, menu));
+  $('conversationSortButton').addEventListener('keydown', event => {
+    if (!['ArrowDown', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    menu.showPopover();
+  });
+  window.addEventListener('resize', positionConversationSortMenu);
   syncConversationSortControl();
 }
 $('addRoom').onclick = () => {
@@ -5614,8 +5748,15 @@ $('toggleInfo').onclick = () => {
   layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
 };
 function renderPage() {
-  const settings = location.hash === '#settings';
-  if (settings) { void workspaceTools.loadCatalog(); void schedulePanel.load(); void memoryPanel.load(); void promptApps.load(); }
+  const settings = isSettingsHash();
+  const enteredOrChangedSettings = settings && (!wasOnSettings || location.hash !== lastSettingsHash);
+  if (settings) {
+    const { tab, target } = parseSettingsHash();
+    setSettingsTab(tab, { scrollTarget: enteredOrChangedSettings ? target : null, resetScroll: enteredOrChangedSettings && !target });
+    void workspaceTools.loadCatalog(); void schedulePanel.load(); void memoryPanel.load(); void promptApps.load();
+  }
+  wasOnSettings = settings;
+  lastSettingsHash = settings ? location.hash : '';
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
   const tasksFolderId = tasksFolderHash();
@@ -5705,7 +5846,7 @@ async function refreshAgentStatus() {
       if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
       else child(card, 'p', 'runtime-missing', runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : 'No executable found in the scanned locations.');
       if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
-      child(card, 'a', 'status-configure', 'Configure →').href = '#settings';
+      child(card, 'a', 'status-configure', 'Configure →').href = '#settings/agents';
     }
     $('agentStatusSummary').textContent = `${chatRuntimes.filter(r => r.enabled).length} chat CLIs enabled · ${result.runtimes.filter(r => r.installed).length} installations detected`;
     $('agentStatusScan').textContent = `Last checked ${new Date(result.scannedAt).toLocaleTimeString()} · PATH and common install locations. WSL installations are not scanned.`;
@@ -5738,6 +5879,7 @@ function initRuntimeModelDrafts(runtimes) {
   runtimeModelDrafts = next;
 }
 function markRuntimeSettingsDirty() {
+  $('runtimeSaveBar')?.classList.add('is-dirty');
   $('settingsStatus').textContent = 'You have unsaved changes. Save to apply paths and availability. Rescan reloads saved preferences.';
 }
 function pruneDisallowedModelSelections(runtimes) {
@@ -6053,6 +6195,7 @@ async function scanRuntimes() {
     initRuntimeModelDrafts(runtimeState.runtimes);
     renderRuntimeSettings(); updateChatRuntimes(runtimeState);
     if (!Object.keys(discoveredChatModels).length) loadChatModels();
+    $('runtimeSaveBar')?.classList.remove('is-dirty');
     $('settingsStatus').textContent = 'Runtime preferences are saved on this computer.';
   } catch (error) { $('scanStatus').textContent = 'Scan failed: ' + error.message; }
   finally { runtimeLoading = false; $('scanRuntimes').disabled = false; $('saveRuntimeSettings').disabled = !runtimeState; }
@@ -6079,7 +6222,7 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
     runtimeState = await request('/api/settings/runtimes', { method: 'PUT', body: JSON.stringify({ runtimes }) });
     initRuntimeModelDrafts(runtimeState.runtimes);
     pruneDisallowedModelSelections(runtimeState.runtimes);
-    renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); planUsage = []; usageGeneration++; renderPlanUsage(); loadPlanUsage(true); $('settingsStatus').textContent = 'Runtime preferences saved.';
+    renderRuntimeSettings(); updateChatRuntimes(runtimeState); loadChatModels(); planUsage = []; usageGeneration++; renderPlanUsage(); loadPlanUsage(true); $('runtimeSaveBar')?.classList.remove('is-dirty'); $('settingsStatus').textContent = 'Runtime preferences saved.';
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
@@ -6134,7 +6277,7 @@ $('avatarExpressions').addEventListener('change', event => saveAvatarSettings({ 
 $('avatarSize').addEventListener('change', event => saveAvatarSettings({ size: event.target.value }));
 $('avatarLineUp').addEventListener('click', () => saveAvatarSettings({ lineUp: true }));
 globalThis.convokeNavigation?.onOpenConversation(id => { if (state?.conversations.some(conversation => conversation.id === id)) setRoom(id); });
-window.addEventListener('hashchange', () => { render(); if (location.hash === '#settings') { void pluginPanels.refresh(); void remoteMachines.refresh(); loadAvatarSettings(); syncNotificationSettingsUI(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (location.hash === '#settings' && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
+window.addEventListener('hashchange', () => { render(); if (isSettingsHash()) { void pluginPanels.refresh(); void remoteMachines.refresh(); loadAvatarSettings(); syncNotificationSettingsUI(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); } if (isSettingsHash() && !runtimeState) scanRuntimes(); if (location.hash === '#status') refreshAgentStatus(); });
 
 // Project Tasks state (must initialize before the top-level await & initial render below)
 let selectedProjectTaskId = null;
@@ -6209,7 +6352,7 @@ try {
   loadChatRuntimes();
   loadChatModels();
   loadPlanUsage();
-  if (location.hash === '#settings') { scanRuntimes(); loadAvatarSettings(); }
+  if (isSettingsHash()) { scanRuntimes(); loadAvatarSettings(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); }
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
 

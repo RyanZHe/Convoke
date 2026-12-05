@@ -138,18 +138,29 @@ function syncProviderPicker() {
 function installProviderPicker() {
   const menu = $('usageProviderMenu'), button = $('usageProviderButton');
   const items = () => [...menu.querySelectorAll('.usage-picker-item')];
+  const positionFallback = () => {
+    if (!menu.matches(':popover-open') || CSS.supports('anchor-name', '--a')) return;
+    const rect = button.getBoundingClientRect();
+    menu.style.left = `${Math.max(12, Math.min(rect.left, innerWidth - menu.offsetWidth - 12))}px`;
+    menu.style.top = `${Math.max(12, Math.min(rect.bottom + 6, innerHeight - menu.offsetHeight - 12))}px`;
+  };
   menu.addEventListener('toggle', event => {
     const open = event.newState === 'open';
     button.setAttribute('aria-expanded', String(open));
-    if (open) (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0])?.focus();
+    if (open) {
+      positionFallback();
+      (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0])?.focus();
+    }
   });
   menu.addEventListener('keydown', event => {
+    if (event.key === 'Tab') { menu.hidePopover(); return; }
     const list = items(), index = list.indexOf(document.activeElement);
     const next = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: list.length - 1 }[event.key];
     if (next === undefined) return;
     event.preventDefault(); list[(next + list.length) % list.length]?.focus();
   });
   button.addEventListener('keydown', event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); menu.showPopover(); } });
+  window.addEventListener('resize', positionFallback);
 }
 function setProviderOptions(available) {
   const select = $('usageProvider');
