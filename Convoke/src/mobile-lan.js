@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { readdirSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
@@ -9,11 +10,30 @@ import { createTailscaleController } from './tailscale.js';
 const PAIR_LIFETIME = 10 * 60_000;
 const SESSION_LIFETIME = 12 * 60 * 60_000;
 const MAX_STREAMS = 3;
+const JS = 'text/javascript; charset=utf-8';
+// Paths are relative to public/. The phone page shares the desktop's Markdown renderer.
 const assets = new Map([
-  ['/mobile', ['mobile.html', 'text/html']],
-  ['/mobile.js', ['mobile.js', 'text/javascript']],
-  ['/mobile.css', ['mobile.css', 'text/css']],
+  ['/mobile', ['mobile.html', 'text/html; charset=utf-8']],
+  ['/mobile.js', ['mobile.js', JS]],
+  ['/mobile.css', ['mobile.css', 'text/css; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
+  ...['markdown.js', 'math.js', 'images.js', 'rich-content.js', 'message-features.js', 'inline-visuals.js'].map(file => [`/${file}`, [file, JS]]),
 ]);
+// Third-party libraries hold no chat data, so the phone may cache them for the session.
+const vendorAssets = new Map([
+  ['/vendor/marked.js', ['../node_modules/marked/lib/marked.esm.js', JS]],
+  ['/vendor/purify.js', ['../node_modules/dompurify/dist/purify.es.mjs', JS]],
+  ['/vendor/katex.js', ['../node_modules/katex/dist/katex.mjs', JS]],
+  ['/vendor/katex/katex.min.css', ['../node_modules/katex/dist/katex.min.css', 'text/css; charset=utf-8']],
+  ['/vendor/highlight.js', ['../node_modules/@highlightjs/cdn-assets/es/highlight.min.js', JS]],
+  ['/vendor/mermaid.js', ['../node_modules/mermaid/dist/mermaid.min.js', JS]],
+]);
+try {
+  for (const font of readdirSync(new URL('../node_modules/katex/dist/fonts/', import.meta.url))) {
+    const type = { '.woff2': 'font/woff2', '.woff': 'font/woff' }[font.slice(font.lastIndexOf('.'))];
+    if (type) vendorAssets.set(`/vendor/katex/fonts/${font}`, [`../node_modules/katex/dist/fonts/${font}`, type]);
+  }
+} catch { /* Math falls back to the system font without KaTeX fonts. */ }
 
 function privateInterfaces() {
   return Object.values(networkInterfaces()).flat().filter(entry => {
@@ -85,7 +105,9 @@ async function readJson(req, limit) {
   fail(400);
 }
 
-export function createMobileLan({ snapshot, send, approve, createConversation, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
+const optionalId = value => value === undefined || (typeof value === 'string' && value.trim() && value.length <= 120);
+
+export function createMobileLan({ snapshot, send, approve, createConversation, cancel, regenerate, selectVersion, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
   let current = null;
   const tailscale = tailscaleImpl || createTailscaleController({ env });
   const tlsConfigured = () => env.CONVOKE_MOBILE_TLS_CERT !== undefined || env.CONVOKE_MOBILE_TLS_KEY !== undefined;
@@ -156,6 +178,20 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
     return data;
   }
 
+  // Desktop changes in other rooms publish too; a phone only receives snapshots that differ.
+  function writeFrame(run, stream, frame) {
+    try {
+      if (run.lastFrames.get(stream) === frame) return;
+      // A slow connection receives one fresh snapshot when it catches up.
+      if (stream.writableNeedDrain) { run.stale.add(stream); return; }
+      stream.write(frame);
+      run.lastFrames.set(stream, frame);
+    } catch {
+      run.streams.delete(stream);
+      stream.destroy();
+    }
+  }
+
   function publish() {
     const run = current;
     if (!run?.origin) return;
@@ -170,14 +206,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
         let data;
         try { data = sharedState(run, roomId); }
         catch { if (run === current) void stop(); return; }
-        const frame = `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`;
-        try {
-          if (stream.writableNeedDrain) run.stale.add(stream);
-          else stream.write(frame);
-        } catch {
-          run.streams.delete(stream);
-          stream.destroy();
-        }
+        writeFrame(run, stream, `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`);
       }
       return;
     }
@@ -186,16 +215,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
     catch { if (run === current) void stop(); return; }
     if (!run.streams.size) return;
     const frame = `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const stream of [...run.streams]) {
-      // A slow connection receives one fresh snapshot when it catches up.
-      try {
-        if (stream.writableNeedDrain) run.stale.add(stream);
-        else stream.write(frame);
-      } catch {
-        run.streams.delete(stream);
-        stream.destroy();
-      }
-    }
+    for (const stream of [...run.streams]) writeFrame(run, stream, frame);
   }
 
   function requestAllowed(run, req) {
@@ -213,7 +233,8 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
     res.setHeader('Cache-Control', 'no-store, no-transform');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    // Images in replies may come from HTTPS or data URLs. KaTeX and Mermaid style through CSSOM, which 'self' allows.
+    res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
     if (run !== current || !run.origin || Date.now() >= run.deadline) fail(401);
     if (!requestAllowed(run, req)) fail(403);
     if ((req.method === 'POST' || req.headers.origin !== undefined) && req.headers.origin !== run.origin) fail(403);
@@ -221,10 +242,12 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
     try { parsedUrl = new URL(req.url, run.origin); }
     catch { fail(400); }
     const pathname = parsedUrl.pathname;
-    const asset = req.method === 'GET' && !parsedUrl.search && assets.get(pathname);
+    const vendor = req.method === 'GET' && !parsedUrl.search && vendorAssets.get(pathname);
+    const asset = req.method === 'GET' && !parsedUrl.search && (assets.get(pathname) || vendor);
     if (asset) {
       const body = await readFile(new URL(`../public/${asset[0]}`, import.meta.url));
-      res.writeHead(200, { 'Content-Type': `${asset[1]}; charset=utf-8` });
+      if (vendor) res.setHeader('Cache-Control', 'private, max-age=86400');
+      res.writeHead(200, { 'Content-Type': asset[1] });
       res.end(body);
       return;
     }
@@ -258,44 +281,69 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
         if (run !== current || !run.stale.delete(res)) return;
         try {
           const roomId = run.multi ? (run.streamRooms.get(res) ?? run.conversationId) : run.conversationId;
-          res.write(`event: snapshot\ndata: ${JSON.stringify(sharedState(run, roomId))}\n\n`);
+          writeFrame(run, res, `event: snapshot\ndata: ${JSON.stringify(sharedState(run, roomId))}\n\n`);
         } catch { drop(); res.destroy(); }
       });
-      res.write(`event: snapshot\ndata: ${JSON.stringify(data)}\n\n`);
+      writeFrame(run, res, `event: snapshot\ndata: ${JSON.stringify(data)}\n\n`);
       return;
     }
+    const isActive = () => current === run && !!run.session && Date.now() < run.deadline;
     if (req.method === 'POST' && pathname === '/mobile/conversations') {
       if (!run.multi || typeof createConversation !== 'function') fail(404);
       const input = await readJson(req, 1024);
       const keys = Object.keys(input);
       if (keys.some(key => key !== 'title')) fail(400);
       if (input.title !== undefined && (typeof input.title !== 'string' || input.title.trim().length > 80)) fail(400);
-      const isActive = () => current === run && !!run.session && Date.now() < run.deadline;
       const created = await createConversation(input.title?.trim() || '', isActive);
       run.conversationId = created.id;
       return json(res, 201, { conversationId: created.id, title: created.title });
     }
-    if (req.method === 'POST' && pathname === '/mobile/messages') {
-      if (run.scope?.mode === 'monitor') fail(403);
-      const input = await readJson(req, 128 * 1024);
+    // Room actions name their room only in multi-chat mode; other modes act on the shared room.
+    async function roomInput(limit, allowed) {
+      const input = await readJson(req, limit);
       const keys = Object.keys(input);
-      if (run.multi) {
-        if (keys.some(key => key !== 'body' && key !== 'conversationId')) fail(400);
-        if (input.conversationId !== undefined && (typeof input.conversationId !== 'string' || !input.conversationId.trim() || input.conversationId.length > 120)) fail(400);
-      } else if (keys.length !== 1) {
-        fail(400);
-      }
-      if (typeof input.body !== 'string' || !input.body.trim() || input.body.length > 20_000) fail(400);
+      if (keys.some(key => !allowed.includes(key) && !(run.multi && key === 'conversationId'))) fail(400);
+      if (!optionalId(input.conversationId)) fail(400);
       const targetId = run.multi ? (input.conversationId?.trim() || run.conversationId) : run.conversationId;
       sharedState(run, targetId);
+      return { input, targetId };
+    }
+    async function exclusive(action) {
       if (run.sending) fail(409);
       run.sending = true;
-      const isActive = () => current === run && !!run.session && Date.now() < run.deadline;
-      let sent;
-      try { sent = await send(targetId, input.body.trim(), isActive, run.scope, { multi: run.multi }); }
+      try { return await action(); }
       finally { run.sending = false; }
+    }
+    if (req.method === 'POST' && pathname === '/mobile/messages') {
+      if (run.scope?.mode === 'monitor') fail(403);
+      const { input, targetId } = await roomInput(128 * 1024, ['body', 'runtimeId']);
+      if (typeof input.body !== 'string' || !input.body.trim() || input.body.length > 20_000) fail(400);
+      if (!optionalId(input.runtimeId) || (run.scope && input.runtimeId !== undefined)) fail(400);
+      const sent = await exclusive(() => send(targetId, input.body.trim(), isActive, run.scope, { multi: run.multi, ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}) }));
       if (run.multi && sent?.conversationId) run.conversationId = sent.conversationId;
       return json(res, 202, { ok: true, ...(sent?.conversationId ? { conversationId: sent.conversationId } : {}) });
+    }
+    if (req.method === 'POST' && pathname === '/mobile/cancel') {
+      if (run.scope?.mode === 'monitor' || (run.scope && !run.tls) || typeof cancel !== 'function') fail(403);
+      const { targetId } = await roomInput(1024, []);
+      if (!targetId) fail(409);
+      const result = await cancel(targetId, run.scope);
+      return json(res, 200, { ok: true, stopped: Boolean(result?.stopped) });
+    }
+    if (req.method === 'POST' && pathname === '/mobile/regenerate') {
+      if (run.scope || typeof regenerate !== 'function') fail(403);
+      const { input, targetId } = await roomInput(1024, ['runtimeId']);
+      if (!optionalId(input.runtimeId)) fail(400);
+      if (!targetId) fail(409);
+      await exclusive(() => regenerate(targetId, isActive, input.runtimeId ? { runtimeId: input.runtimeId } : {}));
+      return json(res, 202, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/mobile/version') {
+      if (run.scope || typeof selectVersion !== 'function') fail(403);
+      const { input, targetId } = await roomInput(1024, ['originalId', 'versionId']);
+      if (!targetId || !optionalId(input.originalId) || !optionalId(input.versionId) || !input.originalId || !input.versionId) fail(400);
+      await exclusive(() => selectVersion(targetId, input.originalId, input.versionId));
+      return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/mobile/approval') {
       if (run.scope?.mode !== 'control' || !run.tls) fail(403);
@@ -329,6 +377,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, t
       scope,
       streams: new Set(),
       streamRooms: new WeakMap(),
+      lastFrames: new WeakMap(),
       stale: new WeakSet(),
       pair: randomBytes(32).toString('base64url'),
     };

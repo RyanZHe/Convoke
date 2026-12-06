@@ -38,6 +38,9 @@ test('monitors cannot send or approve, and project control requires TLS', async 
   const headers = { Authorization: 'Bearer ' + sessionToken };
   assert.equal((await post('/mobile/messages', { body: 'not allowed' }, headers)).status, 403);
   assert.equal((await post('/mobile/approval', { id: 'id', optionId: 'allow' }, headers)).status, 403);
+  for (const route of ['/mobile/cancel', '/mobile/regenerate', '/mobile/version']) {
+    assert.equal((await post(route, {}, headers)).status, 403, route);
+  }
   assert.deepEqual(sent, []);
   const plain = createMobileLan({ interfaces, snapshot: () => ({ messages: [] }), send() {}, env: {} });
   await assert.rejects(plain.start({ address, conversationId, scope: { ...scope, mode: 'control' }, allowPlaintext: true }), /require HTTPS/);
@@ -79,9 +82,13 @@ test('SSE publishes initial and updated snapshots and desktop Stop closes the st
     return result;
   }
   assert.match(await frame(), /event: snapshot\ndata: {"messages":\[\]}/);
+  // An unchanged snapshot is not sent again.
+  lan.publish();
   state.messages.push('done');
   lan.publish();
-  assert.match(await frame(), /"messages":\["done"\]/);
+  const next = await frame();
+  assert.match(next, /"messages":\["done"\]/);
+  assert.doesNotMatch(next, /"messages":\[\]/);
   await lan.stop();
   assert.equal(lan.status().active, false);
   assert.match(await frame(), /event: revoked\ndata: \{\}/);

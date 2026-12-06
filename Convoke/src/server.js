@@ -50,7 +50,7 @@ import { inspectRemoteFolder, probeMachine, REMOTE_AGENTS, remoteGitDiff, remote
 import { discoverPlugins, EXAMPLE_PLUGINS, injectBridge, installExample, PLUGIN_PERMISSIONS, pluginFrameCsp, pluginStatus, pluginsRoot, publicPlugin, readPluginFile, updatePluginStorage } from './plugins.js';
 import { createMobileLan, lanAddresses } from './mobile-lan.js';
 import { cleanName, createInvite, createTeamServer, publicInvite, publicMember, roomAccess, teamData, teamInterfaces, teamRole } from './team.js';
-import { mobileChatRoom, mobileMultiSnapshot, mobileProjectRoom, mobileProjectSnapshot, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
+import { mobileAgents, mobileChatRoom, mobileMultiSnapshot, mobileProjectRoom, mobileProjectSnapshot, mobileRegenerationTarget, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -778,13 +778,28 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const operations = new Map();
   const runControllers = new Map();
   let mobileRevision = 0;
+  // The agents a phone may choose, refreshed whenever phone sharing detects runtimes.
+  let mobileAgentChoices = [];
+  const mobileFailure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
   const mobile = createMobileLanImpl({
     env,
     ...(tailscaleImpl ? { tailscale: tailscaleImpl } : {}),
     snapshot: (id, scope, opts) => scope ? mobileProjectSnapshot(storage.data, id, scope, operations.get(id), runningRooms.has(id))
-      : opts?.multi ? mobileMultiSnapshot(storage.data, id, operations, runningRooms)
-      : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id)),
+      : opts?.multi ? mobileMultiSnapshot(storage.data, id, operations, runningRooms, { agents: mobileAgentChoices })
+      : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id), { agents: mobileAgentChoices }),
     send: sendMobileMessage,
+    regenerate: regenerateMobileReply,
+    cancel(id, scope) {
+      const room = scope ? mobileProjectRoom(storage.data, id, scope.projectPath) : mobileChatRoom(storage.data, id);
+      if (closing || !room) throw mobileFailure(409, 'This chat is unavailable.');
+      return { stopped: stopRoom(room) };
+    },
+    async selectVersion(id, originalId, versionId) {
+      const room = mobileChatRoom(storage.data, id);
+      if (closing || !room) throw mobileFailure(409, 'This chat is unavailable.');
+      if (runningRooms.has(room.id)) throw mobileFailure(409, 'Wait for the running reply before switching versions.');
+      if (!await switchResponseVersion(room, originalId, versionId)) throw mobileFailure(404, 'Response version not found.');
+    },
     createConversation(title, isActive) {
       if (closing || !isActive()) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
       const room = newConversation(storage.data, title || 'New chat');
@@ -844,19 +859,74 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     storage.save();
     void runTurn({ room, turn, body, requestOptions, multiAgent, compareRuntimeIds: requestOptions.compareRuntimeIds, compareModels: requestOptions.compareModels || {}, compareEfforts: requestOptions.compareEfforts || {} });
   }
-  async function prepareMobileRoom(id) {
+  async function detectMobileRuntimes() {
+    const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
+    mobileAgentChoices = mobileAgents(runtimes);
+    return runtimes;
+  }
+  async function prepareMobileRoom(id, requestedRuntimeId) {
     const requireRoom = () => {
       const room = mobileChatRoom(storage.data, id);
       if (!room) throw Object.assign(new Error('Choose an unarchived Ask chat without a project, linked task, goal, research session, or scheduled loop.'), { statusCode: 409 });
       return room;
     };
     requireRoom();
-    const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-    return { room: requireRoom(), runtime: mobileRuntime(runtimes, storage.data, id) };
+    const runtimes = await detectMobileRuntimes();
+    return { room: requireRoom(), runtime: mobileRuntime(runtimes, storage.data, id, requestedRuntimeId) };
   }
-  async function prepareMobileMultiRuntime() {
-    const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-    return mobileRuntime(runtimes, storage.data, null);
+  async function prepareMobileMultiRuntime(requestedRuntimeId) {
+    const runtimes = await detectMobileRuntimes();
+    return mobileRuntime(runtimes, storage.data, null, requestedRuntimeId);
+  }
+  // Shared by the desktop Stop button and the phone.
+  function stopRoom(room) {
+    const controller = runControllers.get(room.id);
+    if (room.goal?.status === 'active') { room.goal.status = 'paused'; storage.save(); pushState(); }
+    if (room.research?.status === 'active') { room.research.status = 'paused'; storage.save(); pushState(); }
+    if (controller) controller.abort();
+    pushOperationsNow();
+    return Boolean(controller);
+  }
+  // Selects which response a regenerated prompt shows. Returns false when the version does not exist.
+  async function switchResponseVersion(room, originalId, versionId) {
+    const history = storage.data.messages.filter(message => message.conversationId === room.id);
+    const versions = responseVersions(history).get(originalId);
+    if (!versions?.some(message => message.id === versionId)) return false;
+    const [original] = versions;
+    if ((original.responseVersionId || original.id) !== versionId) {
+      runningRooms.add(room.id);
+      try {
+        await providers.reset(room.id);
+        if (versionId === original.id) delete original.responseVersionId;
+        else original.responseVersionId = versionId;
+        storage.save();
+      } finally { runningRooms.delete(room.id); }
+      pushState();
+    }
+    return true;
+  }
+  async function regenerateMobileReply(id, isActive, opts = {}) {
+    const { room, runtime } = await prepareMobileRoom(id, opts.runtimeId);
+    if (closing || !isActive() || mobileChatRoom(storage.data, room.id) !== room) throw mobileFailure(403, 'Phone sharing ended.');
+    if (runningRooms.has(room.id)) throw mobileFailure(409, 'A reply is already running.');
+    const target = mobileRegenerationTarget(storage.data, room.id);
+    if (!target) throw mobileFailure(409, 'Regenerate this reply on the PC.');
+    const turn = addMessage(storage.data, room.id, 'you', target.prompt.body, 'message', {
+      mode: 'ask', requestOptions: { mode: 'ask', runtimeId: runtime.id, webSearch: false }, responseVersionOf: target.original.id,
+    });
+    storage.save();
+    startMobileReply(room, turn, runtime, target.original);
+  }
+  function startMobileReply(room, turn, runtime, regeneration) {
+    // Share the desktop's per-room lock, but let the PC finish even if the
+    // mobile browser suspends immediately after the message was accepted.
+    const controller = new AbortController();
+    const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id, phase: 'answer', approvals: [] };
+    runningRooms.add(room.id);
+    runControllers.set(room.id, controller);
+    operations.set(room.id, { conversationId: room.id, replyToId: turn.id, mode: 'ask', agents: [agent], ...(regeneration ? { responseVersionOf: regeneration.id } : {}) });
+    pushState();
+    void runMobileReply(room, turn, runtime, agent, controller, regeneration);
   }
   async function sendMobileMessage(id, input, isActive, scope, opts) {
     if (typeof input !== 'string' || !input.trim() || input.length > MAX_MESSAGE_CHARS) throw Object.assign(new Error('Invalid message.'), { statusCode: 400 });
@@ -878,12 +948,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     let room;
     let runtime;
     if (opts?.multi && !id) {
-      runtime = await prepareMobileMultiRuntime();
+      runtime = await prepareMobileMultiRuntime(opts.runtimeId);
       if (closing || !isActive()) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
       room = newConversation(storage.data, 'New chat');
       room.autoTitle = true;
     } else {
-      ({ room, runtime } = await prepareMobileRoom(id));
+      ({ room, runtime } = await prepareMobileRoom(id, opts?.runtimeId));
       if (closing || !isActive() || mobileChatRoom(storage.data, room.id) !== room) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
     }
     const targetId = room.id;
@@ -891,23 +961,18 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const turn = addMessage(storage.data, targetId, 'you', input, 'message', { mode: 'ask', requestOptions: { mode: 'ask', runtimeId: runtime.id, webSearch: false } });
     if (room.autoTitle && room.title === 'New chat') room.title = titleFromMessage(turn.body);
     storage.save();
-    // Share the desktop's per-room lock, but let the PC finish even if the
-    // mobile browser suspends immediately after the message was accepted.
-    const controller = new AbortController();
-    const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id, phase: 'answer', approvals: [] };
-    runningRooms.add(targetId);
-    runControllers.set(targetId, controller);
-    operations.set(targetId, { conversationId: targetId, replyToId: turn.id, mode: 'ask', agents: [agent] });
-    pushState();
-    void runMobileReply(room, turn, runtime, agent, controller);
+    startMobileReply(room, turn, runtime);
     return { conversationId: targetId };
   }
-  async function runMobileReply(room, turn, runtime, agent, controller) {
+  async function runMobileReply(room, turn, runtime, agent, controller, regeneration) {
     const id = room.id;
+    // A regeneration that was stopped before writing anything keeps showing the previous answer.
+    let selectAttempt = true;
+    const meta = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id };
     try {
       // Only visible text goes into a fresh, tool-free SDK turn. The normal
       // desktop path also dispatches commands, resumes agents and updates TODOs.
-      const history = mobileSnapshot(storage.data, id, null, true).messages.slice(-16);
+      const history = mobileSnapshot(storage.data, id, null, true, { turn }).messages.slice(-16);
       const context = history.map(message => message.role + ': ' + message.text).join('\n\n');
       const result = await trackedRun({
         runtime, messages: buildAgentMessages(context), env, signal: controller.signal,
@@ -917,16 +982,26 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       controller.signal.throwIfAborted();
       if (storage.data.conversations.includes(room)) {
         saveReply(storage, id, 'local:' + runtime.id, result.content, 'message', {
-          runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id,
-          model: result.model || null, requestedModel: runtime.model || null,
+          ...meta, model: result.model || null, requestedModel: runtime.model || null,
           usage: result.usage, usageRecordId: result.usageRecordId,
         });
       }
     } catch (error) {
+      if (closing) selectAttempt = false;
       if (!closing && storage.data.conversations.includes(room)) {
-        saveReply(storage, id, 'local:' + runtime.id, 'Could not respond: ' + error.message, 'error', { runtimeId: runtime.id, replyToId: turn.id, mobileReplyFailed: true });
+        // Stop keeps whatever text had already streamed.
+        const partial = controller.signal.aborted ? agent.activity?.entries?.filter(entry => entry.kind === 'text' && typeof entry.text === 'string').map(entry => entry.text).join('\n\n').trim() : '';
+        if (partial) saveReply(storage, id, 'local:' + runtime.id, partial.slice(0, MAX_MESSAGE_CHARS), 'message', { ...meta, stopped: true });
+        else if (controller.signal.aborted) {
+          saveReply(storage, id, 'local:' + runtime.id, 'Stopped before replying.', 'error', { ...meta, mobileReplyFailed: true, stopped: true });
+          selectAttempt = false;
+        } else saveReply(storage, id, 'local:' + runtime.id, 'Could not respond: ' + error.message, 'error', { ...meta, mobileReplyFailed: true });
       }
     } finally {
+      if (regeneration && selectAttempt && storage.data.messages.includes(regeneration)) {
+        regeneration.responseVersionId = turn.id;
+        storage.save();
+      }
       operations.delete(id);
       runningRooms.delete(id);
       runControllers.delete(id);
@@ -1977,13 +2052,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       const stopMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/stop$/);
       if (stopMatch && req.method === 'POST') {
-        const room = getRoom(storage, stopMatch[1]);
-        const controller = runControllers.get(room.id);
-        if (room.goal?.status === 'active') { room.goal.status = 'paused'; storage.save(); pushState(); }
-        if (room.research?.status === 'active') { room.research.status = 'paused'; storage.save(); pushState(); }
-        if (controller) controller.abort();
-        pushOperationsNow();
-        return respond(res, 200, { stopped: Boolean(controller), state: getState() });
+        const stopped = stopRoom(getRoom(storage, stopMatch[1]));
+        return respond(res, 200, { stopped, state: getState() });
       }
       // Stars and reactions live on the message so they survive restarts; the desktop app's origin changes every launch.
       const messageMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)$/);
@@ -1992,20 +2062,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const { versionId } = await readBody(req);
         const room = getRoom(storage, versionMatch[1]);
         if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply before switching versions.' });
-        const history = storage.data.messages.filter(message => message.conversationId === room.id);
-        const versions = responseVersions(history).get(versionMatch[2]);
-        if (!versions?.some(message => message.id === versionId)) return respond(res, 404, { error: 'Response version not found.' });
-        const [original] = versions;
-        if ((original.responseVersionId || original.id) !== versionId) {
-          runningRooms.add(room.id);
-          try {
-            await providers.reset(room.id);
-            if (versionId === original.id) delete original.responseVersionId;
-            else original.responseVersionId = versionId;
-            storage.save();
-          } finally { runningRooms.delete(room.id); }
-          pushState();
-        }
+        if (!await switchResponseVersion(room, versionMatch[2], versionId)) return respond(res, 404, { error: 'Response version not found.' });
         return respond(res, 200, { state: getState() });
       }
       if (messageMatch && req.method === 'DELETE') {

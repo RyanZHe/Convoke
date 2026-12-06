@@ -30,7 +30,9 @@ async function renderMermaidInto(output, source, fail) {
     theme: currentThemeName(),
     flowchart: { htmlLabels: false },
   });
-  const { svg } = await mermaid.render(`diagram-${crypto.randomUUID()}`, source);
+  // randomUUID needs a secure context; a phone paired over plain HTTP still has getRandomValues.
+  const id = crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+  const { svg } = await mermaid.render(`diagram-${id}`, source);
   if (!output.isConnected) return;
   const host = output.querySelector('.visual-canvas') || output;
   mountSvgMarkup(host, svg);

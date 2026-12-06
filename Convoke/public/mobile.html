@@ -5,47 +5,143 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#1b1a18">
   <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="dark light">
   <title>Convoke</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/mobile.css">
   <script type="module" src="/mobile.js"></script>
 </head>
 <body>
-  <main>
-    <header>
+  <div id="app">
+    <header class="topbar">
+      <button type="button" id="toggleChats" class="icon-button" aria-label="Chats" aria-expanded="false" aria-controls="chatDrawer" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+        <span id="busyBadge" class="badge" hidden></span>
+      </button>
       <div class="heading">
-        <div class="brand"><span aria-hidden="true">✳</span> Convoke</div>
-        <h1 id="title">Mobile chat</h1>
+        <h1 id="title">Convoke</h1>
+        <p class="subtitle"><span id="connectionDot" class="status-dot" aria-hidden="true"></span><span id="connection" role="status">Connecting…</span><span id="subtitleAgent"></span></p>
       </div>
-      <div class="header-actions">
-        <button type="button" id="toggleChats" class="ghost" aria-expanded="false" aria-controls="chatDrawer" hidden>Chats</button>
-        <button type="button" id="newChat" class="ghost" hidden>+ New</button>
-        <span id="connection" role="status">Connecting…</span>
+      <button type="button" id="newChat" class="icon-button" aria-label="New chat" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+      </button>
+      <div class="menu-anchor">
+        <button type="button" id="menuButton" class="icon-button" aria-label="More options" aria-haspopup="menu" aria-expanded="false" aria-controls="menu">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg>
+        </button>
+        <div id="menu" role="menu" hidden>
+          <button type="button" role="menuitem" id="themeItem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+            <span>Theme: <span id="themeLabel">System</span></span>
+          </button>
+          <button type="button" role="menuitem" id="copyChatItem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <span>Copy conversation</span>
+          </button>
+          <button type="button" role="menuitem" id="textSizeItem">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7V5h10v2M9 5v14M7 19h4"/><path d="M14 13v-1h7v1M17.5 12v7M16 19h3"/></svg>
+            <span>Text size: <span id="textSizeLabel">Normal</span></span>
+          </button>
+        </div>
       </div>
     </header>
-    <div class="workspace">
-      <nav id="chatDrawer" aria-label="Conversations" hidden>
-        <div id="chatList"></div>
-      </nav>
-      <div id="thread" tabindex="0" aria-label="Conversation">
-        <p id="hint"></p>
+    <div id="banner" role="status" hidden><span class="spinner" aria-hidden="true"></span><span id="bannerText"></span></div>
+
+    <main id="thread" tabindex="-1" aria-label="Conversation">
+      <div class="thread-inner">
+        <section id="emptyState" hidden>
+          <div class="empty-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"><path d="M32 13v38M13 32h38"/><path d="m20 20 24 24m0-24L20 44" stroke-width="4"/></g></svg>
+          </div>
+          <h2 id="emptyTitle">Ask anything</h2>
+          <p id="hint"></p>
+        </section>
         <section id="projectStatus" aria-label="Project run" hidden>
+          <div class="project-head">
+            <span class="project-label">Project run</span>
+            <span id="projectState" class="pill"></span>
+          </div>
           <p id="projectSummary" aria-live="polite"></p>
+          <ul id="projectAgents" class="agent-chips"></ul>
           <div id="projectApprovals"></div>
         </section>
         <div id="messages"></div>
-        <article id="live" hidden>
-          <h2>Assistant</h2>
-          <p id="liveText" dir="auto"></p>
+        <article id="live" class="message assistant live" hidden>
+          <div class="message-meta">
+            <span class="agent-avatar" aria-hidden="true"></span>
+            <span id="liveAgent" class="agent-name">Assistant</span>
+            <span id="liveStatus" class="live-status"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span><span id="liveStatusText">Waiting…</span></span>
+          </div>
+          <div id="liveText" class="markdown" dir="auto"></div>
         </article>
       </div>
-    </div>
+    </main>
+
+    <button type="button" id="scrollDown" class="fab" aria-label="Scroll to latest" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg>
+      <span id="scrollDot" class="fab-dot" hidden></span>
+    </button>
+
     <footer>
-      <p id="feedback" role="alert" hidden></p>
+      <div id="feedback" role="alert" hidden></div>
+      <p id="readOnly" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+        Monitoring only. Replies and approvals are turned off for this link.
+      </p>
       <form id="composer">
-        <textarea id="draft" rows="2" maxlength="20000" aria-label="Message" placeholder="Message…" autocomplete="off" disabled></textarea>
-        <button type="submit" id="send" disabled>Send</button>
+        <div class="composer-box">
+          <textarea id="draft" rows="1" maxlength="20000" aria-label="Message" placeholder="Message…" autocomplete="off" enterkeyhint="enter" disabled></textarea>
+          <div class="composer-bar">
+            <label id="agentPickerWrap" class="agent-picker" hidden>
+              <span class="visually-hidden">Agent</span>
+              <select id="agentPicker"></select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </label>
+            <div class="composer-end">
+              <span id="counter" class="counter" hidden></span>
+              <button type="button" id="stop" class="send-button stop-button" aria-label="Stop reply" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg>
+              </button>
+              <button type="submit" id="send" class="send-button" aria-label="Send" disabled>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
       </form>
     </footer>
-  </main>
+  </div>
+
+  <div id="drawerBackdrop" class="backdrop" hidden></div>
+  <nav id="chatDrawer" aria-label="Conversations" hidden>
+    <div class="drawer-head">
+      <h2>Chats</h2>
+      <button type="button" id="drawerNewChat" class="pill-button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        New chat
+      </button>
+      <button type="button" id="closeDrawer" class="icon-button" aria-label="Close chats">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <label class="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+      <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
+    </label>
+    <div id="chatList"></div>
+  </nav>
+
+  <div id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" hidden>
+    <div class="lightbox-bar">
+      <span id="lightboxTitle">Visual</span>
+      <div class="lightbox-actions">
+        <button type="button" id="zoomOut" class="icon-button" aria-label="Zoom out"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M8 11h6"/></svg></button>
+        <button type="button" id="zoomIn" class="icon-button" aria-label="Zoom in"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></svg></button>
+        <button type="button" id="closeLightbox" class="icon-button" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+      </div>
+    </div>
+    <div id="lightboxStage"></div>
+  </div>
 </body>
 </html>

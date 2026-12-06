@@ -5,11 +5,13 @@ import { mathExtension } from './math.js';
 import { imageSource } from './images.js';
 
 const escapeHtml = text => String(text ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+// randomUUID needs a secure context; a phone paired over plain HTTP still has getRandomValues.
+const randomId = () => crypto.randomUUID?.() ?? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
 export function renderMarkdown(source, options = {}) {
   const equations = [];
   const images = [];
-  const marker = `convoke-math-${crypto.randomUUID()}`;
+  const marker = `convoke-math-${randomId()}`;
   const markdown = new Marked(mathExtension(token => {
     const index = equations.push(token) - 1;
     return `<span data-convoke-math="${marker}-${index}"></span>`;
@@ -29,10 +31,11 @@ export function renderMarkdown(source, options = {}) {
     SANITIZE_NAMED_PROPS: true,
     ADD_TAGS: ['span'],
   });
-  if (globalThis.convokeNavigation) {
-    // Electron hands new-window requests to the browser without unloading the chat.
+  if (globalThis.convokeNavigation || options.externalLinks) {
+    // Electron hands new-window requests to the browser without unloading the chat; the phone page opens a tab.
     for (const link of fragment.querySelectorAll('a[href]')) {
-      const destination = URL.parse(link.getAttribute('href'), location.href);
+      let destination = null;
+      try { destination = new URL(link.getAttribute('href'), location.href); } catch { /* not a URL */ }
       if ((destination?.protocol === 'http:' || destination?.protocol === 'https:') && destination.origin !== location.origin) {
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
