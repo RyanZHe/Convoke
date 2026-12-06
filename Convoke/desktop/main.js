@@ -972,19 +972,51 @@ Also \(x_i^2\) and \[y = x + 1\].
       const executionRepo = executionForm.querySelector('.execution-repo-field select');
       if (!executionRepo || executionRepo.value !== '' || !executionRepo.options[0]?.textContent.includes('Attach a repository')) throw new Error('Execution settings offered a repository the folder does not have');
       if (!buttonNamed(executionForm, 'Save and turn on')?.disabled) throw new Error('Execution could be turned on without a repository');
-      for (const text of ['Agent', 'Attempts per step', 'never pushes, merges']) {
+      for (const text of ['Agent', 'Attempts per step', 'Repair attempts', 'Project checks', 'never pushes, merges']) {
         if (!executionForm.textContent.includes(text)) throw new Error('Execution settings are missing: ' + text);
       }
       buttonNamed(executionForm, 'Cancel').click();
       await waitFor(() => !body().querySelector('.execution-settings') && buttonNamed(body().querySelector('.execution-panel'), 'Set up'), 'Execution settings did not close');
       if ((await send('/api/state', 'GET')).featureExecution?.[folder.id]) throw new Error('Cancelling execution setup saved settings');
 
-      // Feature Detail shows the agreed scope and its history.
+      // Feature Detail shows the agreed scope and its history, and renders persisted verification evidence.
       [...body().querySelectorAll('.roadmap-row .feature-title-link')].find(item => item.textContent === 'Resume unfinished work').click();
       await waitFor(() => body().querySelector('.feature-detail h2')?.textContent === 'Resume unfinished work', 'Feature detail did not open');
       const detail = body().textContent;
       for (const text of ['AC-1', '#2 on the roadmap', 'You accepted revision 1', 'You moved this from #1 to #2']) {
         if (!detail.includes(text)) throw new Error('Feature detail is missing: ' + text);
+      }
+      const { renderFeatureDetail } = await import('/features.js');
+      const evidenceHost = document.createElement('div');
+      const sampleVerified = {
+        id: 'smoke-verified', folderId: folder.id, title: 'Verified feature', decision: 'accepted', stage: 'ready',
+        scopeRevision: 1, approval: { scopeRevision: 1, at: new Date().toISOString() }, revision: 2,
+        problem: 'Buggy display.', scope: 'Show the last active task.', criteria: [{ id: 'AC-1', text: 'Completed task is hidden.' }],
+        sources: [], history: [{ action: 'ready', actor: { kind: 'execution' }, commit: '22222222bbbb', scopeRevision: 1, at: new Date().toISOString() }],
+        execution: {
+          runId: 'smoke-run', scopeRevision: 1, status: 'done', repairAttempts: 1,
+          policy: { repository: { path: '/repo' }, runtimeId: 'claude', maxAttempts: 3, maxRepairs: 3, checks: ['node test.mjs'] },
+          worktree: { path: '/trees/f1', branch: 'convoke/feature-verified', base: '00000000aaaa' },
+          candidateCommit: '22222222bbbb', diffStat: ' tasks.js | 2 +-\\n 1 file changed',
+          checkResults: [
+            { id: 'ck1', command: 'node test.mjs', commit: '11111111aaaa', scopeRevision: 1, status: 'failed', actual: 'Exited with code 1', expected: 'Exit code 0', excerpt: 'AssertionError' },
+            { id: 'ck2', command: 'node test.mjs', commit: '22222222bbbb', scopeRevision: 1, status: 'passed', actual: 'Exited with code 0', expected: 'Exit code 0', excerpt: 'REGRESSION_SUITE_OK' },
+          ],
+          criterionResults: [
+            { id: 'cr1', criterionId: 'AC-1', commit: '11111111aaaa', scopeRevision: 1, status: 'failed', steps: ['Complete task'], expected: 'Hidden', actual: 'Still visible' },
+            { id: 'cr2', criterionId: 'AC-1', commit: '22222222bbbb', scopeRevision: 1, status: 'passed', steps: ['Complete task'], expected: 'Hidden', actual: 'Hidden after fix' },
+          ],
+          bugs: [{
+            id: 'b1', key: 'BUG-1', title: 'Completed task still shown', severity: 'blocker', releaseBlocking: true,
+            criterionId: 'AC-1', status: 'verified', steps: ['Complete task'], expected: 'Hidden', actual: 'Still visible',
+            foundAtCommit: '11111111aaaa', foundAtScopeRevision: 1, fixCommit: '22222222bbbb', verifiedAtCommit: '22222222bbbb',
+            retestHistory: [{ commit: '22222222bbbb', status: 'passed', actual: 'No longer shown' }],
+          }],
+        },
+      };
+      renderFeatureDetail(evidenceHost, { state: { features: [sampleVerified], featureRoadmaps: { [folder.id]: { order: ['smoke-verified'], revision: 1 } }, conversations: [], projectTasks: [] }, folder, feature: sampleVerified, callbacks: {} });
+      for (const text of ['Ready for delivery', 'Worktree diff', 'tasks.js | 2 +-', 'BUG-1', 'Completed task still shown', 'Earlier commit', 'REGRESSION_SUITE_OK', 'Retest Passed']) {
+        if (!evidenceHost.textContent.includes(text)) throw new Error('Feature detail verification evidence is missing: ' + text);
       }
       const state = await send('/api/state', 'GET');
       const deferred = state.features.find(item => item.title === 'Export history');

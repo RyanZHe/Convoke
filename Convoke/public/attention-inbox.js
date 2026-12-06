@@ -486,6 +486,7 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     if (run.status === 'question') {
       for (const question of (Array.isArray(run.questions) ? run.questions : []).filter(item => item && !item.answer)) {
         const criterion = (feature.criteria || []).find(item => item.id === question.criterionId);
+        const fromTester = question.from === 'tester';
         items.push({
           ...base,
           key: `feature-question:${feature.id}:${question.id}`,
@@ -493,8 +494,8 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
           group: ATTENTION_FILTER_GROUP.feature_question,
           priority: ATTENTION_PRIORITY.feature_question,
           urgency: 'urgent',
-          conversationId: run.plannerConversationId || null,
-          agentName: 'Planner',
+          conversationId: fromTester ? (run.testerConversationId || null) : (run.plannerConversationId || null),
+          agentName: fromTester ? 'Tester' : 'Planner',
           label: 'Decision needed',
           summary: clip(question.question, 160),
           detail: clip(`Options: ${(question.options || []).join(' · ')}${criterion ? ` — affects ${criterion.id}: ${criterion.text}` : ''}`, 220),
@@ -502,6 +503,7 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
         });
       }
     } else if (run.status === 'blocked' && run.blocked) {
+      const testBlock = ['verification', 'environment'].includes(run.blocked.kind);
       items.push({
         ...base,
         key: `feature-blocked:${feature.id}:${run.runId}`,
@@ -509,8 +511,10 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
         group: ATTENTION_FILTER_GROUP.feature_blocked,
         priority: ATTENTION_PRIORITY.feature_blocked,
         urgency: 'error',
-        conversationId: run.workerConversationId || run.plannerConversationId || null,
-        agentName: 'Feature run',
+        conversationId: testBlock
+          ? (run.testerConversationId || run.workerConversationId || run.plannerConversationId || null)
+          : (run.workerConversationId || run.plannerConversationId || null),
+        agentName: testBlock ? 'Tester' : 'Feature run',
         label: 'Feature blocked',
         summary: clip(run.blocked.reason || 'This feature run needs you.', 160),
         detail: clip(run.blocked.detail || '', 220),

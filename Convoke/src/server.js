@@ -71,9 +71,9 @@ import { petSettings, validatePetSettings, petActivity } from './pet.js';
 import { avatarInstructions, readAvatarExpression } from './pet-expressions.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
 import { validateFolderBrief, createProjectTask, updateProjectTask, deleteProjectTask, unlinkConversationTasks, latestFolderProject, buildTaskDispatchPrompt, syncTaskOnTurnStart, syncTaskAfterTurn, buildProjectTaskContext, unresolvedBlockers } from './project-tasks.js';
-import { createFeature, editFeature, decideFeature, reorderRoadmap, resolveDuplicate, unlinkConversationFeatures, featureAgentInstructions, createFeatureBroker } from './features.js';
+import { createFeature, editFeature, decideFeature, reorderRoadmap, resolveDuplicate, unlinkConversationFeatures, featureAgentInstructions, createFeatureBroker, findFeature } from './features.js';
 import { createDiscoveryRunner, updateDiscoverySettings } from './discovery.js';
-import { createFeatureExecutor, updateExecutionSettings } from './feature-execution.js';
+import { createFeatureExecutor, readFeatureDiff, updateExecutionSettings } from './feature-execution.js';
 import { normalizeTaskAgentPolicy, validateTaskAgentPolicy, readTodoDirectives, processAgentTodoAction, decideTodoUpdate, todoAgentInstructions, createTodoBroker } from './project-task-agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -810,10 +810,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const suggestingRooms = new Map();
   const operations = new Map();
   const runControllers = new Map();
-  // Feature execution: the coordinator runs its planner and worker steps as ordinary turns in folder
-  // chats, so they stream, stop, and record usage like any other reply, with or without a window open.
+  // Feature execution: the coordinator runs its planner, worker, tester, and repair steps as
+  // ordinary turns in folder chats, so they stream, stop, and record usage with or without a window.
   const featureExecution = createFeatureExecutor({
-    store: storage, env, detectRuntimes: detectRuntimesImpl,
+    store: storage, env, detectRuntimes: detectRuntimesImpl, runCommand: runCommandImpl,
     isBusy: roomId => runningRooms.has(roomId),
     launchTurn: (room, turn) => { void runTurn({ room, turn, requestOptions: turn.requestOptions, body: turn.body }); },
     stopTurn: roomId => runControllers.get(roomId)?.abort(),
@@ -2156,8 +2156,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
         }
       }
-      // Feature execution: the owner binds the repository and agent, pauses or runs it, answers the
-      // planner's questions, and confirms the implemented commit. Agents never reach these routes.
+      // Feature execution: the owner binds the repository, agent, checks, and limits, pauses or runs
+      // it, answers questions, inspects the worktree diff, and manages retries. Agents never reach these routes.
+      const featureDiffMatch = pathname.match(/^\/api\/features\/([\w-]+)\/execution\/diff$/);
+      if (req.method === 'GET' && featureDiffMatch) {
+        try {
+          const feature = findFeature(storage.data, featureDiffMatch[1]);
+          if (!feature) return respond(res, 404, { error: 'Feature not found' });
+          const diff = await readFeatureDiff(feature);
+          return respond(res, 200, { diff });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
+        }
+      }
       const executionMatch = pathname.match(/^\/api\/folders\/([\w-]+)\/execution(\/run)?$/);
       const featureRunMatch = pathname.match(/^\/api\/features\/([\w-]+)\/execution\/(answer|retry|restart|ready)$/);
       if ((req.method === 'PUT' && executionMatch && !executionMatch[2]) || (req.method === 'POST' && (executionMatch?.[2] || featureRunMatch))) {

@@ -6307,6 +6307,8 @@ let discoveryDraft = null;
 // Execution settings form on the Roadmap: which folder has it open, and its unsaved values.
 let executionSettingsFolderId = null;
 let executionDraft = null;
+// Lazy-loaded full worktree diff shown inside Feature Detail.
+let featureDiffState = null;
 
 function syncTasksViewToggle() {
   $('tasksPage')?.classList.toggle('is-board', tasksViewMode === 'board');
@@ -7130,7 +7132,7 @@ function featureCallbacks(folderId) {
     answerQuestion: async (feature, question, answer) => {
       try {
         await request(`/api/features/${encodeURIComponent(feature.id)}/execution/answer`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId, questionId: question.id, answer }) });
-        toast('Answer sent to the planner');
+        toast(question.from === 'tester' ? 'Answer sent to the tester' : 'Answer sent to the planner');
         refresh();
       } catch (error) {
         if (error.stale) reloadAfterConflict(error.message);
@@ -7159,14 +7161,26 @@ function featureCallbacks(folderId) {
         }
       }, { confirmLabel: 'Start over' });
     },
-    markReady: async feature => {
-      try {
-        await request(`/api/features/${encodeURIComponent(feature.id)}/execution/ready`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId, commit: feature.execution.candidateCommit }) });
-        toast(`“${feature.title}” is ready for delivery`);
+    toggleDiff: async feature => {
+      const commit = feature.execution?.candidateCommit || null;
+      if (featureDiffState && featureDiffState.featureId === feature.id && featureDiffState.commit === commit) {
+        featureDiffState = { ...featureDiffState, open: !featureDiffState.open };
         refresh();
+        return;
+      }
+      featureDiffState = { featureId: feature.id, commit, open: true, loading: true, data: null, error: null };
+      refresh();
+      try {
+        const { diff } = await request(`/api/features/${encodeURIComponent(feature.id)}/execution/diff`);
+        if (featureDiffState?.featureId === feature.id && featureDiffState.commit === commit) {
+          featureDiffState = { featureId: feature.id, commit, open: true, loading: false, data: diff, error: null };
+          refresh();
+        }
       } catch (error) {
-        if (error.stale) reloadAfterConflict(error.message);
-        else toast(error.message, { tone: 'error' });
+        if (featureDiffState?.featureId === feature.id && featureDiffState.commit === commit) {
+          featureDiffState = { featureId: feature.id, commit, open: true, loading: false, data: null, error: error.message };
+          refresh();
+        }
       }
     },
   };
@@ -7208,8 +7222,9 @@ function renderFeatureWorkbench(folder, view, featureId) {
     discovery: view === 'proposals' ? [discoveryState.revision, discoveryState.schedule, discoveryState.runs?.[0] || null, folder.brief || '', chatRuntimes.filter(runtime => runtime.enabled).map(runtime => runtime.id)] : null,
     executionOpen,
     execution: view === 'roadmap' ? [executionFor(state, folder.id), executionRunners.map(runtime => runtime.id)] : null,
+    diff: view === 'feature' && featureDiffState?.featureId === featureId ? [featureDiffState.commit, featureDiffState.open, featureDiffState.loading, Boolean(featureDiffState.data), featureDiffState.error] : null,
     roadmap: state.featureRoadmaps?.[folder.id] || null,
-    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision, item.stage, item.execution?.status, item.execution?.updatedAt, Boolean(item.execution?.turn)]),
+    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision, item.stage, item.execution?.status, item.execution?.updatedAt, Boolean(item.execution?.turn), item.execution?.candidateCommit, (item.execution?.bugs || []).length, (item.execution?.criterionResults || []).length, (item.execution?.checkResults || []).length]),
     tasks: (state.projectTasks || []).filter(task => task.folderId === folder.id && task.featureId).map(task => [task.id, task.status, task.title, task.featureId, task.commit]),
     chats: folderChats.map(chat => [chat.id, chat.title]),
   });
@@ -7233,7 +7248,7 @@ function renderFeatureWorkbench(folder, view, featureId) {
       runtimes: executionRunners,
     } });
   }
-  else renderFeatureDetail(body, { state, folder, feature, editing, draft, folderChats, repositories, callbacks });
+  else renderFeatureDetail(body, { state, folder, feature, editing, draft, diffState: featureDiffState, folderChats, repositories, callbacks });
 }
 
 function renderTasksPage(explicitFolder = null) {

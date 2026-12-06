@@ -169,17 +169,29 @@ export function historyText(entry) {
     case 'merged-from': return `${who} merged “${entry.featureTitle || 'a proposal'}” into this${entry.count ? ` (${plural(entry.count, 'source')})` : ''}`;
     case 'kept-separate': return `${who} kept this separate from “${entry.featureTitle || 'another feature'}”`;
     case 'execution-started': return `${who} started building this${AGENT_NAMES[entry.runtimeId] ? ` with ${AGENT_NAMES[entry.runtimeId]}` : ''}`;
-    case 'execution-question': return `The planner asked ${plural(entry.count || 1, 'question')}`;
+    case 'execution-question': return `${entry.from === 'tester' ? 'The tester' : 'The planner'} asked ${plural(entry.count || 1, 'question')}`;
     case 'execution-answered': return `${who} answered “${entry.question || 'a question'}”: ${entry.answer || ''}`;
     case 'execution-planned': return `The planner split this into ${plural(entry.taskCount || 0, 'task')}`;
     case 'execution-worktree': return `${who} ${entry.adopted ? 'adopted' : 'created'} worktree ${entry.branch || ''}`.trim();
     case 'execution-task-done': return `${who} committed “${entry.taskTitle || 'a task'}” at ${shortCommit(entry.commit)}${entry.recovered ? ' (recovered after a restart)' : ''}`;
-    case 'execution-implemented': return `Implementation finished at ${shortCommit(entry.commit)}; waiting for verification`;
+    case 'execution-implemented': return `Implementation finished at ${shortCommit(entry.commit)}; starting verification`;
+    case 'execution-commit-updated': return `Candidate commit updated to ${shortCommit(entry.commit)}; earlier verification results invalidated`;
+    case 'bug-opened': return `Tester filed ${entry.bugKey || 'a bug'} (${entry.severity || 'major'}${entry.criterionId ? `, ${entry.criterionId}` : ''}) at ${shortCommit(entry.commit)}: ${entry.title || ''}`.trim();
+    case 'bug-verified': return `Tester verified ${entry.bugKey || 'a bug'} at ${shortCommit(entry.commit)}: ${entry.title || ''}`.trim();
+    case 'verification-failed': return `Verification failed at ${shortCommit(entry.commit)}${entry.bugKeys?.length ? ` (${entry.bugKeys.join(', ')})` : ''}${entry.limitReached ? '; repair limit reached' : entry.repairAttempt ? `; started repair attempt ${entry.repairAttempt}` : ''}`;
+    case 'verification-env-retry': return `Verification hit a test-environment failure at ${shortCommit(entry.commit)} (attempt ${entry.attempt || 1}): ${entry.reason || ''}`.trim();
+    case 'execution-repaired': return `${who} committed repair attempt ${entry.attempt || 1}${entry.bugKeys?.length ? ` for ${entry.bugKeys.join(', ')}` : ''} at ${shortCommit(entry.commit)}${entry.recovered ? ' (recovered after a restart)' : ''}`;
     case 'execution-blocked': return `The run was blocked: ${entry.reason || 'it needs you'}`;
     case 'execution-retried': return `${who} retried the run`;
-    case 'execution-recovered': return `${who} restarted during ${entry.step === 'plan' ? 'planning' : 'a task'} and ${entry.outcome === 'committed' ? 'kept its commit' : entry.outcome === 'applied' ? 'used the saved plan' : 'resumed the same step'}`;
+    case 'execution-recovered': {
+      const stepLabel = entry.step === 'plan' ? 'planning' : entry.step === 'verify' ? 'verification' : entry.step === 'repair' ? 'a repair' : 'a task';
+      const outcomeLabel = entry.outcome === 'committed' ? 'kept its commit' : entry.outcome === 'applied' ? 'used the saved result' : 'resumed the same step';
+      return `${who} restarted during ${stepLabel} and ${outcomeLabel}`;
+    }
     case 'execution-stopped': return `The run stopped: ${entry.reason || 'no reason given'}`;
-    case 'ready': return `${who} marked ${shortCommit(entry.commit)} ready for delivery`;
+    case 'ready': return entry.actor?.kind === 'execution'
+      ? `Verification passed on ${shortCommit(entry.commit)}${entry.scopeRevision ? ` (revision ${entry.scopeRevision})` : ''}; marked ready for delivery`
+      : `${who} marked ${shortCommit(entry.commit)} ready for delivery`;
     default: return `${who} updated this`;
   }
 }
@@ -261,9 +273,13 @@ export function discoveryRunSummary(run) {
 
 // ─── Execution helpers ──────────────────────────────────────────────────────
 
-const ACTIVE_RUN = new Set(['planning', 'question', 'preparing', 'implementing', 'verifying', 'blocked']);
-export const EXECUTION_STEP_LABELS = Object.freeze({ planning: 'Planning', question: 'Needs your answer', preparing: 'Preparing worktree', implementing: 'Building', verifying: 'Awaiting verification', blocked: 'Blocked', done: 'Ready for delivery', stopped: 'Stopped' });
+const ACTIVE_RUN = new Set(['planning', 'question', 'preparing', 'implementing', 'verifying', 'repairing', 'blocked']);
+export const EXECUTION_STEP_LABELS = Object.freeze({ planning: 'Planning', question: 'Needs your answer', preparing: 'Preparing worktree', implementing: 'Building', verifying: 'Testing', repairing: 'Fixing bugs', blocked: 'Blocked', done: 'Ready for delivery', stopped: 'Stopped' });
 export const EXECUTION_ATTEMPT_CHOICES = Object.freeze([1, 2, 3, 4, 5]);
+export const EXECUTION_REPAIR_CHOICES = Object.freeze([0, 1, 2, 3, 4, 5]);
+const BUG_SEVERITY_LABELS = { blocker: 'Blocker', major: 'Major', minor: 'Minor' };
+const BUG_STATUS_LABELS = { open: 'Open', fixing: 'Fixing', fixed: 'Fixed · awaiting retest', verified: 'Verified' };
+const CHECK_STATUS_LABELS = { passed: 'Passed', failed: 'Failed', timed_out: 'Timed out', error: 'Error', blocked: 'Blocked', ambiguous: 'Ambiguous' };
 
 export function shortCommit(sha) {
   return typeof sha === 'string' ? sha.slice(0, 8) : '';
@@ -295,7 +311,11 @@ export function executionSummary(feature, projectTasks = []) {
   const retry = run.attempt && run.lastError ? ` Attempt ${run.attempt + 1} of ${run.policy?.maxAttempts || 3} follows: ${run.lastError}` : '';
   switch (run.status) {
     case 'planning': return (run.turn ? 'The planner is reading the repository and writing the plan.' : 'Waiting to plan.') + retry;
-    case 'question': return `The planner needs your answer to ${plural((run.questions || []).filter(item => !item.answer).length, 'question')} before it can plan.`;
+    case 'question': {
+      const pending = (run.questions || []).filter(item => !item.answer);
+      const fromTester = pending.some(item => item.from === 'tester');
+      return `${fromTester ? 'The tester' : 'The planner'} needs your answer to ${plural(pending.length, 'question')} before continuing.`;
+    }
     case 'preparing': return 'Creating the feature worktree.';
     case 'implementing': {
       const current = tasks.find(task => task.id === run.turn?.taskId) || tasks.find(task => task.status !== 'done');
@@ -303,9 +323,20 @@ export function executionSummary(feature, projectTasks = []) {
       if (!current) return 'Building.';
       return `${run.turn ? 'Working on' : 'Next up:'} task ${tasks.indexOf(current) + 1} of ${tasks.length}, “${current.title}”. ${plural(done, 'task')} committed.${retry}`;
     }
-    case 'verifying': return `All tasks are committed on ${run.worktree?.branch || 'the feature branch'} at ${shortCommit(run.candidateCommit)}. Waiting for verification before delivery.`;
+    case 'verifying': return (run.turn
+      ? `Running project checks and independent testing on ${shortCommit(run.candidateCommit)} in a clean checkout.`
+      : `Waiting to verify ${shortCommit(run.candidateCommit)} in a clean checkout.`) + retry;
+    case 'repairing': {
+      const open = (run.bugs || []).filter(bug => bug.releaseBlocking !== false && bug.status !== 'verified');
+      const maxRepairs = run.policy?.maxRepairs ?? 3;
+      const list = open.map(bug => bug.key).join(', ');
+      return `${run.turn ? 'Fixing' : 'Queued repair for'} ${list || 'open bugs'} in the feature worktree (repair attempt ${run.repairAttempts || 1} of ${maxRepairs}).${retry}`;
+    }
     case 'blocked': return `Blocked: ${run.blocked?.reason || 'it needs you.'}`;
-    case 'done': return `Ready for delivery at ${shortCommit(run.candidateCommit)}.`;
+    case 'done': {
+      const limitations = (run.bugs || []).filter(bug => bug.releaseBlocking === false && bug.status !== 'verified').length;
+      return `Ready for delivery at ${shortCommit(run.candidateCommit)}.${limitations ? ` ${plural(limitations, 'minor limitation')} noted.` : ''}`;
+    }
     case 'stopped': return 'This run stopped. The feature runs again from planning when it is next in line.';
     default: return '';
   }
@@ -318,11 +349,14 @@ export function executionStatusText(state, folderId) {
   if (!settings.enabled || !settings.policy) {
     return settings.policy
       ? `Off.${active ? ` “${active.title}” keeps its progress until you turn it back on.` : ' Turn it on to build the first approved feature.'}`
-      : 'Off. Choose a repository and an agent, and Convoke will plan and build the first approved feature in its own worktree, even with this window closed.';
+      : 'Off. Choose a repository and an agent, and Convoke will plan, build, and test the first approved feature in its own worktree, even with this window closed.';
   }
   const where = `${AGENT_NAMES[settings.policy.runtimeId] || settings.policy.runtimeId} · ${repoName(settings.policy.repository.path)}`;
   if (settings.pause) return `Paused: ${settings.pause.reason}${active?.execution?.turn ? ' The step already running will finish first.' : ''}`;
-  if (active) return `On · ${where}. Building “${active.title}”.`;
+  if (active) {
+    const verb = active.execution?.status === 'verifying' ? 'Testing' : active.execution?.status === 'repairing' ? 'Fixing' : 'Building';
+    return `On · ${where}. ${verb} “${active.title}”.`;
+  }
   return `On · ${where}. Waiting for the next approved feature.`;
 }
 
@@ -341,11 +375,22 @@ export function executionFormValues(settings, repositories = [], runtimes = []) 
     repository: settings?.policy?.repository?.path || repositories[0] || '',
     runtimeId: settings?.policy?.runtimeId || runtimes[0]?.id || '',
     maxAttempts: settings?.policy?.maxAttempts || 3,
+    maxRepairs: settings?.policy?.maxRepairs ?? 3,
+    checksText: (settings?.policy?.checks || []).join('\n'),
   };
 }
 
 export function executionPayload(values, revision, { enabled = true } = {}) {
-  return { revision, enabled, repository: values.repository, runtimeId: values.runtimeId, maxAttempts: Number(values.maxAttempts) };
+  const checks = String(values.checksText || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return {
+    revision,
+    enabled,
+    repository: values.repository,
+    runtimeId: values.runtimeId,
+    maxAttempts: Number(values.maxAttempts),
+    maxRepairs: Number(values.maxRepairs ?? 3),
+    checks,
+  };
 }
 
 // ─── Shared pieces ──────────────────────────────────────────────────────────
@@ -775,13 +820,28 @@ function renderExecutionSettings(container, { settings, values, repositories, ru
   for (const count of EXECUTION_ATTEMPT_CHOICES) child(attempts, 'option', '', count === 1 ? '1 (no retries)' : String(count)).value = String(count);
   attempts.value = String(draft.maxAttempts);
 
+  const repairsField = child(grid, 'label', 'task-editor-field');
+  child(repairsField, 'span', '', 'Repair attempts');
+  const repairs = child(repairsField, 'select');
+  for (const count of EXECUTION_REPAIR_CHOICES) child(repairs, 'option', '', count === 0 ? '0 (no auto-repair)' : String(count)).value = String(count);
+  repairs.value = String(draft.maxRepairs ?? 3);
+
+  const checksField = child(grid, 'label', 'task-editor-field execution-checks-field');
+  child(checksField, 'span', '', 'Project checks');
+  const checks = child(checksField, 'textarea');
+  checks.rows = 2;
+  checks.maxLength = 10000;
+  checks.placeholder = 'npm test';
+  checks.value = draft.checksText || '';
+  child(checksField, 'span', 'feature-meta-text', 'Optional commands (one per line) Convoke runs in a clean checkout of every candidate commit.');
+
   const rules = child(form, 'div', 'execution-policy');
   child(rules, 'p', 'feature-meta-text', 'The agent may:');
   const list = child(rules, 'ul', 'execution-policy-list');
   child(list, 'li', '', 'Read this repository to plan the first approved feature on the roadmap.');
   child(list, 'li', '', 'Edit files and run commands without asking, inside a new worktree created for that feature.');
-  child(list, 'li', '', 'Commit each finished task to the feature’s own branch.');
-  child(form, 'p', 'feature-hint', 'It never pushes, merges, or changes your checkout. A failed step is retried up to the number of attempts above, then waits for you in the Attention Inbox. Work continues while this window is closed.');
+  child(list, 'li', '', 'Commit each finished task to the feature’s own branch, then verify it in a clean checkout and repair bugs up to the repair limit.');
+  child(form, 'p', 'feature-hint', 'It never pushes, merges, or changes your checkout. A failed step is retried up to the number of attempts above, and unresolved bugs stop at the repair limit and wait for you in the Attention Inbox. Work continues while this window is closed.');
 
   const actions = child(form, 'div', 'task-editor-actions');
   const save = child(actions, 'button', 'send-button', settings.enabled ? 'Save' : 'Save and turn on');
@@ -794,6 +854,8 @@ function renderExecutionSettings(container, { settings, values, repositories, ru
   repo.onchange = () => { draft.repository = repo.value; changed(); };
   agent.onchange = () => { draft.runtimeId = agent.value; changed(); };
   attempts.onchange = () => { draft.maxAttempts = Number(attempts.value); changed(); };
+  repairs.onchange = () => { draft.maxRepairs = Number(repairs.value); changed(); };
+  checks.oninput = () => { draft.checksText = checks.value; changed(); };
   if (settings.enabled) button(actions, 'secondary-button', 'Turn off', () => onTurnOff?.());
   button(actions, 'secondary-button', 'Cancel', () => onCancel?.());
   form.onsubmit = event => {
@@ -878,17 +940,90 @@ function factRow(list, label, value) {
   child(child(list, 'dd', ''), 'code', 'feature-repo-path', value);
 }
 
-/** Feature Detail's account of the run: what it is doing, what it needs, and where the work is. */
-function renderExecutionSection(parent, feature, state, callbacks) {
+function statusPillClass(status) {
+  if (status === 'passed' || status === 'verified') return 'task-pill is-ok';
+  if (status === 'failed' || status === 'timed_out' || status === 'error' || status === 'open' || status === 'blocker') return 'task-pill is-warn';
+  if (status === 'fixing' || status === 'fixed' || status === 'major' || status === 'ambiguous' || status === 'blocked') return 'task-pill is-info';
+  return 'task-pill';
+}
+
+function renderCheckResultCard(list, item, currentCommit, currentScope) {
+  const stale = item.commit !== currentCommit || item.scopeRevision !== currentScope;
+  const row = child(list, 'li', `verification-item${stale ? ' is-stale' : ''}`);
+  const head = child(row, 'div', 'task-row-meta');
+  child(head, 'span', statusPillClass(item.status), CHECK_STATUS_LABELS[item.status] || item.status);
+  child(head, 'code', 'feature-repo-path', item.command);
+  child(head, 'span', 'feature-meta-text', `${shortCommit(item.commit)} · r${item.scopeRevision}`);
+  if (stale) child(head, 'span', 'task-pill', 'Earlier commit');
+  if (item.expected || item.actual) {
+    child(row, 'p', 'feature-meta-text', `${item.expected ? `Expected: ${item.expected} · ` : ''}Actual: ${item.actual || '—'}`);
+  }
+  if (item.excerpt) child(row, 'pre', 'verification-excerpt', item.excerpt);
+}
+
+function renderCriterionResultCard(list, item, currentCommit, currentScope) {
+  const stale = item.commit !== currentCommit || item.scopeRevision !== currentScope;
+  const row = child(list, 'li', `verification-item${stale ? ' is-stale' : ''}`);
+  const head = child(row, 'div', 'task-row-meta');
+  child(head, 'span', 'feature-criterion-id', item.criterionId);
+  child(head, 'span', statusPillClass(item.status), CHECK_STATUS_LABELS[item.status] || item.status);
+  child(head, 'span', 'feature-meta-text', `${shortCommit(item.commit)} · r${item.scopeRevision}${item.at ? ` · ${shortDate(item.at)}` : ''}`);
+  if (stale) child(head, 'span', 'task-pill', 'Earlier commit');
+  if (item.check) child(row, 'p', 'feature-text', item.check);
+  if (item.steps?.length) {
+    const steps = child(row, 'ol', 'verification-steps');
+    for (const stepText of item.steps) child(steps, 'li', '', stepText);
+  }
+  if (item.expected) child(row, 'p', 'feature-meta-text', `Expected: ${item.expected}`);
+  if (item.actual) child(row, 'p', 'feature-text', `Actual: ${item.actual}`);
+  if (item.artifact) child(row, 'p', 'feature-meta-text', `Artifact: ${item.artifact}`);
+  if (item.excerpt) child(row, 'pre', 'verification-excerpt', item.excerpt);
+}
+
+function renderBugCard(list, bug) {
+  const row = child(list, 'li', `verification-bug is-${bug.status}`);
+  const head = child(row, 'div', 'task-row-meta');
+  child(head, 'span', 'feature-criterion-id', bug.key);
+  child(head, 'span', statusPillClass(bug.severity), BUG_SEVERITY_LABELS[bug.severity] || bug.severity);
+  child(head, 'span', statusPillClass(bug.status), BUG_STATUS_LABELS[bug.status] || bug.status);
+  if (bug.criterionId) child(head, 'span', 'feature-criterion-id', bug.criterionId);
+  if (bug.releaseBlocking === false && bug.status !== 'verified') child(head, 'span', 'task-pill', 'Remaining limitation');
+  child(row, 'p', 'execution-question-text', bug.title);
+  if (bug.steps?.length) {
+    const steps = child(row, 'ol', 'verification-steps');
+    for (const stepText of bug.steps) child(steps, 'li', '', stepText);
+  }
+  if (bug.expected) child(row, 'p', 'feature-meta-text', `Expected: ${bug.expected}`);
+  if (bug.actual) child(row, 'p', 'feature-text', `Actual: ${bug.actual}`);
+  const commits = [];
+  if (bug.foundAtCommit) commits.push(`Found at ${shortCommit(bug.foundAtCommit)} (r${bug.foundAtScopeRevision ?? '?'})`);
+  if (bug.fixCommit) commits.push(`Fixed at ${shortCommit(bug.fixCommit)}`);
+  if (bug.verifiedAtCommit) commits.push(`Verified at ${shortCommit(bug.verifiedAtCommit)}`);
+  if (commits.length) child(row, 'p', 'feature-meta-text', commits.join(' · '));
+  if (bug.fixNote) child(row, 'p', 'feature-meta-text', `Fix note: ${bug.fixNote}`);
+  if (bug.excerpt) child(row, 'pre', 'verification-excerpt', bug.excerpt);
+  if (bug.retestHistory?.length) {
+    const retests = child(row, 'ul', 'verification-retests');
+    for (const entry of bug.retestHistory) {
+      const li = child(retests, 'li', '');
+      child(li, 'span', statusPillClass(entry.status), `Retest ${CHECK_STATUS_LABELS[entry.status] || entry.status}`);
+      child(li, 'span', 'feature-meta-text', ` at ${shortCommit(entry.commit)}${entry.actual ? ` — ${entry.actual}` : ''}`);
+    }
+  }
+}
+
+/** Feature Detail's account of the run: what it is doing, what it needs, diff, checks, and bugs. */
+function renderExecutionSection(parent, feature, state, callbacks, { diffState = null } = {}) {
   const run = feature.execution;
   const tasks = executionTasks(feature, state?.projectTasks || []);
   const wrap = section(parent, 'Execution');
   wrap.classList.add('execution-section');
   const pills = child(wrap, 'div', 'task-row-meta');
-  const cls = { blocked: 'task-pill is-warn', question: 'task-pill is-warn', done: 'task-pill is-ok' }[run.status] || 'task-pill is-info';
+  const cls = { blocked: 'task-pill is-warn', question: 'task-pill is-warn', repairing: 'task-pill is-warn', done: 'task-pill is-ok' }[run.status] || 'task-pill is-info';
   child(pills, 'span', cls, EXECUTION_STEP_LABELS[run.status] || run.status);
   if (run.turn) child(pills, 'span', 'task-pill is-accent', 'Running now');
   if (run.attempt && ACTIVE_RUN.has(run.status) && run.status !== 'blocked') child(pills, 'span', 'task-pill is-warn', `Attempt ${run.attempt + 1} of ${run.policy?.maxAttempts || 3}`);
+  if (run.repairAttempts > 0) child(pills, 'span', 'task-pill', `Repairs: ${run.repairAttempts}/${run.policy?.maxRepairs ?? 3}`);
   child(pills, 'span', 'feature-meta-text', `Started ${shortDate(run.startedAt)}${run.policy?.runtimeId ? ` · ${AGENT_NAMES[run.policy.runtimeId] || run.policy.runtimeId}` : ''}`);
   child(wrap, 'p', run.status === 'blocked' ? 'feature-warning' : 'feature-text', executionSummary(feature, state?.projectTasks || []));
 
@@ -908,11 +1043,8 @@ function renderExecutionSection(parent, feature, state, callbacks) {
     if (run.blocked.kind !== 'scope') button(actions, 'send-button', 'Retry', () => callbacks.retryExecution(feature));
     button(actions, run.blocked.kind === 'scope' ? 'send-button' : 'secondary-button', 'Start over', () => callbacks.restartExecution(feature));
   }
-  if (run.status === 'verifying') {
-    const box = child(wrap, 'div', 'execution-ready');
-    child(box, 'p', 'feature-hint', 'Automated testing against the criteria is not connected yet. Check the worktree yourself, then confirm this commit to free the repository for the next feature.');
-    const actions = child(box, 'div', 'feature-decision-actions');
-    button(actions, 'send-button', `Mark ${shortCommit(run.candidateCommit)} ready for delivery`, () => callbacks.markReady(feature));
+  if (['verifying', 'repairing'].includes(run.status)) {
+    const actions = child(wrap, 'div', 'feature-decision-actions');
     button(actions, 'secondary-button', 'Start over', () => callbacks.restartExecution(feature));
   }
 
@@ -932,9 +1064,10 @@ function renderExecutionSection(parent, feature, state, callbacks) {
   factRow(facts, 'Branch', run.worktree?.branch);
   factRow(facts, 'Base commit', shortCommit(run.worktree?.base));
   factRow(facts, 'Latest commit', shortCommit(run.candidateCommit));
+  if (run.policy?.checks?.length) factRow(facts, 'Project checks', run.policy.checks.join(' · '));
   if (!facts.childElementCount) facts.remove();
 
-  const chats = [[run.plannerConversationId, 'Planner chat'], [run.workerConversationId, 'Worker chat']]
+  const chats = [[run.plannerConversationId, 'Planner chat'], [run.workerConversationId, 'Worker chat'], [run.testerConversationId, 'Tester chat']]
     .map(([id, label]) => [(state?.conversations || []).find(room => room.id === id), label])
     .filter(([room]) => room);
   if (chats.length) {
@@ -945,6 +1078,51 @@ function renderExecutionSection(parent, feature, state, callbacks) {
       link.title = room.title;
       link.onclick = () => callbacks.openChat(room.id);
     }
+  }
+
+  if (run.worktree?.base && run.candidateCommit) {
+    child(wrap, 'h4', 'execution-subheading', 'Worktree diff');
+    const diffBox = child(wrap, 'div', 'execution-diff');
+    if (run.diffStat) child(diffBox, 'pre', 'verification-excerpt', run.diffStat);
+    const activeDiff = diffState && diffState.featureId === feature.id && diffState.commit === run.candidateCommit ? diffState : null;
+    if (callbacks?.toggleDiff) {
+      const actions = child(diffBox, 'div', 'feature-decision-actions');
+      button(actions, 'secondary-button is-compact', activeDiff?.open ? 'Hide full diff' : activeDiff?.loading ? 'Loading diff…' : 'View full diff', () => callbacks.toggleDiff(feature));
+    }
+    if (activeDiff?.open) {
+      if (activeDiff.error) child(diffBox, 'p', 'feature-warning', activeDiff.error);
+      else if (activeDiff.data) {
+        if (activeDiff.data.commits?.length) {
+          const commits = child(diffBox, 'ul', 'execution-commits');
+          for (const commit of activeDiff.data.commits) {
+            const li = child(commits, 'li', '');
+            child(li, 'code', 'feature-repo-path', shortCommit(commit.sha));
+            li.append(` ${commit.subject}`);
+          }
+        }
+        if (activeDiff.data.diff) child(diffBox, 'pre', 'verification-excerpt verification-diff-patch', activeDiff.data.diff);
+        else child(diffBox, 'p', 'feature-meta-text', 'No file changes between the base and candidate commit.');
+        if (activeDiff.data.truncated) child(diffBox, 'p', 'feature-meta-text', 'Diff truncated to 64 KB.');
+      }
+    }
+  }
+
+  if (run.bugs?.length) {
+    child(wrap, 'h4', 'execution-subheading', 'Bugs and retest history');
+    const list = child(wrap, 'ul', 'verification-list');
+    for (const bug of run.bugs) renderBugCard(list, bug);
+  }
+
+  if (run.checkResults?.length) {
+    child(wrap, 'h4', 'execution-subheading', 'Project check results');
+    const list = child(wrap, 'ul', 'verification-list');
+    for (const item of [...run.checkResults].reverse()) renderCheckResultCard(list, item, run.candidateCommit, feature.scopeRevision);
+  }
+
+  if (run.criterionResults?.length) {
+    child(wrap, 'h4', 'execution-subheading', 'Verification results');
+    const list = child(wrap, 'ul', 'verification-list');
+    for (const item of [...run.criterionResults].reverse()) renderCriterionResultCard(list, item, run.candidateCommit, feature.scopeRevision);
   }
 
   if (run.testPlan?.length) {
@@ -1138,7 +1316,7 @@ function textSection(parent, heading, text, empty) {
   return wrap;
 }
 
-export function renderFeatureDetail(container, { state, folder, feature, editing = false, draft = null, folderChats = [], repositories = [], callbacks }) {
+export function renderFeatureDetail(container, { state, folder, feature, editing = false, draft = null, diffState = null, folderChats = [], repositories = [], callbacks }) {
   container.replaceChildren();
   if (!folder) return;
   if (!feature || feature.folderId !== folder.id) {
@@ -1206,7 +1384,7 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
   duplicatePrompt(card, feature, state, callbacks, { detail: true });
 
   const body = child(card, 'div', 'feature-detail-body');
-  if (feature.execution) renderExecutionSection(body, feature, state, callbacks);
+  if (feature.execution) renderExecutionSection(body, feature, state, callbacks, { diffState });
   textSection(body, 'Problem', feature.problem, 'Not described yet.');
   textSection(body, 'Affected users', feature.affectedUsers, 'Not specified.');
   textSection(body, 'Proposed scope', feature.scope, 'Not described yet. Accepting requires a scope.');
@@ -1214,11 +1392,17 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
 
   const criteria = section(body, 'Acceptance criteria', { empty: feature.criteria?.length ? '' : 'None yet. Accepting requires at least one.' });
   if (feature.criteria?.length) {
+    const run = feature.execution;
+    const currentResults = run?.candidateCommit
+      ? (run.criterionResults || []).filter(entry => entry.commit === run.candidateCommit && entry.scopeRevision === feature.scopeRevision)
+      : [];
     const list = child(criteria, 'ol', 'feature-criteria');
     for (const item of feature.criteria) {
       const row = child(list, 'li', '');
       child(row, 'span', 'feature-criterion-id', item.id);
       child(row, 'span', '', item.text);
+      const latest = currentResults.findLast(entry => entry.criterionId === item.id);
+      if (latest) child(row, 'span', statusPillClass(latest.status), CHECK_STATUS_LABELS[latest.status] || latest.status);
     }
   }
 

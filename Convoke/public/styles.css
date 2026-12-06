@@ -4985,8 +4985,48 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 /* Automatic execution: the Roadmap card and the run section in Feature Detail. */
 .execution-panel .discovery-intro .feature-warning { flex: none; }
 .execution-status .feature-title-link { display: inline; font-size: inherit; font-weight: 600; }
-.execution-repo-field { grid-column: 1 / -1; }
+.execution-repo-field,
+.execution-checks-field { grid-column: 1 / -1; }
 .execution-repo-field select { text-overflow: ellipsis; }
+.execution-checks-field textarea { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; resize: vertical; }
+.execution-diff { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.execution-commits { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; color: var(--theme-text-body); }
+.verification-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.verification-item,
+.verification-bug {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--theme-surface-raised);
+  border: 1px solid var(--theme-border-subtle);
+  min-width: 0;
+}
+.verification-item.is-stale { opacity: 0.72; }
+.verification-bug.is-open,
+.verification-bug.is-fixing { border-color: var(--theme-warning-border); }
+.verification-item .feature-text,
+.verification-item .feature-meta-text,
+.verification-bug .feature-text,
+.verification-bug .feature-meta-text { margin: 0; overflow-wrap: anywhere; }
+.verification-steps { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--theme-text-body); }
+.verification-excerpt {
+  margin: 2px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--theme-surface);
+  border: 1px solid var(--theme-border-subtle);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.verification-diff-patch { max-height: 360px; }
+.verification-retests { list-style: none; margin: 2px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
 .execution-policy { display: flex; flex-direction: column; gap: 4px; }
 .execution-policy .feature-meta-text { margin: 0; }
 .execution-policy-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--theme-text-body); }
