@@ -247,6 +247,19 @@ function checkboxButton(checked, label, onToggle) {
   return box;
 }
 
+function featureLink(parent, state, task, callbacks) {
+  if (!task.featureId || !callbacks.openFeature) return null;
+  const feature = (state?.features || []).find(item => item.id === task.featureId);
+  if (!feature) return null;
+  const link = child(parent, 'button', 'task-chat-link task-feature-link', `Feature: ${feature.title}`);
+  link.type = 'button';
+  link.onclick = event => {
+    event.stopPropagation();
+    callbacks.openFeature(feature.id);
+  };
+  return link;
+}
+
 function linkedRoom(state, task) {
   if (!task.conversationId) return null;
   return (state?.conversations || []).find(c => c.id === task.conversationId) || null;
@@ -549,6 +562,7 @@ export function renderTasksWorkbench(
       const blockedPill = child(meta, 'span', 'task-pill is-blocked', `Blocked (${blockers.length})`);
       blockedPill.title = `Waiting on: ${blockerTitleList(blockers)}`;
     }
+    featureLink(meta, state, task, callbacks);
 
     const room = linkedRoom(state, task);
     if (room) {
@@ -624,6 +638,7 @@ export function renderTasksWorkbench(
           const blockedPill = child(pills, 'span', 'task-pill is-blocked', `Blocked (${blockers.length})`);
           blockedPill.title = `Waiting on: ${blockerTitleList(blockers)}`;
         }
+        featureLink(pills, state, task, callbacks);
         if (pills.childElementCount > 0) card.append(pills);
 
         const room = linkedRoom(state, task);

@@ -900,6 +900,83 @@ Also \(x_i^2\) and \[y = x + 1\].
       await waitFor(() => !group(), 'Project folder did not disappear');
     })()`);
     console.log('Project chats opened from sidebar and conversation actions');
+    await window.webContents.executeJavaScript(`(async () => {
+      const byId = id => document.getElementById(id);
+      const send = async (url, method, data) => {
+        const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, ...(data ? { body: JSON.stringify(data) } : {}) });
+        if (!response.ok) throw new Error('Feature smoke request failed: ' + method + ' ' + url + ' ' + response.status);
+        return response.json();
+      };
+      const waitFor = async (read, message) => {
+        const deadline = Date.now() + 5000;
+        let result;
+        while (!(result = read())) {
+          if (Date.now() > deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 30));
+        }
+        return result;
+      };
+      const body = () => byId('tasksPageBody');
+      const buttonNamed = (root, text) => [...(root?.querySelectorAll('button') || [])].find(item => item.textContent.trim() === text);
+      const row = title => [...body().querySelectorAll('.feature-row')].find(item => item.querySelector('.feature-title-link')?.textContent === title);
+      const fill = (input, value) => { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); };
+      const { folder } = await send('/api/folders', 'POST', { name: 'Feature smoke' });
+      await waitFor(() => document.querySelector('[data-folder-id="' + folder.id + '"]'), 'Feature folder did not appear');
+      location.hash = '#tasks/' + folder.id + '/proposals';
+      await waitFor(() => !byId('tasksPage').hidden && buttonNamed(body(), '+ New proposal'), 'Proposal Inbox did not open');
+      if (!byId('workbenchTabProposals').classList.contains('active') || !byId('tasksViewToggle').hidden) throw new Error('Workbench tabs did not switch to Proposals');
+
+      // The owner writes a proposal by hand.
+      buttonNamed(body(), '+ New proposal').click();
+      const form = await waitFor(() => body().querySelector('.feature-form'), 'Proposal form did not open');
+      const field = label => [...form.querySelectorAll('label.task-editor-field')].find(item => item.firstChild.textContent === label).querySelector('input, textarea, select');
+      fill(field('Title'), 'Resume unfinished work');
+      fill(field('Problem'), 'Returning users cannot find what they left unfinished.');
+      fill(field('Proposed scope'), 'Show the last active task on the project page.');
+      buttonNamed(form, '+ Add criterion').click();
+      fill(await waitFor(() => form.querySelector('.feature-criterion-input input'), 'Criterion input missing'), 'Reopening a project shows the last active task.');
+      form.requestSubmit();
+      await waitFor(() => row('Resume unfinished work'), 'New proposal did not appear in the inbox');
+
+      // Proposals from elsewhere appear without a reload.
+      await send('/api/folders/' + folder.id + '/features', 'POST', { title: 'Show test progress', problem: 'p', scope: 's', criteria: ['c'] });
+      await send('/api/folders/' + folder.id + '/features', 'POST', { title: 'Export history', problem: 'p', scope: 's', criteria: ['c'] });
+      await waitFor(() => row('Show test progress') && row('Export history'), 'Other proposals did not appear');
+
+      // Defer one with a reason, accept two.
+      buttonNamed(row('Export history'), 'Defer').click();
+      if (!byId('reviewDialog').open || byId('reviewField').hidden) throw new Error('Defer did not ask for an optional reason');
+      byId('reviewInput').value = 'After the next release';
+      byId('reviewConfirm').click();
+      await waitFor(() => !row('Export history'), 'Deferred proposal stayed in the inbox');
+      buttonNamed(row('Resume unfinished work'), 'Accept').click();
+      await waitFor(() => !row('Resume unfinished work'), 'Accepted proposal stayed in the inbox');
+      buttonNamed(row('Show test progress'), 'Accept').click();
+      await waitFor(() => !row('Show test progress'), 'Second accepted proposal stayed in the inbox');
+
+      // Reorder on the roadmap.
+      byId('workbenchTabRoadmap').click();
+      const titles = () => [...body().querySelectorAll('.roadmap-row .feature-title-link')].map(item => item.textContent);
+      await waitFor(() => titles().length === 2, 'Roadmap did not list both accepted features');
+      if (titles().join('|') !== 'Resume unfinished work|Show test progress') throw new Error('Roadmap order is wrong: ' + titles().join(', '));
+      body().querySelector('[aria-label="Move Resume unfinished work down"]').click();
+      await waitFor(() => titles()[0] === 'Show test progress', 'Roadmap did not reorder');
+
+      // Feature Detail shows the agreed scope and its history.
+      [...body().querySelectorAll('.roadmap-row .feature-title-link')].find(item => item.textContent === 'Resume unfinished work').click();
+      await waitFor(() => body().querySelector('.feature-detail h2')?.textContent === 'Resume unfinished work', 'Feature detail did not open');
+      const detail = body().textContent;
+      for (const text of ['AC-1', '#2 on the roadmap', 'You accepted revision 1', 'You moved this from #1 to #2']) {
+        if (!detail.includes(text)) throw new Error('Feature detail is missing: ' + text);
+      }
+      const state = await send('/api/state', 'GET');
+      const deferred = state.features.find(item => item.title === 'Export history');
+      if (deferred.decision !== 'deferred' || deferred.history.at(-1).note !== 'After the next release') throw new Error('Deferral reason was not recorded');
+      location.hash = '#chat';
+      await send('/api/folders/' + folder.id, 'DELETE');
+      await waitFor(() => !document.querySelector('[data-folder-id="' + folder.id + '"]'), 'Feature folder did not disappear');
+    })()`);
+    console.log('Proposal Inbox, deferral, roadmap ordering, and feature detail passed');
     const status = await window.webContents.executeJavaScript(`(async () => { try {
       document.getElementById('openStatus').click();
       const deadline = Date.now() + 15000;

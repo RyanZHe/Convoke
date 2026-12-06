@@ -362,6 +362,11 @@
           <a href="#chat" class="secondary-button settings-back">Back to chat</a>
         </div>
       </header>
+      <nav class="workbench-tabs" id="workbenchTabs" aria-label="Project workbench">
+        <a id="workbenchTabTasks" data-workbench-view="tasks" href="#chat">Tasks</a>
+        <a id="workbenchTabProposals" data-workbench-view="proposals" href="#chat">Proposals<span id="workbenchProposalCount" class="workbench-tab-count" hidden></span></a>
+        <a id="workbenchTabRoadmap" data-workbench-view="roadmap" href="#chat">Roadmap<span id="workbenchRoadmapCount" class="workbench-tab-count" hidden></span></a>
+      </nav>
       <div class="tasks-content" id="tasksPageBody"></div>
     </main>
     <main class="chat-panel" id="chatPage">

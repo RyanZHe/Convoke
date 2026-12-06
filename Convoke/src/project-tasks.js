@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { PROVIDER_CAPABILITIES } from './provider-capabilities.js';
+import { findFeature } from './features.js';
 import {
   ACTIONABLE_ATTENTION_KINDS,
   hasDependencyCycle,
@@ -113,8 +114,17 @@ function validateConversationLink(data, conversationId) {
   return conversationId;
 }
 
+// Implementation tasks may serve an accepted feature in the same folder.
+function validateFeatureLink(data, featureId, folderId) {
+  if (featureId === null || featureId === undefined || featureId === '') return null;
+  const feature = typeof featureId === 'string' ? findFeature(data, featureId) : null;
+  if (!feature || feature.folderId !== folderId) throw new Error('Feature not found in this folder.');
+  if (feature.decision !== 'accepted') throw new Error('Accept this feature before adding tasks for it.');
+  return feature.id;
+}
+
 /** Creates a project task scoped to an existing sidebar folder. */
-export function createProjectTask(data, { folderId, title, notes = '', recipe, sourceMessageId = null, conversationId = null } = {}) {
+export function createProjectTask(data, { folderId, title, notes = '', recipe, sourceMessageId = null, conversationId = null, featureId = null } = {}) {
   if (!Array.isArray(data.projectTasks)) data.projectTasks = [];
   if (typeof folderId !== 'string' || !(data.folders || []).some(folder => folder.id === folderId)) {
     throw new Error('Folder not found');
@@ -127,6 +137,7 @@ export function createProjectTask(data, { folderId, title, notes = '', recipe, s
   const cleanNotes = validateNotes(notes);
   const cleanRecipe = normalizeRecipe(recipe);
   const cleanConversationId = validateConversationLink(data, conversationId);
+  const cleanFeatureId = validateFeatureLink(data, featureId, folderId);
   const cleanSourceMessageId = typeof sourceMessageId === 'string' && sourceMessageId.trim()
     ? sourceMessageId.trim().slice(0, 200)
     : null;
@@ -142,6 +153,7 @@ export function createProjectTask(data, { folderId, title, notes = '', recipe, s
     blockedBy: [],
     conversationId: cleanConversationId,
     sourceMessageId: cleanSourceMessageId,
+    ...(cleanFeatureId ? { featureId: cleanFeatureId } : {}),
     createdAt: now,
     updatedAt: now,
     completedAt: null,
@@ -158,7 +170,7 @@ export function updateProjectTask(data, taskId, patch) {
     throw new Error('Provide task fields to update.');
   }
 
-  const allowedKeys = ['title', 'notes', 'status', 'recipe', 'conversationId', 'blockedBy'];
+  const allowedKeys = ['title', 'notes', 'status', 'recipe', 'conversationId', 'blockedBy', 'featureId'];
   const hasAny = allowedKeys.some(key => Object.hasOwn(patch, key));
   if (!hasAny) throw new Error('Provide at least one task field to update.');
 
@@ -174,6 +186,9 @@ export function updateProjectTask(data, taskId, patch) {
   if (Object.hasOwn(patch, 'recipe')) updates.recipe = normalizeRecipe(patch.recipe);
   if (Object.hasOwn(patch, 'conversationId')) {
     updates.conversationId = validateConversationLink(data, patch.conversationId);
+  }
+  if (Object.hasOwn(patch, 'featureId')) {
+    updates.featureId = patch.featureId === task.featureId ? task.featureId : validateFeatureLink(data, patch.featureId, task.folderId);
   }
   if (Object.hasOwn(patch, 'blockedBy')) {
     if (!Array.isArray(patch.blockedBy)) throw new Error('blockedBy must be a list of task IDs.');
@@ -201,6 +216,7 @@ export function updateProjectTask(data, taskId, patch) {
 
   const now = new Date().toISOString();
   Object.assign(task, updates);
+  if (Object.hasOwn(updates, 'featureId') && !updates.featureId) delete task.featureId;
   if (Object.hasOwn(updates, 'status')) {
     task.completedAt = updates.status === 'done' ? (task.completedAt || now) : null;
   }
@@ -298,6 +314,8 @@ export function migrateProjectTasks(data) {
     task.sourceMessageId = typeof task.sourceMessageId === 'string' && task.sourceMessageId.trim()
       ? task.sourceMessageId.trim().slice(0, 200)
       : null;
+    // Older tasks have no feature link and stay usable on their own.
+    if (Object.hasOwn(task, 'featureId') && findFeature(data, task.featureId)?.folderId !== task.folderId) delete task.featureId;
     task.createdAt ||= new Date().toISOString();
     task.updatedAt ||= task.createdAt;
     task.completedAt = task.status === 'done' ? (task.completedAt || task.updatedAt) : null;

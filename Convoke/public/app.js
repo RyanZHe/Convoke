@@ -31,6 +31,7 @@ import { installRemoteMachines, remoteLabel } from './remote-machines.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
+import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals } from './features.js';
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
@@ -783,7 +784,7 @@ function splitDiff(text) {
 }
 const DIFF_OPEN_LINE_LIMIT = 1500;
 const DIFF_META = /^(diff --git|index |--- |\+\+\+ |similarity index|dissimilarity index|rename (from|to) |copy (from|to) |new file mode|deleted file mode|old mode|new mode)/;
-function confirmAction(title, detail, input, accept, { commit = false, confirmLabel = 'Confirm', initialValue = '', inputLabel = commit ? 'Commit message' : 'Comment' } = {}) {
+function confirmAction(title, detail, input, accept, { commit = false, optional = false, confirmLabel = 'Confirm', initialValue = '', inputLabel = commit ? 'Commit message' : 'Comment' } = {}) {
   const dialog = $('reviewDialog');
   const field = $('reviewInput');
   $('reviewTitle').textContent = title;
@@ -793,13 +794,13 @@ function confirmAction(title, detail, input, accept, { commit = false, confirmLa
   $('reviewConfirm').textContent = confirmLabel;
   field.value = initialValue;
   field.rows = initialValue ? 12 : 4;
-  field.placeholder = commit ? 'Leave blank to generate a message' : '';
+  field.placeholder = commit ? 'Leave blank to generate a message' : optional ? 'Optional' : '';
   dialog.returnValue = '';
   dialog.onclose = () => {
     if (dialog.open) return;
     dialog.onclose = null;
     const text = field.value.trim();
-    if (dialog.returnValue === 'accept' && (!input || commit || text)) accept(text);
+    if (dialog.returnValue === 'accept' && (!input || commit || optional || text)) accept(text);
   };
   dialog.showModal();
   if (input) field.focus();
@@ -2173,9 +2174,7 @@ $('settingsNav')?.addEventListener('keydown', event => {
   }
 });
 function tasksFolderHash() {
-  const match = /^#tasks\/(.+)$/.exec(location.hash);
-  if (!match) return null;
-  try { return decodeURIComponent(match[1]); } catch { return null; }
+  return parseWorkbenchHash(location.hash)?.folderId || null;
 }
 function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
@@ -2237,7 +2236,7 @@ async function request(url, opts = {}) {
   const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
   const json = await res.json();
   if (json.state) state = Array.isArray(json.state.operations) ? json.state : { ...json.state, operations: state?.operations || [] };
-  if (!res.ok) throw new Error(json.error || 'Request failed');
+  if (!res.ok) throw Object.assign(new Error(json.error || 'Request failed'), { status: res.status, stale: Boolean(json.stale) });
   return json;
 }
 function toast(text, { actionLabel, onAction, duration = 6000, tone } = {}) {
@@ -3076,6 +3075,9 @@ function renderMessages({ preserveScroll = true } = {}) {
         onDecision: decideMessageTodoUpdate,
         onOpenFolder: folderId => openFolderTasks(folderId),
       });
+    }
+    if (msg.featureProposals?.length) {
+      renderMessageFeatureProposals(inner, msg, { state, onOpen: feature => openWorkbench(feature.folderId, 'feature', feature.id) });
     }
     if (hasBackup) {
       const row = child(inner, 'div', 'prompt-actions');
@@ -6287,6 +6289,11 @@ let tasksViewMode = 'list';
 try { tasksViewMode = localStorage.getItem('convoke-tasks-view') === 'board' ? 'board' : 'list'; } catch {}
 let tasksPageKey = '';
 let tasksInspectorKey = '';
+// Feature lifecycle views. The open form's values survive re-renders caused by state pushes while the owner types.
+let featureInboxFilter = 'proposed';
+let composingFeatureFolderId = null;
+let editingFeatureId = null;
+let featureDraft = null;
 
 function syncTasksViewToggle() {
   $('tasksPage')?.classList.toggle('is-board', tasksViewMode === 'board');
@@ -6822,8 +6829,212 @@ function taskCallbacks(folderId) {
     dispatchTask: task => dispatchProjectTask(task),
     openChat: (conversationId, opts) => openLinkedTaskChat(conversationId, opts),
     openWorkbench: targetFolderId => openFolderTasks(targetFolderId),
+    openFeature: featureId => openWorkbench(folderId, 'feature', featureId),
     insertToComposer: task => insertTaskToComposer(task),
   };
+}
+
+// ─── Feature lifecycle views (Proposal Inbox, Roadmap, Feature Detail) ───
+function openWorkbench(folderId, view = 'tasks', featureId = null) {
+  if (!folderId) return;
+  if (view !== 'feature' || featureId !== editingFeatureId) {
+    editingFeatureId = null;
+    if (featureDraft?.key?.startsWith('edit:')) featureDraft = null;
+  }
+  folderOpenState[folderId] = true;
+  localStorage.setItem('convoke-folder-open', JSON.stringify(folderOpenState));
+  const targetHash = workbenchHash(folderId, view, featureId);
+  tasksPageKey = '';
+  if (location.hash === targetHash) render();
+  else location.hash = targetHash;
+}
+
+function syncWorkbenchTabs(folder, view) {
+  const counts = featureCounts(state, folder.id);
+  const tabs = [['workbenchTabTasks', 'tasks'], ['workbenchTabProposals', 'proposals'], ['workbenchTabRoadmap', 'roadmap']];
+  for (const [id, tabView] of tabs) {
+    const tab = $(id);
+    tab.href = workbenchHash(folder.id, tabView);
+    const active = tabView === view || (view === 'feature' && tabView === 'proposals' && !isAcceptedFeatureRoute()) || (view === 'feature' && tabView === 'roadmap' && isAcceptedFeatureRoute());
+    tab.classList.toggle('active', active);
+    if (tabView === view) tab.setAttribute('aria-current', 'page');
+    else tab.removeAttribute('aria-current');
+  }
+  const proposalCount = $('workbenchProposalCount');
+  proposalCount.hidden = !counts.proposed;
+  proposalCount.textContent = String(counts.proposed);
+  proposalCount.title = `${counts.proposed} waiting for review`;
+  const roadmapCount = $('workbenchRoadmapCount');
+  roadmapCount.hidden = !counts.accepted;
+  roadmapCount.textContent = String(counts.accepted);
+  roadmapCount.classList.toggle('is-warn', counts.needsApproval > 0);
+  roadmapCount.title = counts.needsApproval ? `${counts.needsApproval} need${counts.needsApproval === 1 ? 's' : ''} approval` : `${counts.accepted} accepted`;
+}
+
+function isAcceptedFeatureRoute() {
+  const route = parseWorkbenchHash(location.hash);
+  if (route?.view !== 'feature') return false;
+  return (state?.features || []).find(feature => feature.id === route.featureId)?.decision === 'accepted';
+}
+
+function workbenchFolderChats(folderId) {
+  return (state?.conversations || [])
+    .filter(chat => chat.folderId === folderId && !chat.archivedAt)
+    .map(chat => ({ id: chat.id, title: chat.title }));
+}
+
+function reloadAfterConflict(message) {
+  toast(message, {
+    tone: 'error',
+    actionLabel: 'Reload',
+    onAction: async () => {
+      editingFeatureId = null;
+      featureDraft = null;
+      try { await request('/api/state'); } catch (error) { toast(error.message, { tone: 'error' }); }
+      tasksPageKey = '';
+      render();
+    },
+  });
+}
+
+function featureCallbacks(folderId) {
+  const refresh = () => { tasksPageKey = ''; render(); };
+  return {
+    setFilter: filter => { featureInboxFilter = filter; refresh(); },
+    toggleCompose: open => {
+      composingFeatureFolderId = open ? folderId : null;
+      featureDraft = open ? { key: `new:${folderId}`, values: featureFormValues() } : null;
+      refresh();
+    },
+    draftChanged: values => { if (featureDraft) featureDraft.values = values; },
+    startEdit: feature => {
+      editingFeatureId = feature.id;
+      featureDraft = { key: `edit:${feature.id}`, values: featureFormValues(feature), baseRevision: feature.revision };
+      refresh();
+    },
+    cancelEdit: () => { editingFeatureId = null; featureDraft = null; refresh(); },
+    openFeature: featureId => openWorkbench(folderId, 'feature', featureId),
+    openView: view => openWorkbench(folderId, view),
+    openChat: conversationId => setRoom(conversationId),
+    openTask: taskId => {
+      selectedProjectTaskId = taskId;
+      openWorkbench(folderId, 'tasks');
+    },
+    createFeature: async payload => {
+      try {
+        const { feature } = await request(`/api/folders/${encodeURIComponent(folderId)}/features`, { method: 'POST', body: JSON.stringify(payload) });
+        composingFeatureFolderId = null;
+        featureDraft = null;
+        featureInboxFilter = 'proposed';
+        toast(`Added “${feature.title}” to the Proposal Inbox`, { actionLabel: 'Open', onAction: () => openWorkbench(folderId, 'feature', feature.id) });
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    editFeature: async (feature, payload) => {
+      try {
+        await request(`/api/features/${encodeURIComponent(feature.id)}`, { method: 'PATCH', body: JSON.stringify({ ...payload, revision: featureDraft?.baseRevision ?? feature.revision }) });
+        editingFeatureId = null;
+        featureDraft = null;
+        toast('Feature saved');
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict('This feature changed in another window. Reload to see the latest version; your unsaved edits will be discarded.');
+        else toast(error.message, { tone: 'error' });
+      }
+    },
+    decide: (feature, action) => {
+      const send = async note => {
+        try {
+          const { feature: updated, state: next } = await request(`/api/features/${encodeURIComponent(feature.id)}/decision`, {
+            method: 'POST',
+            body: JSON.stringify({ action, revision: feature.revision, ...(note ? { note } : {}) }),
+          });
+          const rank = (next?.featureRoadmaps?.[folderId]?.order || []).indexOf(updated.id) + 1;
+          const message = {
+            accept: feature.decision === 'accepted' ? `Approved revision ${updated.scopeRevision}` : `Accepted “${updated.title}” as #${rank} on the roadmap`,
+            defer: `Deferred “${updated.title}”`,
+            decline: `Declined “${updated.title}”`,
+            reopen: `Reopened “${updated.title}” for review`,
+          }[action];
+          toast(message, action === 'accept' && feature.decision !== 'accepted' ? { actionLabel: 'Roadmap', onAction: () => openWorkbench(folderId, 'roadmap') } : {});
+          refresh();
+        } catch (error) {
+          if (error.stale) reloadAfterConflict('This feature changed in another window. Reload to see the latest version, then decide again.');
+          else toast(error.message, { tone: 'error' });
+          refresh();
+        }
+      };
+      if (action === 'defer' || action === 'decline') {
+        confirmAction(`${action === 'defer' ? 'Defer' : 'Decline'} “${feature.title}”?`,
+          action === 'defer'
+            ? 'It leaves the roadmap and waits under Deferred until you accept or reopen it.'
+            : 'It leaves the roadmap and moves to Declined. You can reopen it later.',
+          true, note => void send(note), { optional: true, inputLabel: 'Reason', confirmLabel: action === 'defer' ? 'Defer' : 'Decline' });
+        return;
+      }
+      void send('');
+    },
+    reorder: async (order, featureId) => {
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/roadmap`, { method: 'PUT', body: JSON.stringify({ order, featureId, revision: roadmapRevision(state, folderId) }) });
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict('The roadmap changed in another window. Reload to see the latest order, then move it again.');
+        else toast(error.message, { tone: 'error' });
+      }
+    },
+    addTask: async (feature, title) => {
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/tasks`, { method: 'POST', body: JSON.stringify({ title, recipe: { mode: 'ask' }, featureId: feature.id }) });
+        toast('Task added');
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+  };
+}
+
+function renderFeatureWorkbench(folder, view, featureId) {
+  const counts = featureCounts(state, folder.id);
+  const feature = view === 'feature' ? (state.features || []).find(item => item.id === featureId) || null : null;
+  const viewTitle = { proposals: 'Proposals', roadmap: 'Roadmap', feature: 'Feature' }[view];
+  $('tasksPageTitle').textContent = `${folder.name} — ${viewTitle}`;
+  $('tasksPageSubtitle').textContent = view === 'proposals'
+    ? `${counts.proposed} waiting for review${counts.deferred ? ` · ${counts.deferred} deferred` : ''}`
+    : view === 'roadmap'
+      ? `${counts.accepted} accepted${counts.needsApproval ? ` · ${counts.needsApproval} need approval` : ''}`
+      : feature?.title || '';
+  $('tasksNewChat').onclick = () => openFolderChat(folder);
+
+  const composing = composingFeatureFolderId === folder.id;
+  const editing = Boolean(feature && editingFeatureId === feature.id);
+  const draftKey = composing && view === 'proposals' ? `new:${folder.id}` : editing ? `edit:${feature.id}` : null;
+  const draft = draftKey && featureDraft?.key === draftKey ? featureDraft.values : null;
+  const folderChats = workbenchFolderChats(folder.id);
+  const key = JSON.stringify({
+    view,
+    featureId,
+    folderId: folder.id,
+    filter: featureInboxFilter,
+    composing,
+    editing,
+    roadmap: state.featureRoadmaps?.[folder.id] || null,
+    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision]),
+    tasks: (state.projectTasks || []).filter(task => task.folderId === folder.id && task.featureId).map(task => [task.id, task.status, task.title, task.featureId]),
+    chats: folderChats.map(chat => [chat.id, chat.title]),
+  });
+  const body = $('tasksPageBody');
+  if (key === tasksPageKey && body.childElementCount > 0) return;
+  tasksPageKey = key;
+
+  const callbacks = featureCallbacks(folder.id);
+  const repositories = folderRepositoryPaths(state, folder.id);
+  if (view === 'proposals') renderProposalInbox(body, { state, folder, filter: featureInboxFilter, composing, draft, folderChats, repositories, callbacks });
+  else if (view === 'roadmap') renderRoadmap(body, { state, folder, callbacks });
+  else renderFeatureDetail(body, { state, folder, feature, editing, draft, folderChats, repositories, callbacks });
 }
 
 function renderTasksPage(explicitFolder = null) {
@@ -6843,6 +7054,15 @@ function renderTasksPage(explicitFolder = null) {
   const badge = $('tasksFolderBadge');
   badge.textContent = folderAbbreviation(folder.name);
   badge.style.setProperty('--folder-hue', folderBadgeHue(folder.name));
+  const route = parseWorkbenchHash(location.hash);
+  const view = route?.folderId === folder.id ? route.view : 'tasks';
+  syncWorkbenchTabs(folder, view);
+  $('tasksViewToggle').hidden = view !== 'tasks';
+  $('tasksPage').classList.toggle('is-board', view === 'tasks' && tasksViewMode === 'board');
+  if (view !== 'tasks') {
+    renderFeatureWorkbench(folder, view, route.featureId);
+    return;
+  }
   $('tasksPageTitle').textContent = `${folder.name} — Tasks`;
 
   const list = folderTasks(state, folder.id);
@@ -6859,8 +7079,10 @@ function renderTasksPage(explicitFolder = null) {
   $('tasksNewChat').onclick = () => openFolderChat(folder);
 
   const key = JSON.stringify({
+    view: 'tasks',
     folderId: folder.id,
     brief: folder.brief || '',
+    features: folderFeatures(state, folder.id).map(feature => [feature.id, feature.title]),
     selectedProjectTaskId,
     editingProjectBrief,
     tasksViewMode,

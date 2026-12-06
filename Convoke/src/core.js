@@ -1,5 +1,6 @@
 import { migrateTokenUsage } from './token-usage.js';
 import { cleanupFolderTasks, migrateProjectTasks } from './project-tasks.js';
+import { cleanupFolderFeatures, migrateFeatures } from './features.js';
 import { DEFAULT_TASK_AGENT_POLICY, normalizeTaskAgentPolicy } from './project-task-agent.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ export const VALID_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 export const MAX_MESSAGE_CHARS = 200000;
 
 export function seededData() {
-  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
+  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], features: [], featureRoadmaps: {}, taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
 }
 
 // Provisional title from the first user message until an agent generates a better one.
@@ -90,6 +91,7 @@ export function deleteFolder(data, folderId) {
     if (room.folderId === folderId) { delete room.folderId; delete room.repoFolder; }
   }
   cleanupFolderTasks(data, folderId);
+  cleanupFolderFeatures(data, folderId);
 }
 export function addMessage(data, conversationId, senderId, body, kind = 'message', meta = {}) {
   if (!data.conversations.some(c => c.id === conversationId)) throw new Error('Conversation not found');
@@ -145,6 +147,8 @@ export class Store {
       if (room.folderId && !folderIds.has(room.folderId)) delete room.folderId;
       if (!room.folderId) delete room.repoFolder;
     }
+    // Features first, so task links to removed features are dropped.
+    migrateFeatures(this.data);
     migrateProjectTasks(this.data);
     this.data.taskAgentPolicy = normalizeTaskAgentPolicy(this.data.taskAgentPolicy);
     if (!this.data.antigravityAcpMigrated) {
