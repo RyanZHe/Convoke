@@ -1586,6 +1586,10 @@ export function createFeatureExecutor({ store, env = process.env, detectRuntimes
     ex.status = 'done';
     ex.finishedAt = at;
     feature.stage = 'ready';
+    if (feature.delivery?.pullRequest) {
+      feature.delivery.pullRequest.testedCommit = ex.candidateCommit;
+      feature.delivery.pullRequest.needsReverify = false;
+    }
     if (!deferCleanup) cleanupVerifyCheckout(feature);
     touch(feature);
     history(feature, { action: 'ready', commit: ex.candidateCommit, scopeRevision: ex.scopeRevision });
@@ -1997,6 +2001,62 @@ export function createFeatureExecutor({ store, env = process.env, detectRuntimes
     return feature;
   }
 
+  /**
+   * Re-runs independent verification on a new commit produced during PR review. Invalidates
+   * earlier commit results and moves the feature from Ready back into Testing until the new commit
+   * passes the evidence gate.
+   */
+  async function reverify(featureId, { commit, reason = 'Pull request review produced a new commit.', actor = ACTOR } = {}) {
+    const feature = findFeature(data(), featureId);
+    if (!feature) throw invalid('Feature not found', 404);
+    const ex = feature.execution;
+    if (!ex || feature.decision !== 'accepted') throw invalid('Only an accepted feature with an execution run can be re-verified.', 409);
+    if (feature.stage === 'released') throw invalid('This feature is already released.', 409);
+    const active = activeFeature(data(), feature.folderId);
+    if (active && active.id !== feature.id) {
+      throw invalid(`“${active.title}” is currently active in this folder. Wait for it to finish before re-verifying “${feature.title}”.`, 409);
+    }
+    const repo = ex.policy?.repository?.path;
+    if (!repo || !fs.existsSync(repo)) throw invalid('The bound repository is unavailable.', 409);
+    const targetCommit = clip(commit, 80) || (ex.worktree?.path && fs.existsSync(ex.worktree.path) ? await git(ex.worktree.path, ['rev-parse', '--verify', 'HEAD']).catch(() => '') : '');
+    if (!targetCommit) throw invalid('Provide a commit SHA to verify.');
+    const resolved = await git(repo, ['rev-parse', '--verify', `${targetCommit}^{commit}`]).catch(() => '');
+    if (!resolved) throw invalid(`Commit ${shortSha(targetCommit)} is not available in the local repository yet.`, 409);
+    if (ex.status === 'verifying' && ex.candidateCommit === resolved) return { feature, started: false };
+    if (ex.status === 'done' && ex.candidateCommit === resolved && verificationGate(feature, { commit: resolved }).ready) {
+      return { feature, started: false };
+    }
+    if (ex.turn) throw invalid('A step is already running for this feature.', 409);
+
+    if (ex.worktree?.path && fs.existsSync(ex.worktree.path)) {
+      const wtHead = await git(ex.worktree.path, ['rev-parse', 'HEAD']).catch(() => '');
+      const dirty = await git(ex.worktree.path, ['status', '--porcelain']).catch(() => '');
+      if (wtHead && wtHead !== resolved && !dirty && await isAncestor(ex.worktree.path, wtHead, resolved).catch(() => false)) {
+        await git(ex.worktree.path, ['merge', '--ff-only', resolved]).catch(() => {});
+      }
+    }
+    const previousCommit = ex.candidateCommit;
+    ex.candidateCommit = resolved;
+    ex.diffStat = ex.worktree?.base ? await readFeatureDiffStat(repo, ex.worktree.base, resolved) : '';
+    ex.attempt = 0;
+    ex.repairAttempts = 0;
+    ex.retryAt = null;
+    ex.lastError = null;
+    ex.feedback = null;
+    ex.blocked = null;
+    ex.finishedAt = null;
+    if (feature.delivery?.pullRequest) {
+      feature.delivery.pullRequest.headCommit = resolved;
+      feature.delivery.pullRequest.needsReverify = false;
+    }
+    setStatus(feature, 'verifying');
+    history(feature, { action: 'review-commit-reverify', actor: { ...actor }, commit: resolved, ...(previousCommit ? { previousCommit } : {}), reason: clip(reason, MAX_REASON_CHARS) });
+    note(ex.testerConversationId, `Review produced new commit ${shortSha(resolved)}. Starting fresh verification.`);
+    save();
+    queueAdvance(feature.folderId);
+    return { feature, started: true, commit: resolved };
+  }
+
   /** Feature runs own their tasks; the manual dispatch route must not start them twice. */
   function ownsTask(taskId) {
     return (data().features || []).some(feature => isActiveExecution(feature) && feature.execution.taskIds.includes(taskId));
@@ -2006,5 +2066,5 @@ export function createFeatureExecutor({ store, env = process.env, detectRuntimes
     closed = true;
   }
 
-  return { advance, dispatchDue, execute, settled, recover, answer, retry, restart, markReady, ownsTask, close };
+  return { advance, dispatchDue, execute, settled, recover, answer, retry, restart, markReady, reverify, ownsTask, close };
 }

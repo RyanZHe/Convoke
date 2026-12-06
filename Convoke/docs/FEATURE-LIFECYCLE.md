@@ -152,6 +152,15 @@ At proposal time, the owner chose a success measure. After release, attach a mea
 
 **Code touchpoints.** [PR records and GitHub status](../src/pull-requests.js), [PR feedback UI](../public/pull-requests.js).
 
+**Status: implemented.** PR linking/opening, GitHub CI & review status persistence, idempotent release recording, and post-release outcome tracking are in [feature-delivery.js](../src/feature-delivery.js); review-commit re-verification (`reverify`) is in [feature-execution.js](../src/feature-execution.js); outcome-to-discovery feedback is in [discovery.js](../src/discovery.js); the Delivery & outcomes UI and shipped-feature links are in [public/features.js](../public/features.js); routes and delivery-system intake are in [server.js](../src/server.js). Key contracts:
+
+- `feature.delivery` holds `{ pullRequest, releases, outcomes, updatedAt }`. Old profiles migrate cleanly without `delivery`.
+- `POST /api/features/:id/delivery/pr` opens a PR from the verified feature worktree using Convoke's `reviewAction` (`action: 'open'`, gated by `verificationGate`, also linking to the worker chat via `rememberPullRequest`), or links an existing HTTPS GitHub PR URL (`action: 'link'`).
+- `GET /api/features/:id/delivery/pr/status[?refresh=1]` fetches live GitHub PR state, review decision, CI checks, and comments through `pullRequests.status`, persists the snapshot on `feature.delivery.pullRequest.status`, keeps a merged PR without a release visible as **Awaiting delivery** (`stage: 'ready'`, `deliveryStatus: 'awaiting-delivery'`, recording `pr-merged` once), and automatically re-runs verification via `featureExecution.reverify` whenever an open/draft PR moves to a new local commit (or sets `needsReverify: true` if not yet fetched locally). `POST /api/features/:id/delivery/reverify` also allows explicit owner-triggered re-verification.
+- `POST /api/features/:id/delivery/release` (owner session) and `POST /api/delivery/releases` (owner session, or delivery system via loopback `Authorization: Bearer <CONVOKE_DELIVERY_TOKEN>` / `X-Delivery-Token` without exposing workspace state) record releases requiring `artifact` and `environment`, transition `stage` to `released`, and deduplicate strictly by `eventId` (or canonical `artifact|environment|commit`) so delivering the same release event twice produces one release record and one `released` history entry.
+- `POST /api/features/:id/delivery/outcomes` attaches a post-release `measurement` or dated `observation` (`verdict`: `met`, `partial`, `missed`, `mixed`; optional `metric` and `value`; required `summary`) against `feature.successMeasure`.
+- Later discovery scans collect `outcome:<id>` observations from released features in the folder (tracked in `cursor.outcomes`), instruct agents to propose new follow-up work instead of merging back into an already-released feature, and attach `kind: 'outcome'` sources linking directly back to the shipped feature in Feature Detail.
+
 ## First end-to-end acceptance test
 
 Use a temporary Git repository, stub provider responses, and a real local test command. Run the workflow through the same API and runtime entry points the desktop uses.

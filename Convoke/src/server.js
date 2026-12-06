@@ -74,6 +74,7 @@ import { validateFolderBrief, createProjectTask, updateProjectTask, deleteProjec
 import { createFeature, editFeature, decideFeature, reorderRoadmap, resolveDuplicate, unlinkConversationFeatures, featureAgentInstructions, createFeatureBroker, findFeature } from './features.js';
 import { createDiscoveryRunner, updateDiscoverySettings } from './discovery.js';
 import { createFeatureExecutor, readFeatureDiff, updateExecutionSettings } from './feature-execution.js';
+import { applyPullRequestStatus, commitExistsInRepo, deliveryStatus, linkFeaturePullRequest, openFeaturePullRequest, recordFeatureOutcome, recordFeatureRelease, worktreeHead } from './feature-delivery.js';
 import { normalizeTaskAgentPolicy, validateTaskAgentPolicy, readTodoDirectives, processAgentTodoAction, decideTodoUpdate, todoAgentInstructions, createTodoBroker } from './project-task-agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1600,6 +1601,33 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
         return await featureBroker.handle(req, res, requestPath, readBody);
       }
+      // Delivery system intake: accepts release events authenticated by CONVOKE_DELIVERY_TOKEN
+      // on loopback without exposing workspace state. Idempotent on duplicate deliveries.
+      if (req.method === 'POST' && requestPath === '/api/delivery/releases') {
+        const deliveryToken = typeof env.CONVOKE_DELIVERY_TOKEN === 'string' && env.CONVOKE_DELIVERY_TOKEN.trim() ? env.CONVOKE_DELIVERY_TOKEN.trim() : '';
+        const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const supplied = typeof req.headers['x-delivery-token'] === 'string' ? req.headers['x-delivery-token'].trim() : bearer;
+        const matchesDeliveryToken = Boolean(deliveryToken && supplied
+          && Buffer.byteLength(supplied) === Buffer.byteLength(deliveryToken)
+          && timingSafeEqual(Buffer.from(supplied), Buffer.from(deliveryToken)));
+        if (matchesDeliveryToken) {
+          const hostname = new URL(`http://${req.headers.host}`).hostname;
+          if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
+          try {
+            const payload = await readBody(req);
+            const result = recordFeatureRelease(storage.data, payload || {}, { actor: { kind: 'delivery-system' } });
+            if (!result.duplicate) {
+              storage.save();
+              pushState();
+            }
+            return respond(res, 200, { featureId: result.feature.id, stage: result.feature.stage, release: result.release, duplicate: result.duplicate });
+          } catch (error) {
+            const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+            return respond(res, status, { error: error.message });
+          }
+        }
+      }
       if (backgroundRuntime && accessToken && req.method === 'GET' && requestPath === '/api/runtime/identity') {
         const challenge = req.headers['x-convoke-challenge'];
         if (req.headers.origin || !/^[a-f0-9]{64}$/.test(challenge || '') || req.headers.host !== '127.0.0.1:' + req.socket.localPort) return respond(res, 403, { error: 'Invalid runtime probe' });
@@ -2195,6 +2223,105 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         } catch (error) {
           const status = [400, 404, 409].includes(error.status) ? error.status : 400;
           return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
+      // Feature delivery and post-release outcomes: PR linking/opening, CI/review refresh (with
+      // automatic re-verification when review produces a new commit), idempotent releases, and outcomes.
+      if (req.method === 'POST' && pathname === '/api/delivery/releases') {
+        try {
+          const payload = await readBody(req);
+          const actor = payload?.source === 'delivery-system' ? { kind: 'delivery-system' } : { kind: 'owner' };
+          const result = recordFeatureRelease(storage.data, payload || {}, { actor });
+          if (!result.duplicate) {
+            storage.save();
+            pushState();
+          }
+          return respond(res, 200, { ...result, state: publicState() });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
+        }
+      }
+      const featureDeliveryMatch = pathname.match(/^\/api\/features\/([\w-]+)\/delivery\/(pr|pr\/status|pr\/log|reverify|release|outcomes)$/);
+      if (featureDeliveryMatch) {
+        const [, featureId, sub] = featureDeliveryMatch;
+        const feature = findFeature(storage.data, featureId);
+        if (!feature) return respond(res, 404, { error: 'Feature not found' });
+        try {
+          if (req.method === 'GET' && sub === 'pr/status') {
+            const pr = feature.delivery?.pullRequest;
+            if (!pr) return respond(res, 404, { error: 'No pull request is linked to this feature.' });
+            const snapshot = await pullRequests.status(pr, { fresh: url.searchParams.get('refresh') === '1' });
+            const applied = applyPullRequestStatus(feature, snapshot);
+            let reverified = false;
+            const ex = feature.execution;
+            const repo = ex?.policy?.repository?.path;
+            const openPr = snapshot.prState === 'OPEN' || snapshot.prState === 'DRAFT';
+            let nextCommit = applied.newHeadSha;
+            if (!nextCommit && openPr && ex?.worktree?.path && ex?.candidateCommit) {
+              const wtHead = await worktreeHead(ex.worktree.path);
+              if (wtHead && wtHead !== ex.candidateCommit) nextCommit = wtHead;
+            }
+            if (nextCommit && ex && feature.stage !== 'released') {
+              if (await commitExistsInRepo(repo, nextCommit)) {
+                try {
+                  const rv = await featureExecution.reverify(feature.id, { commit: nextCommit, reason: 'Pull request review produced a new commit.' });
+                  reverified = Boolean(rv.started);
+                } catch {
+                  pr.needsReverify = true;
+                }
+              } else {
+                pr.needsReverify = true;
+              }
+            }
+            storage.save();
+            pushState();
+            return respond(res, 200, { status: applied.status, deliveryStatus: deliveryStatus(feature), reverified, feature, state: publicState() });
+          }
+          if (req.method === 'POST' && sub === 'pr') {
+            const payload = await readBody(req);
+            const result = payload?.action === 'open'
+              ? await openFeaturePullRequest(storage.data, feature, { ghImpl })
+              : linkFeaturePullRequest(feature, payload || {});
+            storage.save();
+            pushState();
+            return respond(res, 200, { ...result, state: publicState() });
+          }
+          if (req.method === 'POST' && sub === 'pr/log') {
+            const pr = feature.delivery?.pullRequest;
+            if (!pr) return respond(res, 404, { error: 'No pull request is linked to this feature.' });
+            const payload = await readBody(req);
+            return respond(res, 200, await pullRequests.log(pr, payload || {}));
+          }
+          if (req.method === 'POST' && sub === 'reverify') {
+            const payload = await readBody(req);
+            const result = await featureExecution.reverify(feature.id, {
+              commit: payload?.commit,
+              reason: payload?.reason || 'Owner requested re-verification after review changes.',
+              actor: { kind: 'owner' },
+            });
+            return respond(res, 200, { ...result, state: publicState() });
+          }
+          if (req.method === 'POST' && sub === 'release') {
+            const payload = await readBody(req);
+            const result = recordFeatureRelease(storage.data, { ...(payload || {}), featureId }, { actor: { kind: 'owner' } });
+            if (!result.duplicate) {
+              storage.save();
+              pushState();
+            }
+            return respond(res, 200, { ...result, state: publicState() });
+          }
+          if (req.method === 'POST' && sub === 'outcomes') {
+            const payload = await readBody(req);
+            const result = recordFeatureOutcome(feature, payload || {}, { actor: { kind: 'owner' } });
+            storage.save();
+            pushState();
+            return respond(res, 200, { ...result, state: publicState() });
+          }
+          return respond(res, 405, { error: 'Method not allowed.' });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
         }
       }
       const taskDispatchMatch = pathname.match(/^\/api\/tasks\/([\w-]+)\/dispatch$/);

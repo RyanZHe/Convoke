@@ -7183,6 +7183,60 @@ function featureCallbacks(folderId) {
         }
       }
     },
+    openFeaturePr: async feature => {
+      try {
+        const { pullRequest } = await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/pr`, { method: 'POST', body: JSON.stringify({ action: 'open' }) });
+        toast(`Opened PR #${pullRequest.number}`);
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    linkFeaturePr: async (feature, url) => {
+      try {
+        const { pullRequest } = await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/pr`, { method: 'POST', body: JSON.stringify({ action: 'link', url }) });
+        toast(`Linked PR #${pullRequest.number}`);
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    refreshFeaturePr: async feature => {
+      try {
+        const result = await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/pr/status?refresh=1`);
+        toast(result.reverified ? 'New review commit detected — re-running verification' : 'Pull request status updated');
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    reverifyFeature: async feature => {
+      try {
+        const result = await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/reverify`, { method: 'POST', body: '{}' });
+        toast(result.started ? 'Re-verification started' : 'Current commit is already verified');
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    recordRelease: async (feature, payload) => {
+      try {
+        const result = await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/release`, { method: 'POST', body: JSON.stringify(payload) });
+        toast(result.duplicate ? 'That release was already recorded' : `Recorded release ${result.release.artifact} (${result.release.environment})`);
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    recordOutcome: async (feature, payload) => {
+      try {
+        await request(`/api/features/${encodeURIComponent(feature.id)}/delivery/outcomes`, { method: 'POST', body: JSON.stringify(payload) });
+        toast('Outcome recorded. Future discovery scans can read it.');
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
   };
 }
 
@@ -7224,7 +7278,7 @@ function renderFeatureWorkbench(folder, view, featureId) {
     execution: view === 'roadmap' ? [executionFor(state, folder.id), executionRunners.map(runtime => runtime.id)] : null,
     diff: view === 'feature' && featureDiffState?.featureId === featureId ? [featureDiffState.commit, featureDiffState.open, featureDiffState.loading, Boolean(featureDiffState.data), featureDiffState.error] : null,
     roadmap: state.featureRoadmaps?.[folder.id] || null,
-    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision, item.stage, item.execution?.status, item.execution?.updatedAt, Boolean(item.execution?.turn), item.execution?.candidateCommit, (item.execution?.bugs || []).length, (item.execution?.criterionResults || []).length, (item.execution?.checkResults || []).length]),
+    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision, item.stage, item.execution?.status, item.execution?.updatedAt, Boolean(item.execution?.turn), item.execution?.candidateCommit, (item.execution?.bugs || []).length, (item.execution?.criterionResults || []).length, (item.execution?.checkResults || []).length, item.delivery?.updatedAt, item.delivery?.pullRequest?.status?.prState, item.delivery?.pullRequest?.needsReverify, (item.delivery?.releases || []).length, (item.delivery?.outcomes || []).length]),
     tasks: (state.projectTasks || []).filter(task => task.folderId === folder.id && task.featureId).map(task => [task.id, task.status, task.title, task.featureId, task.commit]),
     chats: folderChats.map(chat => [chat.id, chat.title]),
   });

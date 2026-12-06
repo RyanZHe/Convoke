@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from 'node:util';
 const MAX_FEEDBACK = 12000;
 const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE', 'ERROR']);
 
-function pullRequestLocation(value) {
+export function pullRequestLocation(value) {
   const url = typeof value === 'string' && URL.parse(value);
   const match = url?.pathname?.match(/^\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?$/);
   if (!match || url.protocol !== 'https:' || url.username || url.password || url.port || url.search || url.hash) throw new Error('GitHub did not return a valid pull request URL.');

@@ -130,6 +130,7 @@ export function actorLabel(actor) {
   if (actor?.kind === 'agent') return AGENT_NAMES[actor.runtimeId] || 'An agent';
   if (actor?.kind === 'execution') return 'Convoke';
   if (actor?.kind === 'discovery') return SCAN_NAMES[actor.lens] || 'A discovery scan';
+  if (actor?.kind === 'delivery-system') return 'Delivery system';
   return 'You';
 }
 
@@ -192,6 +193,11 @@ export function historyText(entry) {
     case 'ready': return entry.actor?.kind === 'execution'
       ? `Verification passed on ${shortCommit(entry.commit)}${entry.scopeRevision ? ` (revision ${entry.scopeRevision})` : ''}; marked ready for delivery`
       : `${who} marked ${shortCommit(entry.commit)} ready for delivery`;
+    case 'pr-linked': return `${who} linked pull request #${entry.number || '?'}${entry.commit ? ` at ${shortCommit(entry.commit)}` : ''}`;
+    case 'pr-merged': return `Pull request #${entry.number || '?'} merged${entry.commit ? ` at ${shortCommit(entry.commit)}` : ''}; awaiting delivery`;
+    case 'review-commit-reverify': return `Review produced new commit ${shortCommit(entry.commit)}; re-running verification`;
+    case 'released': return `${who} recorded release ${entry.artifact || ''} to ${entry.environment || ''}${entry.commit ? ` (${shortCommit(entry.commit)})` : ''}`.trim();
+    case 'outcome-recorded': return `${who} recorded a post-release ${entry.kind || 'observation'} (${entry.verdict || 'mixed'})${entry.metric ? `: ${entry.metric}${entry.value ? ` = ${entry.value}` : ''}` : ''}`;
     default: return `${who} updated this`;
   }
 }
@@ -245,6 +251,7 @@ export function discoverySourceSummary(settings) {
   const parts = [];
   if (settings?.sources?.chats) parts.push('your messages in this folder’s chats');
   if (settings?.sources?.file) parts.push(settings.sources.file.path);
+  if (settings?.sources?.outcomes === true) parts.push('shipped feature outcomes');
   if (!parts.length) return 'Choose what agents may read, then discover opportunities.';
   return `Agents read ${parts.join(' and ')}, then propose features here for you to review.`;
 }
@@ -280,6 +287,28 @@ export const EXECUTION_REPAIR_CHOICES = Object.freeze([0, 1, 2, 3, 4, 5]);
 const BUG_SEVERITY_LABELS = { blocker: 'Blocker', major: 'Major', minor: 'Minor' };
 const BUG_STATUS_LABELS = { open: 'Open', fixing: 'Fixing', fixed: 'Fixed · awaiting retest', verified: 'Verified' };
 const CHECK_STATUS_LABELS = { passed: 'Passed', failed: 'Failed', timed_out: 'Timed out', error: 'Error', blocked: 'Blocked', ambiguous: 'Ambiguous' };
+const DELIVERY_STATUS_LABELS = {
+  ready: 'Ready for delivery',
+  'pr-open': 'PR open',
+  'pr-closed': 'PR closed',
+  'awaiting-delivery': 'Awaiting delivery',
+  released: 'Released',
+};
+const OUTCOME_VERDICT_LABELS = { met: 'Met goal', partial: 'Partially met', missed: 'Missed goal', mixed: 'Mixed' };
+
+export function featureDeliveryStatus(feature) {
+  if (!feature) return null;
+  if (feature.stage === 'released' || (feature.delivery?.releases?.length > 0)) return 'released';
+  const pr = feature.delivery?.pullRequest;
+  if (pr) {
+    const state = pr.status?.prState;
+    if (state === 'MERGED') return 'awaiting-delivery';
+    if (state === 'CLOSED') return 'pr-closed';
+    return 'pr-open';
+  }
+  if (feature.stage === 'ready') return 'ready';
+  return null;
+}
 
 export function shortCommit(sha) {
   return typeof sha === 'string' ? sha.slice(0, 8) : '';
@@ -1137,6 +1166,261 @@ function renderExecutionSection(parent, feature, state, callbacks, { diffState =
   if (!tasks.length && run.status === 'planning') child(wrap, 'p', 'feature-empty', 'Tasks appear under Tasks once the planner finishes.');
 }
 
+function prStateLabel(value) {
+  return value ? String(value).toLowerCase().replaceAll('_', ' ') : '';
+}
+
+function prCheckPillClass(state) {
+  const s = String(state || '').toUpperCase();
+  if (['SUCCESS', 'COMPLETED', 'NEUTRAL', 'SKIPPED'].includes(s)) return 'task-pill is-ok';
+  if (['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE', 'ERROR'].includes(s)) return 'task-pill is-warn';
+  return 'task-pill is-info';
+}
+
+function renderDeliverySection(parent, feature, callbacks) {
+  const delivery = feature.delivery || {};
+  const pr = delivery.pullRequest || null;
+  const releases = delivery.releases || [];
+  const outcomes = delivery.outcomes || [];
+  const dStatus = featureDeliveryStatus(feature);
+  const wrap = section(parent, 'Delivery & outcomes');
+  wrap.classList.add('delivery-section');
+
+  const statusPills = child(wrap, 'div', 'task-row-meta');
+  const dCls = dStatus === 'released' ? 'task-pill is-ok' : dStatus === 'awaiting-delivery' ? 'task-pill is-accent' : dStatus === 'pr-closed' ? 'task-pill is-warn' : 'task-pill is-info';
+  if (dStatus) child(statusPills, 'span', dCls, DELIVERY_STATUS_LABELS[dStatus] || dStatus);
+  if (pr?.needsReverify) child(statusPills, 'span', 'task-pill is-warn', 'Needs re-verification');
+  if (feature.execution?.candidateCommit) child(statusPills, 'span', 'feature-meta-text', `Tested commit ${shortCommit(feature.execution.candidateCommit)}`);
+
+  // Pull request block
+  child(wrap, 'h4', 'execution-subheading', 'Pull request');
+  const prBox = child(wrap, 'div', 'delivery-card');
+  if (!pr) {
+    child(prBox, 'p', 'feature-meta-text', 'No pull request linked yet. Open a PR from the verified worktree or link an existing GitHub pull request.');
+    const prActions = child(prBox, 'div', 'feature-decision-actions');
+    if (feature.execution?.worktree?.path && feature.stage === 'ready' && callbacks?.openFeaturePr) {
+      button(prActions, 'send-button', 'Open PR', () => callbacks.openFeaturePr(feature));
+    }
+    if (callbacks?.linkFeaturePr) {
+      const form = child(prBox, 'form', 'tasks-quick-add delivery-inline-form');
+      const input = child(form, 'input');
+      input.type = 'url';
+      input.placeholder = 'https://github.com/owner/repo/pull/123';
+      input.setAttribute('aria-label', 'GitHub pull request URL');
+      const submit = child(form, 'button', 'secondary-button', 'Link PR');
+      submit.type = 'submit';
+      form.onsubmit = event => {
+        event.preventDefault();
+        const url = input.value.trim();
+        if (!url) return;
+        callbacks.linkFeaturePr(feature, url);
+        input.value = '';
+      };
+    }
+  } else {
+    const prHead = child(prBox, 'div', 'task-row-meta');
+    const link = child(prHead, 'a', 'feature-source-url', `PR #${pr.number || ''}`);
+    link.href = pr.url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    if (pr.status?.prState) {
+      const pCls = pr.status.prState === 'MERGED' ? 'task-pill is-accent' : pr.status.prState === 'CLOSED' ? 'task-pill is-warn' : 'task-pill is-info';
+      child(prHead, 'span', pCls, prStateLabel(pr.status.prState));
+    }
+    if (pr.status?.reviewDecision) {
+      const rCls = pr.status.reviewDecision === 'APPROVED' ? 'task-pill is-ok' : pr.status.reviewDecision === 'CHANGES_REQUESTED' ? 'task-pill is-warn' : 'task-pill';
+      child(prHead, 'span', rCls, prStateLabel(pr.status.reviewDecision));
+    }
+    if (pr.status?.headSha) child(prHead, 'code', 'feature-repo-path', shortCommit(pr.status.headSha));
+    if (pr.status?.refreshedAt) child(prHead, 'span', 'feature-meta-text', `Updated ${shortDate(pr.status.refreshedAt)}`);
+
+    if (pr.status?.title) child(prBox, 'p', 'execution-question-text', pr.status.title);
+    if (dStatus === 'awaiting-delivery') {
+      child(prBox, 'p', 'feature-status-text delivery-awaiting', 'Pull request merged — awaiting delivery. Record the release once the artifact reaches its target environment.');
+    }
+    if (pr.needsReverify) {
+      child(prBox, 'p', 'feature-warning', `PR head ${shortCommit(pr.headCommit)} differs from tested commit ${shortCommit(pr.testedCommit)}. Pull the branch and re-verify before release.`);
+    }
+    const prActions = child(prBox, 'div', 'feature-decision-actions');
+    if (callbacks?.refreshFeaturePr) button(prActions, 'secondary-button is-compact', 'Refresh PR status', () => callbacks.refreshFeaturePr(feature));
+    if (callbacks?.reverifyFeature && feature.stage !== 'released' && pr.status?.prState !== 'MERGED') {
+      button(prActions, 'secondary-button is-compact', 'Re-verify commit', () => callbacks.reverifyFeature(feature));
+    }
+
+    if (pr.status?.checks?.length) {
+      const checksList = child(prBox, 'ul', 'delivery-sublist');
+      for (const check of pr.status.checks) {
+        const li = child(checksList, 'li', 'delivery-check-row');
+        child(li, 'span', prCheckPillClass(check.state), prStateLabel(check.state));
+        const label = [check.workflow, check.name].filter(Boolean).join(' / ');
+        if (check.url) {
+          const anchor = child(li, 'a', 'feature-source-url', label);
+          anchor.href = check.url;
+          anchor.target = '_blank';
+          anchor.rel = 'noopener noreferrer';
+        } else child(li, 'span', 'feature-text', label);
+      }
+    } else if (pr.status) {
+      child(prBox, 'p', 'feature-meta-text', 'No CI checks reported yet.');
+    }
+
+    if (pr.status?.feedback?.length) {
+      const feedbackList = child(prBox, 'ul', 'delivery-sublist');
+      for (const item of pr.status.feedback.slice(0, 10)) {
+        const li = child(feedbackList, 'li', 'delivery-feedback-row');
+        const meta = [item.kind, item.author, prStateLabel(item.state)].filter(Boolean).join(' · ');
+        const loc = item.path ? `${item.path}${item.line ? `:${item.line}` : ''}` : '';
+        child(li, 'span', 'feature-meta-text', loc ? `${meta} · ${loc}` : meta);
+        if (item.body) child(li, 'p', 'feature-text', item.body.slice(0, 400));
+      }
+    }
+  }
+
+  // Releases block
+  child(wrap, 'h4', 'execution-subheading', 'Releases');
+  const relBox = child(wrap, 'div', 'delivery-card');
+  if (releases.length) {
+    const list = child(relBox, 'ul', 'verification-list');
+    for (const rel of [...releases].reverse()) {
+      const li = child(list, 'li', 'verification-item');
+      const head = child(li, 'div', 'task-row-meta');
+      child(head, 'span', 'task-pill is-ok', rel.environment);
+      child(head, 'code', 'feature-repo-path', rel.artifact);
+      if (rel.commit) child(head, 'span', 'feature-meta-text', shortCommit(rel.commit));
+      child(head, 'span', 'feature-meta-text', `${rel.source === 'delivery-system' ? 'Delivery system' : 'Recorded by you'} · ${shortDate(rel.releasedAt || rel.recordedAt)}`);
+      if (rel.url) {
+        const anchor = child(li, 'a', 'feature-source-url', rel.url);
+        anchor.href = rel.url;
+        anchor.target = '_blank';
+        anchor.rel = 'noopener noreferrer';
+      }
+      if (rel.notes) child(li, 'p', 'feature-text', rel.notes);
+    }
+  } else {
+    child(relBox, 'p', 'feature-meta-text', 'Not released yet. Convoke records Released when your delivery system reports an artifact and environment, or when you record it below.');
+  }
+  if (['ready', 'released'].includes(feature.stage) && callbacks?.recordRelease) {
+    const form = child(relBox, 'form', 'delivery-form');
+    const row = child(form, 'div', 'task-editor-grid');
+    const artField = child(row, 'label', 'task-editor-field');
+    child(artField, 'span', '', 'Artifact');
+    const artInput = child(artField, 'input');
+    artInput.type = 'text';
+    artInput.maxLength = 300;
+    artInput.placeholder = 'v1.4.0 or build-42';
+    const envField = child(row, 'label', 'task-editor-field');
+    child(envField, 'span', '', 'Environment');
+    const envInput = child(envField, 'input');
+    envInput.type = 'text';
+    envInput.maxLength = 120;
+    envInput.placeholder = 'production';
+    const urlField = child(row, 'label', 'task-editor-field');
+    child(urlField, 'span', '', 'Release URL (optional)');
+    const urlInput = child(urlField, 'input');
+    urlInput.type = 'url';
+    urlInput.placeholder = 'https://github.com/owner/repo/releases/tag/v1.4.0';
+    const noteField = child(row, 'label', 'task-editor-field');
+    child(noteField, 'span', '', 'Notes (optional)');
+    const noteInput = child(noteField, 'input');
+    noteInput.type = 'text';
+    noteInput.maxLength = 1000;
+    noteInput.placeholder = 'Rollout details';
+    const actions = child(form, 'div', 'task-editor-actions');
+    const submit = child(actions, 'button', 'send-button is-compact', 'Record release');
+    submit.type = 'submit';
+    form.onsubmit = event => {
+      event.preventDefault();
+      const artifact = artInput.value.trim();
+      const environment = envInput.value.trim();
+      if (!artifact || !environment) return;
+      callbacks.recordRelease(feature, {
+        artifact,
+        environment,
+        ...(urlInput.value.trim() ? { url: urlInput.value.trim() } : {}),
+        ...(noteInput.value.trim() ? { notes: noteInput.value.trim() } : {}),
+      });
+      artInput.value = '';
+      envInput.value = '';
+      urlInput.value = '';
+      noteInput.value = '';
+    };
+  }
+
+  // Post-release outcomes block
+  if (feature.stage === 'released' || outcomes.length) {
+    child(wrap, 'h4', 'execution-subheading', 'Post-release outcomes');
+    const outBox = child(wrap, 'div', 'delivery-card');
+    if (feature.successMeasure) {
+      child(outBox, 'p', 'feature-meta-text', `Success measure: ${feature.successMeasure}`);
+    }
+    if (outcomes.length) {
+      const list = child(outBox, 'ul', 'verification-list');
+      for (const item of [...outcomes].reverse()) {
+        const li = child(list, 'li', 'verification-item');
+        const head = child(li, 'div', 'task-row-meta');
+        const vCls = item.verdict === 'met' ? 'task-pill is-ok' : item.verdict === 'missed' ? 'task-pill is-warn' : 'task-pill is-info';
+        child(head, 'span', vCls, OUTCOME_VERDICT_LABELS[item.verdict] || item.verdict);
+        child(head, 'span', 'task-pill', item.kind === 'measurement' ? 'Measurement' : 'Observation');
+        if (item.metric || item.value) child(head, 'code', 'feature-repo-path', [item.metric, item.value].filter(Boolean).join(': '));
+        child(head, 'span', 'feature-meta-text', shortDate(item.observedAt || item.recordedAt));
+        child(li, 'p', 'feature-text', item.summary);
+      }
+    } else {
+      child(outBox, 'p', 'feature-meta-text', 'No outcomes recorded yet. Measurements and observations you attach here feed into later discovery scans.');
+    }
+    if (feature.stage === 'released' && callbacks?.recordOutcome) {
+      const form = child(outBox, 'form', 'delivery-form');
+      const row = child(form, 'div', 'task-editor-grid');
+      const kindField = child(row, 'label', 'task-editor-field');
+      child(kindField, 'span', '', 'Type');
+      const kindSelect = child(kindField, 'select');
+      child(kindSelect, 'option', '', 'Owner observation').value = 'observation';
+      child(kindSelect, 'option', '', 'Measurement').value = 'measurement';
+      const verdictField = child(row, 'label', 'task-editor-field');
+      child(verdictField, 'span', '', 'Against success measure');
+      const verdictSelect = child(verdictField, 'select');
+      for (const [val, label] of Object.entries(OUTCOME_VERDICT_LABELS)) child(verdictSelect, 'option', '', label).value = val;
+      verdictSelect.value = 'mixed';
+      const metricField = child(row, 'label', 'task-editor-field');
+      child(metricField, 'span', '', 'Metric (optional)');
+      const metricInput = child(metricField, 'input');
+      metricInput.type = 'text';
+      metricInput.maxLength = 200;
+      metricInput.placeholder = 'Resume click rate';
+      const valueField = child(row, 'label', 'task-editor-field');
+      child(valueField, 'span', '', 'Value (optional)');
+      const valueInput = child(valueField, 'input');
+      valueInput.type = 'text';
+      valueInput.maxLength = 200;
+      valueInput.placeholder = '42% (target 60%)';
+      const summaryField = child(row, 'label', 'task-editor-field execution-checks-field');
+      child(summaryField, 'span', '', 'Observation or result');
+      const summaryInput = child(summaryField, 'textarea');
+      summaryInput.rows = 2;
+      summaryInput.maxLength = 2000;
+      summaryInput.placeholder = 'What happened after release, and what follow-up is needed?';
+      const actions = child(form, 'div', 'task-editor-actions');
+      const submit = child(actions, 'button', 'send-button is-compact', 'Record outcome');
+      submit.type = 'submit';
+      form.onsubmit = event => {
+        event.preventDefault();
+        const summary = summaryInput.value.trim();
+        if (!summary) return;
+        callbacks.recordOutcome(feature, {
+          kind: kindSelect.value,
+          verdict: verdictSelect.value,
+          ...(metricInput.value.trim() ? { metric: metricInput.value.trim() } : {}),
+          ...(valueInput.value.trim() ? { value: valueInput.value.trim() } : {}),
+          summary,
+        });
+        metricInput.value = '';
+        valueInput.value = '';
+        summaryInput.value = '';
+      };
+    }
+  }
+}
+
 // ─── Proposal Inbox ─────────────────────────────────────────────────────────
 
 export function renderProposalInbox(container, { state, folder, filter = 'proposed', composing = false, draft = null, folderChats = [], repositories = [], discovery = null, callbacks }) {
@@ -1279,7 +1563,8 @@ export function renderRoadmap(container, { state, folder, execution = null, call
     const run = feature.execution;
     if (feature.id === activeId) child(meta, 'span', 'task-pill is-accent', 'Active');
     else if (feature.id === nextId) child(meta, 'span', 'task-pill is-accent', 'Next');
-    child(meta, 'span', 'task-pill is-info', STAGE_LABELS[feature.stage] || 'Queued');
+    child(meta, 'span', feature.stage === 'released' ? 'task-pill is-ok' : 'task-pill is-info', STAGE_LABELS[feature.stage] || 'Queued');
+    if (featureDeliveryStatus(feature) === 'awaiting-delivery') child(meta, 'span', 'task-pill is-accent', 'Awaiting delivery');
     if (['question', 'blocked'].includes(run?.status)) child(meta, 'span', 'task-pill is-warn', EXECUTION_STEP_LABELS[run.status]);
     metaPills(meta, feature, state);
 
@@ -1337,7 +1622,8 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
   child(titleWrap, 'h2', '', feature.title);
   const pills = child(titleWrap, 'div', 'task-row-meta');
   pills.append(decisionPill(feature, rank));
-  if (feature.decision === 'accepted') child(pills, 'span', 'task-pill is-info', STAGE_LABELS[feature.stage] || 'Queued');
+  if (feature.decision === 'accepted') child(pills, 'span', feature.stage === 'released' ? 'task-pill is-ok' : 'task-pill is-info', STAGE_LABELS[feature.stage] || 'Queued');
+  if (featureDeliveryStatus(feature) === 'awaiting-delivery') child(pills, 'span', 'task-pill is-accent', 'Awaiting delivery');
   child(pills, 'span', 'task-pill', `Revision ${feature.scopeRevision}`);
   if (feature.effort) child(pills, 'span', 'task-pill', `${EFFORT_LABELS[feature.effort]} effort`);
   child(pills, 'span', 'feature-meta-text', `Proposed by ${actorLabel(feature.proposedBy).replace(/^You$/, 'you')} · ${shortDate(feature.createdAt)}`);
@@ -1385,6 +1671,7 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
 
   const body = child(card, 'div', 'feature-detail-body');
   if (feature.execution) renderExecutionSection(body, feature, state, callbacks, { diffState });
+  if (['ready', 'released'].includes(feature.stage) || feature.delivery) renderDeliverySection(body, feature, callbacks);
   textSection(body, 'Problem', feature.problem, 'Not described yet.');
   textSection(body, 'Affected users', feature.affectedUsers, 'Not specified.');
   textSection(body, 'Proposed scope', feature.scope, 'Not described yet. Accepting requires a scope.');
@@ -1432,6 +1719,15 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
         child(row, 'span', 'feature-source-label', `${source.label || 'Chat'} (chat deleted)`);
       } else if (source.kind === 'file') {
         child(row, 'span', 'feature-source-label', `File: ${source.label || source.path}`).title = source.repository || '';
+      } else if (source.kind === 'outcome') {
+        const shipped = source.featureId ? (state?.features || []).find(item => item.id === source.featureId) : null;
+        if (shipped && callbacks?.openFeature) {
+          const link = child(row, 'button', 'task-chat-link', `Shipped feature: ${shipped.title}`);
+          link.type = 'button';
+          link.onclick = () => callbacks.openFeature(shipped.id);
+        } else {
+          child(row, 'span', 'feature-source-label', `Shipped feature: ${source.featureTitle || source.label || 'Outcome'}`);
+        }
       } else {
         child(row, 'span', 'feature-source-label', source.label);
       }

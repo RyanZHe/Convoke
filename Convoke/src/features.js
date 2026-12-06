@@ -145,7 +145,7 @@ function validateSource(data, raw, folderId) {
     if (!label) throw invalid('Write the observation for this source.');
     return { ...base, kind, label };
   }
-  if (kind === 'file') throw invalid('File evidence is added by discovery scans.');
+  if (kind === 'file' || kind === 'outcome') throw invalid('File and outcome evidence is added by discovery scans.');
   throw invalid('Source kind must be conversation, message, url, or note.');
 }
 

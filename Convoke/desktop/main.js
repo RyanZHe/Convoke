@@ -1018,6 +1018,35 @@ Also \(x_i^2\) and \[y = x + 1\].
       for (const text of ['Ready for delivery', 'Worktree diff', 'tasks.js | 2 +-', 'BUG-1', 'Completed task still shown', 'Earlier commit', 'REGRESSION_SUITE_OK', 'Retest Passed']) {
         if (!evidenceHost.textContent.includes(text)) throw new Error('Feature detail verification evidence is missing: ' + text);
       }
+      // Delivery & outcomes: merged PR awaiting delivery, then released with post-release outcome and follow-up link.
+      sampleVerified.delivery = {
+        pullRequest: {
+          id: 'pr-1', url: 'https://github.com/example/convoke/pull/42', number: '42', branch: 'convoke/feature-verified', head: 'convoke/feature-verified',
+          headCommit: '22222222bbbb', testedCommit: '22222222bbbb', needsReverify: false,
+          status: { title: 'Verified feature', prState: 'MERGED', headSha: '22222222bbbb', reviewDecision: 'APPROVED', checks: [{ name: 'unit-tests', workflow: 'CI', state: 'SUCCESS', url: '' }], feedback: [] },
+        },
+        releases: [], outcomes: [],
+      };
+      renderFeatureDetail(evidenceHost, { state: { features: [sampleVerified], featureRoadmaps: { [folder.id]: { order: ['smoke-verified'], revision: 1 } }, conversations: [], projectTasks: [] }, folder, feature: sampleVerified, callbacks: {} });
+      for (const text of ['Delivery & outcomes', 'Awaiting delivery', 'PR #42', 'CI / unit-tests', 'Pull request merged — awaiting delivery']) {
+        if (!evidenceHost.textContent.includes(text)) throw new Error('Feature detail delivery awaiting state is missing: ' + text);
+      }
+      sampleVerified.stage = 'released';
+      sampleVerified.successMeasure = '60% resume click rate';
+      sampleVerified.delivery.releases = [{ id: 'rel-1', eventId: 'ev-1', artifact: 'convoke@2.0.0', environment: 'production', commit: '22222222bbbb', source: 'delivery-system', releasedAt: new Date().toISOString() }];
+      sampleVerified.delivery.outcomes = [{ id: 'out-1', kind: 'measurement', verdict: 'partial', metric: 'Resume clicks', value: '35%', summary: 'Compact viewports need a pinned banner.', observedAt: new Date().toISOString() }];
+      const followUpProposal = {
+        id: 'smoke-followup', folderId: folder.id, title: 'Pin banner on compact screens', decision: 'proposed', stage: null, scopeRevision: 1, revision: 1,
+        problem: 'Low clicks on narrow screens.', scope: 'Pin banner at top.', criteria: [{ id: 'AC-1', text: 'Visible at 700px.' }],
+        sources: [{ id: 'src-out', kind: 'outcome', observationId: 'outcome:out-1', featureId: 'smoke-verified', featureTitle: 'Verified feature', label: 'Outcome of Verified feature', excerpt: '35% click rate' }],
+        history: [],
+      };
+      renderFeatureDetail(evidenceHost, { state: { features: [sampleVerified, followUpProposal], featureRoadmaps: { [folder.id]: { order: ['smoke-verified'], revision: 1 } }, conversations: [], projectTasks: [] }, folder, feature: sampleVerified, callbacks: {} });
+      for (const text of ['convoke@2.0.0', 'production', 'Post-release outcomes', 'Partially met', 'Resume clicks: 35%', 'Compact viewports need a pinned banner.']) {
+        if (!evidenceHost.textContent.includes(text)) throw new Error('Feature detail release/outcome state is missing: ' + text);
+      }
+      renderFeatureDetail(evidenceHost, { state: { features: [sampleVerified, followUpProposal], featureRoadmaps: { [folder.id]: { order: ['smoke-verified'], revision: 1 } }, conversations: [], projectTasks: [] }, folder, feature: followUpProposal, callbacks: { openFeature: () => {} } });
+      if (!evidenceHost.textContent.includes('Shipped feature: Verified feature')) throw new Error('Follow-up proposal is missing link back to shipped feature');
       const state = await send('/api/state', 'GET');
       const deferred = state.features.find(item => item.title === 'Export history');
       if (deferred.decision !== 'deferred' || deferred.history.at(-1).note !== 'After the next release') throw new Error('Deferral reason was not recorded');
