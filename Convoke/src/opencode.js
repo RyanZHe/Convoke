@@ -64,6 +64,23 @@ export function openCodeModel(runtimeId, model) {
   return model.startsWith(prefix) ? model : prefix + model;
 }
 
+export function openCodeProviderId(runtimeId) {
+  return OPENCODE_PROVIDERS[runtimeId].prefix.slice(0, -1);
+}
+
+// Splits a Convoke OpenCode model ID into the { providerID, id } reference OpenCode v2's HTTP API expects.
+export function openCodeModelRef(runtimeId, model) {
+  const full = openCodeModel(runtimeId, model);
+  const { prefix } = OPENCODE_PROVIDERS[runtimeId];
+  return { providerID: prefix.slice(0, -1), id: full.slice(prefix.length) };
+}
+
+export function formatOpenCodeModelId(ref) {
+  if (!ref || typeof ref !== 'object') return null;
+  if (typeof ref.providerID !== 'string' || !ref.providerID || typeof ref.id !== 'string' || !ref.id) return null;
+  return `${ref.providerID}/${ref.id}`;
+}
+
 export async function prepareOpenCodeChat(cwd) {
   // Only the temporary chat profile gets these rules. OpenCode still resolves provider credentials.
   await writeFile(path.join(cwd, 'opencode.json'), JSON.stringify({

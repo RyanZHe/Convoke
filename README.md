@@ -42,9 +42,9 @@ One provider is enough for **Ask**. Models, usage limits, and billing depend on 
 | **Claude** | Sign in to Claude Code. The bundled Claude Agent SDK uses that profile. Set `CLAUDE_CONFIG_DIR` to select another. | Yes |
 | **Cursor** | Sign in through Convoke's Cursor settings or set `CURSOR_API_KEY` for the bundled Cursor SDK. | Yes, with the native SDK |
 | **Antigravity** | In **Settings → Antigravity ACP**, select **Install ACP runtime**, choose a sign-in method, and connect. The runtime shares its sign-in and configuration with the Antigravity CLI. | Yes |
-| **OpenCode Go, OpenCode Zen, OpenRouter** | Install the OpenCode 2 CLI and connect the providers you use with `/connect`. Enable each separately in Convoke. | Chat only |
+| **OpenCode Go, OpenCode Zen, OpenRouter** | Install the OpenCode 2 CLI and connect the providers you use with `/connect`. Enable each separately in Convoke. | Yes, with the native server |
 
-Codex, Claude, and Cursor also offer **CLI compatibility** under **Settings → Connection**. This uses your existing CLI login and starts a fresh session for each turn. If a locally installed runtime is missing from the list, select **Rescan** in Settings.
+Codex, Claude, Cursor, and OpenCode also offer **CLI compatibility** under **Settings → Connection**. This uses your existing CLI login and starts a fresh session for each turn. If a locally installed runtime is missing from the list, select **Rescan** in Settings.
 
 ## Work on a repository
 

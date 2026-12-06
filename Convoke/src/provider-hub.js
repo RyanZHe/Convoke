@@ -4,8 +4,9 @@ import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { providerCapabilities } from './provider-capabilities.js';
-import { isOpenCodeRuntime } from './opencode.js';
+import { OPENCODE_PROVIDERS, isOpenCodeRuntime } from './opencode.js';
 import { createCodexProvider } from './native-codex.js';
+import { createOpenCodeProvider } from './native-opencode.js';
 import { createSdkProvider } from './native-sdk.js';
 import { quotaCredentialIdentity } from './native-quota.js';
 import { nativeFilename, SIGN_IN_MARKER, antigravitySignInVersion } from './antigravity-install.js';
@@ -20,6 +21,7 @@ async function providerIdentity(runtime, env, root, project, discussion, { works
   const credential = runtime.id === 'codex' && runtime.transport !== 'cli' ? path.join(root, 'codex-home', 'auth.json') : runtime.id === 'codex' ? path.join(env.CODEX_HOME || path.join(home, '.codex'), 'auth.json')
     : runtime.id === 'claude' ? path.join(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), '.credentials.json')
     : runtime.id === 'cursor-agent' ? path.join(root, 'cursor-auth.json')
+    : isOpenCodeRuntime(runtime.id) ? path.join(env.XDG_DATA_HOME || path.join(home, '.local', 'share'), 'opencode', 'auth.json')
     // Antigravity's OAuth token belongs to its runtime; Convoke's own sign-in marker identifies the account.
     : path.join(antigravityHome, SIGN_IN_MARKER);
   const credentialVersion = runtime.id === 'antigravity'
@@ -31,7 +33,7 @@ async function providerIdentity(runtime, env, root, project, discussion, { works
     ...(runtime.id === 'antigravity' ? { antigravityProfile: 'cli' } : {}),
     ...(discussion ? { participants: [...discussion.participantIds].sort(), model: runtime.model || null } : {}),
     // Only the digest is saved; credentials and endpoint overrides never enter conversation data.
-    environment: Object.fromEntries(Object.entries(env).filter(([key]) => /^(CODEX_HOME|CLAUDE_CONFIG_DIR|ANTHROPIC_.*|OPENAI_.*|CURSOR_API_KEY|CURSOR_BACKEND_URL|CONVOKE_ANTIGRAVITY_HOME)$/i.test(key)).sort(([a], [b]) => a.localeCompare(b))) };
+    environment: Object.fromEntries(Object.entries(env).filter(([key]) => /^(CODEX_HOME|CLAUDE_CONFIG_DIR|ANTHROPIC_.*|OPENAI_.*|CURSOR_API_KEY|CURSOR_BACKEND_URL|CONVOKE_ANTIGRAVITY_HOME|XDG_DATA_HOME|XDG_CONFIG_HOME|OPENCODE_.*|OPENROUTER_.*)$/i.test(key)).sort(([a], [b]) => a.localeCompare(b))) };
   return createHash('sha256').update(JSON.stringify({ ...value, workspaceMcp, workspaceSkillInstructions })).digest('hex');
 }
 
@@ -73,7 +75,9 @@ export async function inlineTextAttachments(prompt, items, attachmentStore) {
 
 export function createProviderHub({ store, env = process.env, root = providerDataRoot(env, store.filename), legacyRunner, antigravity, attachmentStore = null, adapters = {}, maxConcurrent = 6, onUsageLimits } = {}) {
   const sdk = createSdkProvider();
+  const opencode = createOpenCodeProvider();
   const native = { codex: createCodexProvider(), claude: sdk, 'cursor-agent': sdk,
+    ...Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => [id, opencode])),
     antigravity: { sendTurn: options => antigravity.run(options), listModels: async options => (await antigravity.catalog(options.runtime)).models, close: () => antigravity.close() }, ...adapters };
   const locks = new Set();
   const waitQueue = [];
@@ -124,8 +128,7 @@ export function createProviderHub({ store, env = process.env, root = providerDat
         if (runtime.transport === 'cli') {
           const files = turnAttachments(history, { turnId, startIndex: discussion?.startIndex });
           if (files.some(item => item.kind === 'image')) {
-            const hint = isOpenCodeRuntime(runtime.id) ? 'Choose another agent.' : 'Switch it to the native connection in Settings, or choose another agent.';
-            throw new Error(`${runtime.name} cannot read images through its CLI connection. ${hint}`);
+            throw new Error(`${runtime.name} cannot read images through its CLI connection. Switch it to the native connection in Settings, or choose another agent.`);
           }
           if (!files.length) return await legacyRunner.run(options);
           const last = options.messages.at(-1);

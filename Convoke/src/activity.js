@@ -91,6 +91,30 @@ function todoStep(tool, input = {}) {
   return { action: 'tool', label: 'TODO', detail: '' };
 }
 
+function openCodeTool(name, input = {}, root) {
+  const key = String(name || '').toLowerCase();
+  const file = input.filePath || input.file_path || input.path || '';
+  switch (key) {
+    case 'shell': case 'bash': return { action: 'command', label: 'Command', detail: unwrapShell(input.command || input.cmd || '') };
+    case 'read': return { action: 'read', label: 'Read', detail: displayPath(file, root) };
+    case 'write': return { action: 'edit', label: 'Write', detail: displayPath(file, root), file };
+    case 'edit': case 'multiedit': case 'patch': case 'apply_patch': return { action: 'edit', label: 'Edit', detail: displayPath(file, root), file };
+    case 'glob': case 'list': return { action: 'search', label: 'Find files', detail: input.pattern || displayPath(file, root) };
+    case 'grep': return { action: 'search', label: 'Search', detail: `${input.pattern ?? ''}${file ? ` in ${displayPath(file, root)}` : ''}` };
+    case 'websearch': return { action: 'web', label: 'Web search', detail: input.query || '' };
+    case 'webfetch': return { action: 'web', label: 'Fetch', detail: input.url || '' };
+    default: return { action: 'tool', label: String(name || 'Tool'), detail: file ? displayPath(file, root) : '' };
+  }
+}
+
+function openCodeToolText(content, error) {
+  const parts = (Array.isArray(content) ? content : [])
+    .filter(part => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text);
+  if (error?.message) parts.push(String(error.message));
+  return parts.join('\n');
+}
+
 export function createActivityTracker(runtimeId, { root = '' } = {}) {
   const state = { entries: [], changedFiles: [], truncated: false };
   // Tool results arrive later and refer back to the call by ID.
@@ -98,6 +122,8 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
   const thoughts = new Map();
   const thinkingBlocks = new Map();
   const plans = new Map();
+  const openCodeTexts = new Map();
+  const openCodeNames = new Map();
   let claudePlan = null;
   const add = entry => {
     if (state.entries.length >= MAX_ENTRIES) { state.truncated = true; return null; }
@@ -263,15 +289,120 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
     return true;
   }
 
+  function openCode(event) {
+    // Legacy OpenCode CLI (`opencode run --format json`) emits bare text events.
+    if (event.type === 'text') {
+      if (typeof event.part?.text !== 'string' || !event.part.text.trim()) return false;
+      return Boolean(add({ kind: 'text', text: boundedText(event.part.text) }));
+    }
+    const data = event.data;
+    if (!data || typeof data !== 'object') return false;
+    const partKey = `${data.assistantMessageID || ''}:${data.ordinal ?? 0}`;
+    if (event.type === 'session.reasoning.started') {
+      const entry = add({ kind: 'thinking', text: '', streaming: true });
+      if (entry) thoughts.set(partKey, entry);
+      return Boolean(entry);
+    }
+    if (event.type === 'session.reasoning.delta' && typeof data.delta === 'string' && data.delta) {
+      let entry = thoughts.get(partKey);
+      if (!entry) {
+        entry = add({ kind: 'thinking', text: '', streaming: true });
+        if (entry) thoughts.set(partKey, entry);
+      }
+      if (!entry) return false;
+      entry.text = boundedText(entry.text + data.delta);
+      return true;
+    }
+    if (event.type === 'session.reasoning.ended') {
+      const text = typeof data.text === 'string' ? data.text : '';
+      let entry = thoughts.get(partKey);
+      if (entry) {
+        if (text) entry.text = boundedText(text);
+        delete entry.streaming;
+        return true;
+      }
+      if (!text.trim()) return false;
+      return Boolean(add({ kind: 'thinking', text: boundedText(text) }));
+    }
+    if (event.type === 'session.text.started') {
+      const entry = add({ kind: 'text', text: '', streaming: true });
+      if (entry) openCodeTexts.set(partKey, entry);
+      return Boolean(entry);
+    }
+    if (event.type === 'session.text.delta' && typeof data.delta === 'string' && data.delta) {
+      let entry = openCodeTexts.get(partKey);
+      if (!entry) {
+        entry = add({ kind: 'text', text: '', streaming: true });
+        if (entry) openCodeTexts.set(partKey, entry);
+      }
+      if (!entry) return false;
+      if (entry.text.length >= MAX_TEXT) { state.truncated = true; return false; }
+      entry.text = boundedText(entry.text + data.delta);
+      return true;
+    }
+    if (event.type === 'session.text.ended') {
+      const text = typeof data.text === 'string' ? data.text : '';
+      const entry = openCodeTexts.get(partKey);
+      if (entry) {
+        if (text) entry.text = boundedText(text);
+        delete entry.streaming;
+        return true;
+      }
+      if (!text.trim()) return false;
+      return Boolean(add({ kind: 'text', text: boundedText(text) }));
+    }
+    if (event.type === 'session.tool.input.started' && data.id) {
+      if (typeof data.name === 'string' && data.name) openCodeNames.set(data.id, data.name);
+      return false;
+    }
+    if (event.type === 'session.tool.called' && data.id) {
+      const name = openCodeNames.get(data.id) || data.name || 'tool';
+      if (String(name).toLowerCase() === 'todowrite') {
+        const normalized = normalizePlan(data.input);
+        if (normalized) {
+          if (!claudePlan) claudePlan = add(normalized);
+          else Object.assign(claudePlan, normalized);
+          return Boolean(claudePlan);
+        }
+        return false;
+      }
+      const { file, ...tool } = openCodeTool(name, data.input || {}, root);
+      const step = add({ kind: 'step', ...tool, detail: clip(tool.detail, MAX_DETAIL), status: 'running' });
+      if (step) steps.set(data.id, { step, file });
+      return Boolean(step);
+    }
+    if ((event.type === 'session.tool.success' || event.type === 'session.tool.failed') && data.id) {
+      const known = steps.get(data.id);
+      if (!known) return false;
+      const { step, file } = known;
+      const failed = event.type === 'session.tool.failed';
+      step.status = failed ? 'failed' : 'done';
+      const text = openCodeToolText(data.content, data.error);
+      if ((step.action === 'command' || failed) && text.trim()) step.output = tail(text, MAX_OUTPUT);
+      if (step.action === 'command') {
+        const result = testResult(step.detail, text, failed);
+        if (result?.failures.length) step.testResult = result;
+      }
+      if (step.action === 'edit' && !failed) {
+        if (file) changed(file);
+        for (const item of Array.isArray(data.metadata?.files) ? data.metadata.files : []) changed(item);
+      }
+      return true;
+    }
+    if (event.type === 'session.step.ended' && Array.isArray(data.files) && data.files.length) {
+      const before = state.changedFiles.length;
+      for (const file of data.files) changed(file);
+      return state.changedFiles.length !== before;
+    }
+    return false;
+  }
+
   return {
     state,
     // Returns true when the timeline changed.
     push(event) {
       if (!event || typeof event !== 'object') return false;
-      if (isOpenCodeRuntime(runtimeId)) {
-        if (event.type !== 'text' || typeof event.part?.text !== 'string' || !event.part.text.trim()) return false;
-        return Boolean(add({ kind: 'text', text: boundedText(event.part.text) }));
-      }
+      if (isOpenCodeRuntime(runtimeId)) return openCode(event);
       try { return runtimeId === 'codex' ? codex(event) : claude(event); } catch { return false; }
     },
   };

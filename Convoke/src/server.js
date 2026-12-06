@@ -633,8 +633,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
   if (promptTurn.requestOptions?.reviewPullRequest && (!linkedPullRequest || linkedPullRequest.projectPath !== room.project?.path)) throw new Error('Attach the original project to send feedback for this pull request.');
   if (room.project) {
     if (!providerCapabilities(selectedRuntime)?.projectRead) {
-      const hint = isOpenCodeRuntime(selectedRuntime.id) ? 'Choose a project-capable agent.' : 'Switch to its native connection in Settings.';
-      throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. ${hint}`);
+      throw new Error(`${selectedRuntime.name} cannot work in a project folder through this connection. Switch to its native connection in Settings.`);
     }
     // The folder may have been moved or deleted since it was attached.
     try {

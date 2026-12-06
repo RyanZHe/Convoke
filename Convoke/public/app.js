@@ -6134,7 +6134,7 @@ function renderRuntimeSettings() {
     if (runtime.executablePath) child(card, 'p', 'runtime-path', runtime.executablePath);
     else child(card, 'p', 'runtime-missing', runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : runtime.source === 'bundled-sdk' ? 'Uses the bundled provider SDK.' : 'No executable found in the scanned locations.');
     if (runtime.error) child(card, 'p', 'runtime-error', runtime.error);
-    if (['codex', 'claude', 'cursor-agent'].includes(runtime.id)) {
+    if (['codex', 'claude', 'cursor-agent', ...OPENCODE_AGENTS].includes(runtime.id)) {
       const field = child(card, 'label', 'settings-field'); child(field, 'span', '', 'Connection');
       const select = child(field, 'select'); select.name = 'transport';
       for (const [id, label] of [['native', 'Native integration'], ['cli', 'CLI compatibility (fresh sessions)']]) { const option = child(select, 'option', '', label); option.value = id; }
@@ -6144,11 +6144,11 @@ function renderRuntimeSettings() {
     if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
     if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
     const openCodeCaption = {
-      'opencode-go': 'Runs OpenCode Go models through the OpenCode CLI, using your OpenCode sign-in.',
-      'opencode-zen': 'Runs OpenCode Zen models through the OpenCode CLI, billed to your OpenCode balance.',
-      openrouter: 'Runs OpenRouter models through the OpenCode CLI, using the OpenRouter key you connected there with /connect.',
+      'opencode-go': 'Runs OpenCode Go models through OpenCode, using your OpenCode sign-in.',
+      'opencode-zen': 'Runs OpenCode Zen models through OpenCode, billed to your OpenCode balance.',
+      openrouter: 'Runs OpenRouter models through OpenCode, using the OpenRouter key you connected there with /connect.',
     }[runtime.id];
-    if (openCodeCaption) child(card, 'p', 'runtime-caption', `${openCodeCaption} Each reply starts a fresh session.`);
+    if (openCodeCaption) child(card, 'p', 'runtime-caption', `${openCodeCaption} ${runtime.transport === 'cli' ? 'CLI compatibility starts a fresh chat-only session for each reply.' : 'Native integration manages a local OpenCode server with project folder access and interactive approvals.'}`);
     if (Object.hasOwn(chatRuntimeNames, runtime.id)) {
       renderRuntimeModelsSection(card, runtime);
       const modelField = child(card, 'label', 'settings-field runtime-model');

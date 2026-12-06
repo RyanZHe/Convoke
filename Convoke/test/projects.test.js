@@ -297,7 +297,7 @@ test('a conversation stores its project folder, and only Ask runs inside it', as
       assert.deepEqual(calls.slice(4).map(call => call.project), [undefined, undefined]);
 
       const state = await (await fetch(base + '/api/state')).json();
-      assert.deepEqual(state.capabilities.projectRuntimeIds, ['codex', 'claude', 'cursor-agent', 'antigravity']);
+      assert.deepEqual(state.capabilities.projectRuntimeIds, ['codex', 'claude', 'cursor-agent', 'antigravity', 'opencode-go', 'opencode-zen', 'openrouter']);
       assert.equal(state.capabilities.folderPicker, false);
       assert.equal((await json('/api/project/pick', 'POST', {})).status, 404);
 
