@@ -30,6 +30,8 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   let timer;
   let busy = false;
   let tls = false;
+  let tailscale = null;
+  let lastData = null;
   el('phoneSharingSettings').hidden = el('openPhoneSharing').hidden = false;
 
   function error(message = '') {
@@ -43,32 +45,69 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     el('phonePairing').hidden = el('copyPhoneLink').hidden = true;
   }
 
-  function show(data) {
-    const address = addressSelect.value;
-    addressSelect.replaceChildren(...data.addresses.map(ip => new Option(ip, ip)));
-    if (data.addresses.includes(address)) addressSelect.value = address;
-    el('phoneSetup').hidden = data.active;
-    tls = data.tlsConfigured;
-    el('phoneTransport').textContent = tls
-      ? 'Local HTTPS. Your phone must trust the certificate for the selected PC address.'
-      : 'HTTPS is not set up, so messages and the pairing link would travel unencrypted over local HTTP. To use HTTPS, set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY before starting Convoke.';
-    el('phonePlaintextOption').hidden = tls;
-    el('startPhoneSharing').hidden = data.active;
-    el('stopPhoneSharing').hidden = !data.active;
+  function usingHttps() {
+    return addressSelect.value === 'tailscale' || tls;
+  }
+
+  function syncTransportUi() {
+    const https = usingHttps();
+    if (addressSelect.value === 'tailscale' && tailscale?.httpsReady) {
+      el('phoneTransport').textContent = 'Tailscale HTTPS (' + (tailscale.origin || tailscale.dnsName) + '). Private to your Tailscale network with automatic trusted certificates.';
+    } else if (tls) {
+      el('phoneTransport').textContent = 'Local HTTPS. Your phone must trust the certificate for the selected PC address.';
+    } else {
+      const hint = tailscale?.reason || 'Install Tailscale for automatic HTTPS, or set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY.';
+      el('phoneTransport').textContent = 'HTTPS is not set up on this LAN address, so messages travel over unencrypted local HTTP. ' + hint;
+    }
+    el('phonePlaintextOption').hidden = https;
     syncStart();
-    el('stopPhoneSharing').disabled = busy;
-    const name = rooms().find(r => r.id === data.conversationId)?.title || 'Conversation';
+    if (lastData && !lastData.active) syncInactiveStatus();
+  }
+
+  function syncInactiveStatus() {
+    const https = usingHttps();
     let status;
-    if (data.active) {
-      if (data.paired) status = 'Phone paired to “' + name + '”.';
-      else if (data.pairingUrl) status = 'On the same Wi-Fi, scan the code to open “' + name + '”.';
-      else status = 'The pairing link expired. Stop sharing and start again for a new code.';
-    } else if (!addressSelect.value) status = 'Connect your PC to a private IPv4 network, then reopen this dialog.';
-    else if (!roomSelect.value) status = 'Choose a conversation that supports this access level.';
+    if (!addressSelect.value) status = 'Connect your PC to Tailscale or a private IPv4 network, then reopen this dialog.';
+    else if (mode.value !== 'multi' && !roomSelect.value) status = 'Choose a conversation that supports this access level.';
     else if (mode.value === 'monitor') status = 'The phone can see run status and approval alerts.';
-    else if (mode.value === 'control') status = tls ? 'The phone can reply and answer project approvals until sharing ends.' : 'Set up HTTPS before enabling project replies and approvals.';
+    else if (mode.value === 'control') status = https ? 'The phone can reply and answer project approvals until sharing ends.' : 'Select Tailscale HTTPS (or configure TLS) before enabling project replies and approvals.';
+    else if (mode.value === 'multi') status = 'The phone can switch between Ask chats and start new ones (tools disabled).';
     else status = 'Phone messages use native Claude or Cursor with tools disabled.';
     el('phoneStatus').textContent = status;
+  }
+
+  function show(data) {
+    lastData = data;
+    tailscale = data.tailscale || null;
+    tls = Boolean(data.tlsConfigured);
+    const previous = addressSelect.value;
+    const options = [];
+    if (tailscale?.httpsReady) {
+      options.push(new Option('Tailscale HTTPS (' + tailscale.dnsName + ')', 'tailscale'));
+    }
+    for (const ip of data.addresses || []) {
+      options.push(new Option('Local Wi-Fi (' + ip + ')', ip));
+    }
+    addressSelect.replaceChildren(...options);
+    if (options.some(option => option.value === previous)) addressSelect.value = previous;
+    else if (options.length) addressSelect.value = options[0].value;
+    el('phoneSetup').hidden = data.active;
+    el('startPhoneSharing').hidden = data.active;
+    el('stopPhoneSharing').hidden = !data.active;
+    el('stopPhoneSharing').disabled = busy;
+    syncTransportUi();
+    if (data.active) {
+      const name = rooms().find(r => r.id === data.conversationId)?.title || 'Conversation';
+      const target = data.multi ? 'Ask chats' : '“' + name + '”';
+      const network = data.transport === 'tailscale' ? 'On Tailscale' : 'On the same Wi-Fi';
+      let status;
+      if (data.paired) status = 'Phone paired to ' + target + '.';
+      else if (data.pairingUrl) status = network + ', scan the code to open ' + target + '.';
+      else status = 'The pairing link expired. Stop sharing and start again for a new code.';
+      el('phoneStatus').textContent = status;
+    } else {
+      syncInactiveStatus();
+    }
     if (data.pairingUrl) {
       if (link.value !== data.pairingUrl) drawPairingCode(el('phoneQr'), data.pairingUrl);
       link.value = data.pairingUrl;
@@ -77,25 +116,29 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   function syncStart() {
-    el('startPhoneSharing').disabled = busy || !addressSelect.value || !roomSelect.value || (!tls && (mode.value === 'control' || !plaintext.checked));
+    const https = usingHttps();
+    const needsRoom = mode.value !== 'multi';
+    el('phoneConversationField').hidden = !needsRoom;
+    el('startPhoneSharing').disabled = busy || !addressSelect.value || (needsRoom && !roomSelect.value) || (!https && (mode.value === 'control' || !plaintext.checked));
   }
 
   function chooseRooms() {
     const selected = roomSelect.value || currentRoom();
-    const available = rooms().filter(room => !room.archivedAt && (mode.value === 'chat'
+    const available = rooms().filter(room => !room.archivedAt && (['chat', 'multi'].includes(mode.value)
       ? !room.project && !room.remote && !room.goal && !room.research && !room.loopSchedule : room.project?.path));
     roomSelect.replaceChildren(...available.map(room => new Option(room.title || 'Conversation', room.id)));
     if (available.some(room => room.id === selected)) roomSelect.value = selected;
     syncStart();
+    if (lastData && !lastData.active) syncInactiveStatus();
   }
 
-  async function refresh() {
+  async function refresh(force = false) {
     const now = ++revision;
     try {
-      const data = await request('/api/mobile');
+      const data = await request(force ? '/api/mobile?refresh=1' : '/api/mobile');
       if (dialog.open && now === revision) {
         show(data);
-        if (data.active) timer = setTimeout(refresh, 1800);
+        if (data.active) timer = setTimeout(() => refresh(false), 1800);
       }
     } catch (err) {
       if (dialog.open && now === revision) error(err.message);
@@ -103,7 +146,8 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   }
 
   function open() {
-    mode.value = rooms().find(room => room.id === currentRoom())?.project ? 'monitor' : 'chat';
+    mode.value = rooms().find(room => room.id === currentRoom())?.project ? 'monitor' : 'multi';
+    lastData = null;
     chooseRooms();
     plaintext.checked = false;
     clearCode();
@@ -111,7 +155,7 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     el('phoneStatus').textContent = 'Checking connection…';
     el('startPhoneSharing').hidden = el('stopPhoneSharing').hidden = el('phoneSetup').hidden = true;
     dialog.showModal();
-    refresh();
+    refresh(true);
   }
 
   async function change(action, body) {
@@ -127,14 +171,24 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
       if (dialog.open) error(err.message);
     } finally {
       busy = false;
-      if (dialog.open) refresh();
+      if (dialog.open) refresh(false);
     }
   }
 
   el('managePhoneSharing').onclick = el('openPhoneSharing').onclick = open;
-  el('startPhoneSharing').onclick = () => change('start', { conversationId: roomSelect.value, address: addressSelect.value, mode: mode.value, allowPlaintext: !tls && plaintext.checked });
-  mode.onchange = () => { chooseRooms(); void refresh(); };
-  roomSelect.onchange = addressSelect.onchange = syncStart;
+  el('startPhoneSharing').onclick = () => {
+    const useTailscale = addressSelect.value === 'tailscale';
+    return change('start', {
+      conversationId: mode.value === 'multi' ? (currentRoom() || null) : roomSelect.value,
+      address: addressSelect.value,
+      transport: useTailscale ? 'tailscale' : 'lan',
+      mode: mode.value,
+      allowPlaintext: !usingHttps() && plaintext.checked,
+    });
+  };
+  mode.onchange = () => { chooseRooms(); syncTransportUi(); };
+  roomSelect.onchange = () => { syncStart(); if (lastData && !lastData.active) syncInactiveStatus(); };
+  addressSelect.onchange = syncTransportUi;
   plaintext.onchange = syncStart;
   el('stopPhoneSharing').onclick = () => change('stop', {});
   el('copyPhoneLink').onclick = async () => {

@@ -228,3 +228,106 @@ test('SSE streams incremental reply text, survives reconnect, and revokes immedi
   assert.equal(revoked?.type, 'revoked');
   assert.equal(await stream2.nextEvent(), null);
 });
+
+test('multi-chat mode switches between eligible Ask chats, starts new chats, and works over Tailscale Serve', async t => {
+  let localPort = 0;
+  let stoppedPort = null;
+  const tailscaleImpl = {
+    detect: async () => ({
+      installed: true, running: true, httpsReady: true,
+      dnsName: 'studio.tail1.ts.net', port: 8443,
+      host: 'studio.tail1.ts.net:8443', origin: 'https://studio.tail1.ts.net:8443',
+    }),
+    startServe: async ({ localPort: port }) => {
+      localPort = port;
+      return { dnsName: 'studio.tail1.ts.net', port: 8443, host: 'studio.tail1.ts.net:8443', origin: 'https://studio.tail1.ts.net:8443' };
+    },
+    stopServe: async ({ httpsPort }) => { stoppedPort = httpsPort; },
+  };
+  const { store, room, desktop } = await fixture(t, {
+    tailscaleImpl,
+    providerAdapters: {
+      claude: {
+        async sendTurn(options) {
+          options.onActivity({ entries: [{ kind: 'text', text: 'Streaming reply' }] });
+          return { content: 'Reply for ' + options.prompt.split('\n').at(-1), model: 'stub' };
+        },
+      },
+    },
+  });
+  const second = newConversation(store.data, 'Second Ask');
+  addMessage(store.data, room.id, 'you', 'Hello room 1');
+  addMessage(store.data, second.id, 'you', 'Hello room 2');
+  const projectRoom = newConversation(store.data, 'Secret Project');
+  projectRoom.project = { path: '/repo', access: 'read' };
+  const archivedRoom = newConversation(store.data, 'Old Chat');
+  archivedRoom.archivedAt = new Date().toISOString();
+
+  const statusBefore = await (await desktop('/api/mobile?refresh=1')).json();
+  assert.equal(statusBefore.tailscale.httpsReady, true);
+  assert.equal(statusBefore.tailscale.dnsName, 'studio.tail1.ts.net');
+
+  const shareRes = await desktop('/api/mobile/start', {
+    address: 'tailscale',
+    transport: 'tailscale',
+    mode: 'multi',
+    conversationId: room.id,
+  });
+  assert.equal(shareRes.status, 200);
+  const share = await shareRes.json();
+  assert.equal(share.active, true);
+  assert.equal(share.multi, true);
+  assert.equal(share.transport, 'tailscale');
+  assert.match(share.pairingUrl, /^https:\/\/studio\.tail1\.ts\.net:8443\/mobile#token=/);
+
+  const localBase = `http://127.0.0.1:${localPort}`;
+  const token = new URLSearchParams(new URL(share.pairingUrl).hash.slice(1)).get('token');
+  const post = (route, body, session) => fetch(localBase + route, {
+    method: 'POST',
+    headers: {
+      Origin: share.origin,
+      'X-Forwarded-Host': 'studio.tail1.ts.net:8443',
+      'Content-Type': 'application/json',
+      ...(session ? { Authorization: 'Bearer ' + session } : {}),
+    },
+    body: JSON.stringify(body),
+  });
+  const { sessionToken } = await (await post('/mobile/pair', { token })).json();
+  const auth = { Authorization: 'Bearer ' + sessionToken, 'X-Forwarded-Host': 'studio.tail1.ts.net:8443' };
+
+  const initial = await (await fetch(localBase + '/mobile/state', { headers: auth })).json();
+  assert.equal(initial.multi, true);
+  assert.equal(initial.conversationId, room.id);
+  assert.deepEqual(initial.conversations.map(c => c.id).sort(), [room.id, second.id].sort());
+  assert.equal(initial.messages[0].text, 'Hello room 1');
+
+  // Switch to second eligible Ask chat.
+  const switched = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(second.id)}`, { headers: auth })).json();
+  assert.equal(switched.conversationId, second.id);
+  assert.equal(switched.title, 'Second Ask');
+  assert.equal(switched.messages[0].text, 'Hello room 2');
+
+  // Ineligible project room is never exposed; falls back to an eligible Ask chat.
+  const hiddenCheck = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(projectRoom.id)}`, { headers: auth })).json();
+  assert.notEqual(hiddenCheck.conversationId, projectRoom.id);
+
+  // Create a brand new Ask chat from the phone and send a message into it.
+  const createdRes = await post('/mobile/conversations', {}, sessionToken);
+  assert.equal(createdRes.status, 201);
+  const created = await createdRes.json();
+  assert.ok(created.conversationId);
+
+  const sendRes = await post('/mobile/messages', { conversationId: created.conversationId, body: 'Fresh mobile question' }, sessionToken);
+  assert.equal(sendRes.status, 202);
+  const sendBody = await sendRes.json();
+  assert.equal(sendBody.conversationId, created.conversationId);
+
+  await t.waitFor(() => assert.ok(store.data.messages.some(m => m.conversationId === created.conversationId && m.senderId === 'local:claude')));
+  const newChatSnap = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(created.conversationId)}`, { headers: auth })).json();
+  assert.equal(newChatSnap.messages.length, 2);
+  assert.equal(newChatSnap.messages[0].text, 'Fresh mobile question');
+  assert.match(newChatSnap.messages[1].text, /Fresh mobile question/);
+
+  await desktop('/api/mobile/stop', {});
+  assert.equal(stoppedPort, 8443);
+});

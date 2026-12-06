@@ -50,7 +50,7 @@ import { inspectRemoteFolder, probeMachine, REMOTE_AGENTS, remoteGitDiff, remote
 import { discoverPlugins, EXAMPLE_PLUGINS, injectBridge, installExample, PLUGIN_PERMISSIONS, pluginFrameCsp, pluginStatus, pluginsRoot, publicPlugin, readPluginFile, updatePluginStorage } from './plugins.js';
 import { createMobileLan, lanAddresses } from './mobile-lan.js';
 import { cleanName, createInvite, createTeamServer, publicInvite, publicMember, roomAccess, teamData, teamInterfaces, teamRole } from './team.js';
-import { mobileChatRoom, mobileProjectRoom, mobileProjectSnapshot, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
+import { mobileChatRoom, mobileMultiSnapshot, mobileProjectRoom, mobileProjectSnapshot, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -719,7 +719,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl } = {}) {
   const pullRequests = createPullRequestReader(ghImpl);
   const recallMemory = createMemoryRetriever({ env, fetchImpl });
   const publishProjectRelays = createProjectRelays({ env, fetchImpl });
@@ -780,9 +780,19 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   let mobileRevision = 0;
   const mobile = createMobileLanImpl({
     env,
-    snapshot: (id, scope) => scope ? mobileProjectSnapshot(storage.data, id, scope, operations.get(id), runningRooms.has(id))
+    ...(tailscaleImpl ? { tailscale: tailscaleImpl } : {}),
+    snapshot: (id, scope, opts) => scope ? mobileProjectSnapshot(storage.data, id, scope, operations.get(id), runningRooms.has(id))
+      : opts?.multi ? mobileMultiSnapshot(storage.data, id, operations, runningRooms)
       : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id)),
     send: sendMobileMessage,
+    createConversation(title, isActive) {
+      if (closing || !isActive()) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
+      const room = newConversation(storage.data, title || 'New chat');
+      room.autoTitle = !title;
+      storage.save();
+      pushState();
+      return { id: room.id, title: room.title };
+    },
     approve(id, approvalId, optionId, scope) {
       const entry = pendingApprovals.get(approvalId);
       if (closing || !mobileProjectRoom(storage.data, id, scope.projectPath) || entry?.conversationId !== id || !entry.optionIds.includes(optionId)) {
@@ -844,7 +854,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
     return { room: requireRoom(), runtime: mobileRuntime(runtimes, storage.data, id) };
   }
-  async function sendMobileMessage(id, input, isActive, scope) {
+  async function prepareMobileMultiRuntime() {
+    const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
+    return mobileRuntime(runtimes, storage.data, null);
+  }
+  async function sendMobileMessage(id, input, isActive, scope, opts) {
     if (typeof input !== 'string' || !input.trim() || input.length > MAX_MESSAGE_CHARS) throw Object.assign(new Error('Invalid message.'), { statusCode: 400 });
     if (scope?.mode === 'control') {
       const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
@@ -861,21 +875,32 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       void runTurn({ room, turn, body: input, requestOptions });
       return;
     }
-    const { room, runtime } = await prepareMobileRoom(id);
-    if (closing || !isActive() || mobileChatRoom(storage.data, id) !== room) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
-    if (runningRooms.has(id)) throw Object.assign(new Error('A reply is already running.'), { statusCode: 409 });
-    const turn = addMessage(storage.data, id, 'you', input, 'message', { mode: 'ask', requestOptions: { mode: 'ask', runtimeId: runtime.id, webSearch: false } });
+    let room;
+    let runtime;
+    if (opts?.multi && !id) {
+      runtime = await prepareMobileMultiRuntime();
+      if (closing || !isActive()) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
+      room = newConversation(storage.data, 'New chat');
+      room.autoTitle = true;
+    } else {
+      ({ room, runtime } = await prepareMobileRoom(id));
+      if (closing || !isActive() || mobileChatRoom(storage.data, room.id) !== room) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
+    }
+    const targetId = room.id;
+    if (runningRooms.has(targetId)) throw Object.assign(new Error('A reply is already running.'), { statusCode: 409 });
+    const turn = addMessage(storage.data, targetId, 'you', input, 'message', { mode: 'ask', requestOptions: { mode: 'ask', runtimeId: runtime.id, webSearch: false } });
     if (room.autoTitle && room.title === 'New chat') room.title = titleFromMessage(turn.body);
     storage.save();
     // Share the desktop's per-room lock, but let the PC finish even if the
     // mobile browser suspends immediately after the message was accepted.
     const controller = new AbortController();
     const agent = { runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id, phase: 'answer', approvals: [] };
-    runningRooms.add(id);
-    runControllers.set(id, controller);
-    operations.set(id, { conversationId: id, replyToId: turn.id, mode: 'ask', agents: [agent] });
+    runningRooms.add(targetId);
+    runControllers.set(targetId, controller);
+    operations.set(targetId, { conversationId: targetId, replyToId: turn.id, mode: 'ask', agents: [agent] });
     pushState();
     void runMobileReply(room, turn, runtime, agent, controller);
+    return { conversationId: targetId };
   }
   async function runMobileReply(room, turn, runtime, agent, controller) {
     const id = room.id;
@@ -1385,24 +1410,32 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (!accessToken) return respond(res, 403, { error: 'Open Convoke on the desktop to manage phone sharing.' });
         if (req.method === 'POST' && pathname === '/api/mobile/start') {
           const revision = ++mobileRevision;
-          const { address, conversationId, allowPlaintext, mode = 'chat' } = await readBody(req);
+          const { address, conversationId, allowPlaintext, mode = 'chat', transport } = await readBody(req);
           let scope;
-          if (mode === 'chat') await prepareMobileRoom(conversationId);
-          else if (['monitor', 'control'].includes(mode)) {
+          let multi = false;
+          let startId = conversationId || null;
+          if (mode === 'multi') {
+            await prepareMobileMultiRuntime();
+            multi = true;
+            startId = startId && mobileChatRoom(storage.data, startId) ? startId : null;
+          } else if (mode === 'chat') {
+            await prepareMobileRoom(conversationId);
+          } else if (['monitor', 'control'].includes(mode)) {
             const room = getRoom(storage, conversationId);
             const projectPath = room.project?.path;
             if (!mobileProjectRoom(storage.data, conversationId, projectPath)) throw new Error('Choose an unarchived project conversation.');
             scope = { mode, projectPath };
           } else throw new Error('Choose a phone sharing mode.');
           if (closing || revision !== mobileRevision) return respond(res, 409, { error: 'Sharing settings changed. Try again.' });
-          await mobile.start({ address, conversationId, allowPlaintext: allowPlaintext === true, ...(scope ? { scope } : {}) });
+          await mobile.start({ address, conversationId: startId, allowPlaintext: allowPlaintext === true, transport, multi, ...(scope ? { scope } : {}) });
         } else if (req.method === 'POST' && pathname === '/api/mobile/stop') {
           ++mobileRevision;
           await mobile.stop();
         } else if (req.method !== 'GET' || pathname !== '/api/mobile') {
           return respond(res, 404, { error: 'Not found' });
         }
-        return respond(res, 200, { addresses: lanAddresses(), ...mobile.status() });
+        const tailscale = mobile.tailscaleStatus ? await mobile.tailscaleStatus({ force: req.method === 'GET' && url.searchParams.get('refresh') === '1' }) : null;
+        return respond(res, 200, { addresses: lanAddresses(), tailscale, ...mobile.status() });
       }
       if (req.method === 'GET' && pathname === '/artifact-frame') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': ARTIFACT_FRAME_CSP, 'Referrer-Policy': 'no-referrer' });

@@ -132,3 +132,79 @@ test('sharing over plain HTTP needs explicit consent when no certificate is conf
   // With HTTPS requested, the certificate settings are checked instead of asking for consent.
   await assert.rejects(tls.start({ address, conversationId }), /Set both CONVOKE_MOBILE_TLS_CERT/);
 });
+
+test('Tailscale Serve transport binds loopback, enables HTTPS without local certs, and cleans up on stop', async t => {
+  const serveCalls = [];
+  const stopCalls = [];
+  let localPort = 0;
+  const tailscale = {
+    detect: async () => ({ installed: true, running: true, httpsReady: true, dnsName: 'home-pc.tail99.ts.net', port: 8443, host: 'home-pc.tail99.ts.net:8443', origin: 'https://home-pc.tail99.ts.net:8443' }),
+    startServe: async ({ localPort: port }) => {
+      localPort = port;
+      serveCalls.push(port);
+      return { dnsName: 'home-pc.tail99.ts.net', port: 8443, host: 'home-pc.tail99.ts.net:8443', origin: 'https://home-pc.tail99.ts.net:8443' };
+    },
+    stopServe: async ({ httpsPort }) => { stopCalls.push(httpsPort); },
+  };
+  const approvals = [];
+  const lan = createMobileLan({
+    interfaces: () => [],
+    tailscale,
+    snapshot: () => ({ messages: [], projectRun: { agents: [], pending: [] } }),
+    send() {},
+    approve: (id, approvalId, optionId) => approvals.push({ id, approvalId, optionId }),
+    env: {},
+  });
+  t.after(() => lan.stop());
+
+  // Control mode works over Tailscale HTTPS without local TLS cert env vars or plaintext consent.
+  const started = await lan.start({
+    address: 'tailscale',
+    transport: 'tailscale',
+    conversationId,
+    scope: { mode: 'control', projectPath: '/repo' },
+  });
+  assert.equal(started.active, true);
+  assert.equal(started.tlsConfigured, true);
+  assert.equal(started.transport, 'tailscale');
+  assert.equal(started.origin, 'https://home-pc.tail99.ts.net:8443');
+  assert.equal(serveCalls.length, 1);
+  assert.ok(localPort > 0);
+
+  const token = new URLSearchParams(new URL(started.pairingUrl).hash.slice(1)).get('token');
+  const localBase = `http://127.0.0.1:${localPort}`;
+  // Simulates Tailscale Serve proxying from loopback to 127.0.0.1:localPort with X-Forwarded-Host + browser Origin.
+  const pairRes = await fetch(localBase + '/mobile/pair', {
+    method: 'POST',
+    headers: {
+      Origin: started.origin,
+      'X-Forwarded-Host': 'home-pc.tail99.ts.net:8443',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ token }),
+  });
+  assert.equal(pairRes.status, 200);
+  const { sessionToken } = await pairRes.json();
+
+  // Mismatched X-Forwarded-Host or Origin is rejected.
+  const badForwarded = await fetch(localBase + '/mobile/state', {
+    headers: { Authorization: 'Bearer ' + sessionToken, 'X-Forwarded-Host': 'evil.ts.net:8443' },
+  });
+  assert.equal(badForwarded.status, 403);
+
+  const approveRes = await fetch(localBase + '/mobile/approval', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + sessionToken,
+      Origin: started.origin,
+      'X-Forwarded-Host': 'home-pc.tail99.ts.net:8443',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ id: 'ap-1', optionId: 'allow' }),
+  });
+  assert.equal(approveRes.status, 200);
+  assert.deepEqual(approvals, [{ id: conversationId, approvalId: 'ap-1', optionId: 'allow' }]);
+
+  await lan.stop();
+  assert.deepEqual(stopCalls, [8443]);
+});

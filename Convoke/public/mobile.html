@@ -16,19 +16,28 @@
         <div class="brand"><span aria-hidden="true">✳</span> Convoke</div>
         <h1 id="title">Mobile chat</h1>
       </div>
-      <span id="connection" role="status">Connecting…</span>
+      <div class="header-actions">
+        <button type="button" id="toggleChats" class="ghost" aria-expanded="false" aria-controls="chatDrawer" hidden>Chats</button>
+        <button type="button" id="newChat" class="ghost" hidden>+ New</button>
+        <span id="connection" role="status">Connecting…</span>
+      </div>
     </header>
-    <div id="thread" tabindex="0" aria-label="Conversation">
-      <p id="hint"></p>
-      <section id="projectStatus" aria-label="Project run" hidden>
-        <p id="projectSummary" aria-live="polite"></p>
-        <div id="projectApprovals"></div>
-      </section>
-      <div id="messages"></div>
-      <article id="live" hidden>
-        <h2>Assistant</h2>
-        <p id="liveText" dir="auto"></p>
-      </article>
+    <div class="workspace">
+      <nav id="chatDrawer" aria-label="Conversations" hidden>
+        <div id="chatList"></div>
+      </nav>
+      <div id="thread" tabindex="0" aria-label="Conversation">
+        <p id="hint"></p>
+        <section id="projectStatus" aria-label="Project run" hidden>
+          <p id="projectSummary" aria-live="polite"></p>
+          <div id="projectApprovals"></div>
+        </section>
+        <div id="messages"></div>
+        <article id="live" hidden>
+          <h2>Assistant</h2>
+          <p id="liveText" dir="auto"></p>
+        </article>
+      </div>
     </div>
     <footer>
       <p id="feedback" role="alert" hidden></p>

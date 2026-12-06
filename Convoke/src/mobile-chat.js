@@ -15,13 +15,41 @@ export function mobileChatRoom(data, id) {
 }
 
 export function mobileRuntime(runtimes, data, roomId) {
-  const last = data.messages.findLast(item => item.conversationId === roomId && item.runtimeId && item.kind === 'message');
+  const last = roomId ? data.messages.findLast(item => item.conversationId === roomId && item.runtimeId && item.kind === 'message') : null;
   // Both SDKs explicitly supply an empty tool list for a project-free turn with
   // web search disabled. CLI compatibility and other transports don't share that contract.
   const eligible = runtimes.filter(item => item.enabled && item.transport === 'native' && ['claude', 'cursor-agent'].includes(item.id));
   const runtime = eligible.find(item => item.id === last?.runtimeId) || eligible[0];
   if (!runtime) throw new Error('Enable a native Claude or Cursor connection in Settings to send messages from your phone.');
   return { ...runtime, webSearch: false };
+}
+
+export function mobileChatRooms(data, runningRooms = new Set()) {
+  const latestAt = new Map();
+  for (const item of data.messages) {
+    if (!item.conversationId) continue;
+    const stamp = item.createdAt || '';
+    if (stamp > (latestAt.get(item.conversationId) || '')) latestAt.set(item.conversationId, stamp);
+  }
+  return data.conversations
+    .filter(room => mobileChatRoom(data, room.id))
+    .map(room => ({
+      id: room.id,
+      title: room.title || 'New chat',
+      busy: runningRooms.has(room.id),
+      sortAt: latestAt.get(room.id) || room.updatedAt || room.createdAt || '',
+    }))
+    .sort((a, b) => b.sortAt.localeCompare(a.sortAt))
+    .slice(0, 50)
+    .map(({ id, title, busy }) => ({ id, title, busy }));
+}
+
+export function mobileMultiSnapshot(data, selectedId, operations, runningRooms) {
+  const conversations = mobileChatRooms(data, runningRooms);
+  const activeId = conversations.some(room => room.id === selectedId) ? selectedId : (conversations[0]?.id || null);
+  const base = (activeId && mobileSnapshot(data, activeId, operations.get(activeId), runningRooms.has(activeId)))
+    || { title: 'New chat', messages: [], liveText: '', busy: false };
+  return { ...base, multi: true, conversationId: activeId, conversations };
 }
 
 export function mobileSnapshot(data, id, operation, busy) {

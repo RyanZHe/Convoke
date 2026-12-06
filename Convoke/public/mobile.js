@@ -1,8 +1,11 @@
 const element = id => document.getElementById(id);
 const sessionKey = 'convoke-mobile-session';
+const roomKey = 'convoke-mobile-room';
 const draft = element('draft');
 const thread = element('thread');
 const messages = element('messages');
+const chatDrawer = element('chatDrawer');
+const chatList = element('chatList');
 const rows = new Map();
 let session = '';
 let stream = null;
@@ -10,13 +13,17 @@ let retryTimer;
 let connected = false;
 let busy = false;
 let sending = false;
+let creatingChat = false;
 let canSend = true;
+let multiMode = false;
+let activeConversationId = '';
 const approvalRequests = new Set();
 
 function syncComposer() {
   element('composer').hidden = !canSend;
   draft.disabled = !session || !canSend;
   element('send').disabled = !canSend || !connected || sending || busy || !draft.value.trim();
+  element('newChat').disabled = !connected || creatingChat;
 }
 
 function connection(label, online = false) {
@@ -39,6 +46,19 @@ function saveSession(token) {
   } catch { /* Browsers with storage disabled can still use the current page. */ }
 }
 
+function saveRoom(id) {
+  activeConversationId = id || '';
+  try {
+    if (activeConversationId) sessionStorage.setItem(roomKey, activeConversationId);
+    else sessionStorage.removeItem(roomKey);
+  } catch { /* Storage is optional. */ }
+}
+
+function setDrawerOpen(open) {
+  chatDrawer.hidden = !open;
+  element('toggleChats').setAttribute('aria-expanded', String(open));
+}
+
 function disconnect() {
   clearTimeout(retryTimer);
   stream?.abort();
@@ -48,6 +68,13 @@ function disconnect() {
 function requirePairing(hint) {
   disconnect();
   saveSession('');
+  saveRoom('');
+  multiMode = false;
+  setDrawerOpen(false);
+  element('toggleChats').hidden = true;
+  element('newChat').hidden = true;
+  chatList.replaceChildren();
+  chatList.dataset.signature = '';
   rows.clear();
   messages.replaceChildren();
   element('title').textContent = 'Mobile chat';
@@ -122,8 +149,64 @@ function renderProjectStatus(summary) {
   }
 }
 
+function renderChatList(snapshot) {
+  multiMode = Boolean(snapshot.multi);
+  element('toggleChats').hidden = !multiMode;
+  element('newChat').hidden = !multiMode;
+  if (!multiMode) {
+    setDrawerOpen(false);
+    return;
+  }
+  if (snapshot.conversationId !== undefined && snapshot.conversationId !== activeConversationId) {
+    saveRoom(snapshot.conversationId || '');
+  }
+  const list = Array.isArray(snapshot.conversations) ? snapshot.conversations : [];
+  element('toggleChats').textContent = list.length ? `Chats (${list.length})` : 'Chats';
+  const signature = JSON.stringify({ active: activeConversationId, list });
+  if (chatList.dataset.signature === signature) return;
+  chatList.dataset.signature = signature;
+  chatList.replaceChildren();
+  if (!list.length) {
+    const empty = document.createElement('p');
+    empty.className = 'chat-empty';
+    empty.textContent = 'No Ask chats yet. Tap + New or send a message below.';
+    chatList.append(empty);
+    return;
+  }
+  for (const room of list) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'chat-item' + (room.id === activeConversationId ? ' active' : '');
+    const title = document.createElement('span');
+    title.className = 'chat-item-title';
+    title.textContent = room.title || 'New chat';
+    item.append(title);
+    if (room.busy) {
+      const badge = document.createElement('span');
+      badge.className = 'chat-item-busy';
+      badge.textContent = 'Replying…';
+      item.append(badge);
+    }
+    item.onclick = () => switchChat(room.id);
+    chatList.append(item);
+  }
+}
+
+function switchChat(id) {
+  setDrawerOpen(false);
+  if (!id || id === activeConversationId) return;
+  saveRoom(id);
+  rows.clear();
+  messages.replaceChildren();
+  element('live').hidden = true;
+  element('liveText').textContent = '';
+  feedback();
+  void connect();
+}
+
 function renderSnapshot(snapshot) {
   const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 80;
+  renderChatList(snapshot);
   element('title').textContent = snapshot.title || 'Mobile chat';
   const keep = new Set();
   let next = messages.firstChild;
@@ -199,12 +282,14 @@ async function connect() {
   const { signal } = controller;
   stream = controller;
   connection('Connecting…');
+  const query = activeConversationId ? '?conversationId=' + encodeURIComponent(activeConversationId) : '';
   try {
-    const state = await request('state', { signal });
+    const state = await request('state' + query, { signal });
     const snapshot = await state.json();
     if (signal.aborted) return;
     renderSnapshot(snapshot);
-    const events = await request('events', { signal, headers: { Accept: 'text/event-stream' } });
+    const streamQuery = activeConversationId ? '?conversationId=' + encodeURIComponent(activeConversationId) : '';
+    const events = await request('events' + streamQuery, { signal, headers: { Accept: 'text/event-stream' } });
     await readEvents(events, signal);
   } catch (error) {
     if (signal.aborted) return;
@@ -220,6 +305,41 @@ async function connect() {
   }
 }
 
+element('toggleChats').addEventListener('click', () => {
+  setDrawerOpen(chatDrawer.hidden);
+});
+
+element('newChat').addEventListener('click', async () => {
+  if (creatingChat || !connected) return;
+  creatingChat = true;
+  feedback();
+  syncComposer();
+  try {
+    const response = await request('conversations', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const { conversationId } = await response.json();
+    setDrawerOpen(false);
+    if (conversationId) {
+      saveRoom(conversationId);
+      rows.clear();
+      messages.replaceChildren();
+      element('live').hidden = true;
+      element('liveText').textContent = '';
+      await connect();
+      draft.focus();
+    }
+  } catch (error) {
+    if (sessionDenied(error)) requirePairing('This session has ended. ' + newLinkHint);
+    else feedback(error.message || 'Could not start a new chat.');
+  } finally {
+    creatingChat = false;
+    syncComposer();
+  }
+});
+
 element('composer').addEventListener('submit', async event => {
   event.preventDefault();
   if (element('send').disabled) return;
@@ -228,12 +348,18 @@ element('composer').addEventListener('submit', async event => {
   feedback();
   syncComposer();
   try {
-    await request('messages', {
+    const payload = { body: submitted.trim(), ...(multiMode && activeConversationId ? { conversationId: activeConversationId } : {}) };
+    const response = await request('messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ body: submitted.trim() }),
+      body: JSON.stringify(payload),
     });
+    const detail = await response.json().catch(() => null);
     if (draft.value === submitted) draft.value = '';
+    if (multiMode && detail?.conversationId && detail.conversationId !== activeConversationId) {
+      saveRoom(detail.conversationId);
+      void connect();
+    }
   } catch (error) {
     if (sessionDenied(error)) requirePairing('This session has ended. ' + newLinkHint);
     else feedback(error.status ? error.message : 'Send could not be confirmed. Check the conversation before sending again.');
@@ -257,6 +383,7 @@ async function start() {
   if (location.hash) history.replaceState(null, '', location.pathname);
   if (token) {
     saveSession('');
+    saveRoom('');
     try {
       const result = await request('pair', {
         method: 'POST',
@@ -271,7 +398,10 @@ async function start() {
       return;
     }
   } else {
-    try { session = sessionStorage.getItem(sessionKey) || ''; } catch { /* Storage is optional. */ }
+    try {
+      session = sessionStorage.getItem(sessionKey) || '';
+      activeConversationId = sessionStorage.getItem(roomKey) || '';
+    } catch { /* Storage is optional. */ }
   }
   if (session) await connect();
   else requirePairing(newLinkHint);

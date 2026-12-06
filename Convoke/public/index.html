@@ -726,13 +726,16 @@
     <form method="dialog" class="room-form">
       <div class="dialog-header"><h2 id="phoneDialogTitle">Chat on phone</h2><button class="secondary-button" value="close">Close</button></div>
       <div id="phoneSetup" hidden>
-        <label class="form-label" for="phoneConversation">Conversation</label><select id="phoneConversation"></select>
         <label class="form-label" for="phoneMode">Access</label><select id="phoneMode">
-          <option value="chat">Chat without project tools</option>
+          <option value="multi">All Ask chats (switch &amp; start new)</option>
+          <option value="chat">This Ask chat only</option>
           <option value="monitor">Monitor a project run</option>
           <option value="control">Monitor, reply and approve on a project</option>
         </select>
-        <label class="form-label" for="phoneAddress">PC network address</label><select id="phoneAddress"></select>
+        <div id="phoneConversationField">
+          <label class="form-label" for="phoneConversation">Conversation</label><select id="phoneConversation"></select>
+        </div>
+        <label class="form-label" for="phoneAddress">Connection</label><select id="phoneAddress"></select>
         <p id="phoneTransport" class="dialog-help"></p>
         <label id="phonePlaintextOption" class="avatar-toggle" hidden><input id="phoneAllowPlaintext" type="checkbox"> I trust this network. Share without encryption.</label>
       </div>
