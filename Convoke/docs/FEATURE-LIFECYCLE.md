@@ -49,6 +49,15 @@ Give the project an on-demand **Discover opportunities** action. Start with two 
 
 **Code touchpoints.** [Provider capabilities](../src/provider-capabilities.js), [project briefs and task context](../src/project-tasks.js), [scheduled work](../src/loop-schedule.js).
 
+**Status: implemented.** Observations, prompts, matching, and runs are in [discovery.js](../src/discovery.js); evidence and duplicate resolution are in [features.js](../src/features.js); the Discovery card is in [public/features.js](../public/features.js). Decisions later milestones rely on:
+
+- `data.featureDiscovery[folderId]` holds `{ sources, lenses, runtimeId, schedule, cursor, revision, runs }`. Sources are `chats` (the owner's and team members' messages in the folder's open chats, without agent replies, slash commands, or scheduled prompts) and one `file` (`{ repository, path }`) in a repository attached to the folder. Settings writes carry `revision` and return 409 when stale.
+- Observation IDs are `msg:<messageId>` and `file:<hash>`, where the hash covers the file path and the entry's normalized text. Each list item or paragraph of the file is one entry, and code blocks are skipped. Evidence sources keep the `observationId` and a 600-character excerpt.
+- `cursor` is the last processed position: `messagesThrough` (timestamp) and the processed entry IDs still in the file. Unprocessed observations are read oldest first within a 60,000-character budget, and earlier ones fill the rest as context. The position advances only when at least one lens finished.
+- Each lens is one `persistent: false` turn with no project, no web search, no MCP servers, and a five-minute limit. It must reply with JSON proposals that name the problem, cited observation IDs, the smallest useful change, and a success measure. At most five items per lens are applied. Citations of IDs the session was not given are dropped, and an uncited idea is stored with `hypothesis: true`. The gaps lens is skipped when the folder has no brief.
+- Matching, in order: the agent's confident `match` (an ID or 8-character prefix, following merges), the same `problemKey`, the same title, or citing only observations one feature already has. These attach new evidence and keep the decision. An `uncertain` match or a partial overlap creates a proposal with `possibleDuplicateOf`. The owner merges it, which copies its evidence into the other feature and declines it with `mergedInto`, or keeps it separate.
+- The scheduler checks every second, claims `schedule.nextAt` before starting, and skips the scan (status `skipped`) when nothing new has arrived. A scan interrupted by a restart is marked failed. Usage records use the purpose `discovery`.
+
 ## 3. Execute the highest-priority approved feature
 
 Add a runtime coordinator that claims the first eligible roadmap item when the project is enabled and idle. A planner turns its approved criteria into dependency-ordered project tasks and a test plan. A worker implements those tasks in a feature worktree based on a recorded commit. If planning exposes an unresolved product choice, put the concrete question, options, and affected criterion in the Attention Inbox. The owner's answer resumes the same feature. Reaching Ready for delivery frees the repository to start the next approved feature.
@@ -61,6 +70,53 @@ Add a runtime coordinator that claims the first eligible roadmap item when the p
 **Acceptance.** Approve A ahead of B with execution enabled, then close the UI. A runs first. Restart the runtime after worktree creation and again after the implementation commit. The same feature, worktree, and task history survive. A draft proposal cannot enter the queue.
 
 **Code touchpoints.** [Current UI dispatch](../public/app.js), [runtime and isolated-agent routes](../src/server.js), [candidate worktrees](../src/git-review.js), [project access](../src/projects.js), [Attention Inbox](../public/attention-inbox.js).
+
+**Status: implemented.** The coordinator, plan and task parsing, worktree handling, and recovery are in [feature-execution.js](../src/feature-execution.js). The server routes and turn wiring are in [server.js](../src/server.js). The execution panel and the run section of Feature Detail are in [public/features.js](../public/features.js). Decisions later milestones rely on:
+
+- `data.featureExecution[folderId]` holds `{ enabled, pause, policy, revision, updatedAt }`. `policy` is `{ repository: { path }, runtimeId, access: 'approve-all', operations, maxAttempts, boundAt }`. Writes carry `revision` and return 409 when stale. A repository can be bound to only one enabled folder. The binding can't move to another repository while a feature is running. `pause.by` is `owner` (Pause, or Stop on a running turn) or `system` (the bound agent or repository is unusable). Saving the binding clears a system pause.
+- `feature.execution` is the current run. It holds:
+  - `runId` and `scopeRevision`.
+  - `status`: `planning`, `question`, `preparing`, `implementing`, `verifying`, `blocked`, `done` or `stopped`.
+  - `attempt`, `retryAt` and `lastError`.
+  - A copy of `policy`.
+  - `plannerConversationId` and `workerConversationId`.
+  - `taskIds`, `testPlan` and `questions`.
+  - The in-flight `turn`: `{ id, kind, conversationId, taskId, attempt }`.
+  - `worktree`: `{ operationId, path, branch, base, status }`.
+  - `candidateCommit` and `blocked`.
+  - `previous`: summaries of the last five runs.
+- The run status sets the feature stage:
+  - planning, question and preparing set `planning`.
+  - implementing sets `implementing`.
+  - verifying sets `testing`.
+  - done sets `ready`.
+  - Stopping a run returns the stage to `queued`.
+  - A folder runs one feature at a time. Every status except `done` and `stopped` holds the repository.
+- Each folder has one entry point, `advance(folderId)`. Passes for a folder run one at a time. The scheduler skips a folder that is already in a pass; Run now waits for that pass to finish. The coordinator claims the first roadmap feature that meets all of these:
+  - It is accepted.
+  - Its scope is approved.
+  - Its stage is `queued`.
+  - It targets the bound repository.
+- The coordinator then runs the steps through the same `runTurn` path as chats. Planner turns are read-only in the main checkout. Worker turns use `approve-all` inside the worktree. Both run without the TODO and feature MCP servers. The task dispatch route returns 409 for tasks a run owns.
+- The planner answers with JSON in one of two forms:
+  - Up to three questions, each with two to four options and the affected criterion.
+  - Up to twelve tasks, plus a test plan line for each criterion.
+  - Dependencies must be acyclic, and every criterion must be served by a task. A plan that breaks these rules counts as a failed attempt, and its error goes back to the planner.
+  - Tasks are project tasks with `featureId`, `featureRunId`, `criteria` and `blockedBy`.
+- Before the worktree exists, the run records its intent first: path `<projects>/worktrees/feature-<operationId>`, branch `convoke/feature-<slug>-<op8>`, and the base SHA. Each finished task is committed to the feature branch, even when it made no changes. The commit has the trailers `Convoke-Feature`, `Convoke-Task` and `Convoke-Turn`, and the task stores its SHA. A worker can end with `TASK_STATUS: blocked: <reason>` to hand the task back to the owner. When every task is done, the run moves to `verifying` with `candidateCommit` set to HEAD.
+- A failed step is retried after 15 seconds, up to `maxAttempts`, and then blocks. A run can block for these reasons:
+  - `failed`: the step ran out of attempts.
+  - `task`: the worker reported the task blocked.
+  - `worktree`: the worktree is partial or conflicting. The block lists the paths and commits to inspect.
+  - `scope`: the scope revision changed. This check also runs at `verifying`.
+
+  Blocked runs, questions and system pauses each raise one Attention Inbox item. The owner can answer a question, retry a block (Retry on a `scope` block starts over) or start over. Starting over keeps the old worktree and tasks.
+- Recovery runs once at start-up, before anything is dispatched:
+  - **Planner turn:** a stored planner reply is applied; otherwise planning runs again.
+  - **Worker turn with a commit:** the commit carrying the turn's `Convoke-Turn` trailer finishes the task.
+  - **Worker turn without a commit:** the task is requeued with `interrupted` set, so the worker checks the worktree before continuing.
+  - **Worktree:** it is adopted only when all of these match: its top level, its branch, the repository's Git directory, and that the base and the last recorded commit are ancestors of HEAD. If neither the path nor the branch exists, it is created again. Anything else blocks.
+- **Interim until M4:** at `verifying`, the owner marks the candidate commit ready. The run's `runId`, its commit and the current scope revision must all match. Doing so sets the stage to `ready` and frees the repository. M4 replaces this step with the tester and evidence gate.
 
 ## 4. Verify, file bugs, fix, and retest
 

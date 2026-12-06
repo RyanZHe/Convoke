@@ -8,6 +8,14 @@ const STAGE_LABELS = { queued: 'Queued', planning: 'Planning', implementing: 'Im
 const EFFORT_LABELS = { small: 'Small', medium: 'Medium', large: 'Large' };
 const AGENT_NAMES = { codex: 'Codex', claude: 'Claude', 'cursor-agent': 'Cursor', antigravity: 'Antigravity', opencode: 'OpenCode' };
 const TASK_STATUS_LABELS = { queued: 'Queued', running: 'Running', needs_you: 'Needs you', done: 'Done' };
+const LENS_LABELS = { friction: 'Repeated friction', gaps: 'Gaps against the brief' };
+const LENS_HINTS = {
+  friction: 'The same difficulty, confusion, or workaround showing up in several observations.',
+  gaps: 'Needs the project brief implies that observations show are missing or hard.',
+};
+const SCAN_NAMES = { friction: 'Friction scan', gaps: 'Gap scan' };
+export const DISCOVERY_SCHEDULE_HOURS = Object.freeze([6, 12, 24, 72, 168]);
+const SCHEDULE_LABELS = { 6: 'Every 6 hours', 12: 'Every 12 hours', 24: 'Daily', 72: 'Every 3 days', 168: 'Weekly' };
 
 function elem(tag, cls, text) {
   const node = document.createElement(tag);
@@ -120,7 +128,13 @@ export function decisionActions(feature) {
 
 export function actorLabel(actor) {
   if (actor?.kind === 'agent') return AGENT_NAMES[actor.runtimeId] || 'An agent';
+  if (actor?.kind === 'execution') return 'Convoke';
+  if (actor?.kind === 'discovery') return SCAN_NAMES[actor.lens] || 'A discovery scan';
   return 'You';
+}
+
+function plural(count, word, many = `${word}s`) {
+  return `${count} ${count === 1 ? word : many}`;
 }
 
 function shortDate(value) {
@@ -150,8 +164,188 @@ export function historyText(entry) {
     case 'reprioritized': return `${who} moved this from #${entry.fromRank} to #${entry.toRank}`;
     case 'revised': return `${who} revised the scope to revision ${entry.scopeRevision}${fields}${entry.approved ? ' and approved it' : ''}`;
     case 'edited': return `${who} edited the details${fields}`;
+    case 'evidence-added': return `${who} added ${plural(entry.count || 0, 'observation')}`;
+    case 'merged': return `${who} merged this into “${entry.featureTitle || 'another feature'}”`;
+    case 'merged-from': return `${who} merged “${entry.featureTitle || 'a proposal'}” into this${entry.count ? ` (${plural(entry.count, 'source')})` : ''}`;
+    case 'kept-separate': return `${who} kept this separate from “${entry.featureTitle || 'another feature'}”`;
+    case 'execution-started': return `${who} started building this${AGENT_NAMES[entry.runtimeId] ? ` with ${AGENT_NAMES[entry.runtimeId]}` : ''}`;
+    case 'execution-question': return `The planner asked ${plural(entry.count || 1, 'question')}`;
+    case 'execution-answered': return `${who} answered “${entry.question || 'a question'}”: ${entry.answer || ''}`;
+    case 'execution-planned': return `The planner split this into ${plural(entry.taskCount || 0, 'task')}`;
+    case 'execution-worktree': return `${who} ${entry.adopted ? 'adopted' : 'created'} worktree ${entry.branch || ''}`.trim();
+    case 'execution-task-done': return `${who} committed “${entry.taskTitle || 'a task'}” at ${shortCommit(entry.commit)}${entry.recovered ? ' (recovered after a restart)' : ''}`;
+    case 'execution-implemented': return `Implementation finished at ${shortCommit(entry.commit)}; waiting for verification`;
+    case 'execution-blocked': return `The run was blocked: ${entry.reason || 'it needs you'}`;
+    case 'execution-retried': return `${who} retried the run`;
+    case 'execution-recovered': return `${who} restarted during ${entry.step === 'plan' ? 'planning' : 'a task'} and ${entry.outcome === 'committed' ? 'kept its commit' : entry.outcome === 'applied' ? 'used the saved plan' : 'resumed the same step'}`;
+    case 'execution-stopped': return `The run stopped: ${entry.reason || 'no reason given'}`;
+    case 'ready': return `${who} marked ${shortCommit(entry.commit)} ready for delivery`;
     default: return `${who} updated this`;
   }
+}
+
+/** Observations a discovery scan attached after the owner deferred or declined the feature. */
+export function evidenceSinceDecision(feature) {
+  if (!['deferred', 'declined'].includes(feature?.decision)) return 0;
+  const history = feature.history || [];
+  const decided = history.findLastIndex(entry => ['deferred', 'declined', 'merged'].includes(entry.action));
+  if (decided < 0) return 0;
+  return history.slice(decided + 1).filter(entry => entry.action === 'evidence-added').reduce((sum, entry) => sum + (entry.count || 0), 0);
+}
+
+/** A folder's discovery settings and runs, with defaults for folders that never configured discovery. */
+export function discoveryFor(state, folderId) {
+  return state?.featureDiscovery?.[folderId] || {
+    sources: { chats: false, file: null },
+    lenses: ['friction', 'gaps'],
+    runtimeId: 'auto',
+    schedule: { enabled: false, everyHours: 24, nextAt: null },
+    revision: 0,
+    runs: [],
+  };
+}
+
+export function discoveryFormValues(settings, repositories = []) {
+  return {
+    chats: Boolean(settings?.sources?.chats),
+    fileEnabled: Boolean(settings?.sources?.file),
+    repository: settings?.sources?.file?.repository || repositories[0] || '',
+    path: settings?.sources?.file?.path || 'FEEDBACK.md',
+    lenses: [...(settings?.lenses || ['friction', 'gaps'])],
+    runtimeId: settings?.runtimeId || 'auto',
+    scheduleEnabled: Boolean(settings?.schedule?.enabled),
+    everyHours: settings?.schedule?.everyHours || 24,
+  };
+}
+
+export function discoveryPayload(values, revision) {
+  return {
+    revision,
+    sources: { chats: Boolean(values.chats), file: values.fileEnabled ? { repository: values.repository, path: String(values.path || '').trim() } : null },
+    lenses: values.lenses,
+    runtimeId: values.runtimeId,
+    schedule: { enabled: Boolean(values.scheduleEnabled), everyHours: Number(values.everyHours) },
+  };
+}
+
+/** What a scan reads, in one sentence. */
+export function discoverySourceSummary(settings) {
+  const parts = [];
+  if (settings?.sources?.chats) parts.push('your messages in this folder’s chats');
+  if (settings?.sources?.file) parts.push(settings.sources.file.path);
+  if (!parts.length) return 'Choose what agents may read, then discover opportunities.';
+  return `Agents read ${parts.join(' and ')}, then propose features here for you to review.`;
+}
+
+/** One line describing a discovery run's progress or result. */
+export function discoveryRunSummary(run) {
+  if (!run) return 'No scans yet.';
+  const lensFailures = (run.lenses || []).filter(entry => entry.status === 'failed');
+  if (run.status === 'running') {
+    const doing = (run.lenses || []).find(entry => entry.status === 'running');
+    return `Scanning ${plural(run.observationCount || 0, 'observation')}${run.runtimeName ? ` with ${run.runtimeName}` : ''}${doing ? ` · ${LENS_LABELS[doing.lens]}` : ''}…`;
+  }
+  if (run.status === 'cancelled') return 'Scan cancelled.';
+  if (run.status === 'skipped') return run.note || 'Scan skipped.';
+  if (run.status === 'failed') return `Scan failed: ${run.error || lensFailures[0]?.error || run.note || 'no lens finished.'}`;
+  const outcome = run.outcome || {};
+  const parts = [];
+  if (outcome.created?.length) parts.push(plural(outcome.created.length, 'new proposal'));
+  if (outcome.evidence?.length) parts.push(`new evidence for ${plural(outcome.evidence.length, 'feature')}`);
+  if (outcome.uncertain?.length) parts.push(plural(outcome.uncertain.length, 'possible duplicate'));
+  const found = parts.length ? `${parts.join(', ')}.`
+    : outcome.unchanged ? `Nothing new: ${plural(outcome.unchanged, 'finding')} matched existing features.`
+      : run.note || 'No new opportunities found.';
+  return lensFailures.length ? `${found} ${LENS_LABELS[lensFailures[0].lens]} failed: ${lensFailures[0].error}` : found;
+}
+
+// ─── Execution helpers ──────────────────────────────────────────────────────
+
+const ACTIVE_RUN = new Set(['planning', 'question', 'preparing', 'implementing', 'verifying', 'blocked']);
+export const EXECUTION_STEP_LABELS = Object.freeze({ planning: 'Planning', question: 'Needs your answer', preparing: 'Preparing worktree', implementing: 'Building', verifying: 'Awaiting verification', blocked: 'Blocked', done: 'Ready for delivery', stopped: 'Stopped' });
+export const EXECUTION_ATTEMPT_CHOICES = Object.freeze([1, 2, 3, 4, 5]);
+
+export function shortCommit(sha) {
+  return typeof sha === 'string' ? sha.slice(0, 8) : '';
+}
+
+function repoName(repoPath) {
+  return String(repoPath || '').split(/[\\/]/).filter(Boolean).at(-1) || String(repoPath || '');
+}
+
+/** A folder's execution settings, with defaults for folders that never enabled execution. */
+export function executionFor(state, folderId) {
+  return state?.featureExecution?.[folderId] || { enabled: false, pause: null, policy: null, revision: 0 };
+}
+
+/** The feature holding a folder's repository, if any. */
+export function activeExecution(state, folderId) {
+  return (state?.features || []).find(feature => feature.folderId === folderId && ACTIVE_RUN.has(feature.execution?.status)) || null;
+}
+
+export function executionTasks(feature, projectTasks = []) {
+  return (feature?.execution?.taskIds || []).map(id => projectTasks.find(task => task.id === id)).filter(Boolean);
+}
+
+/** One or two sentences about where a feature run stands. */
+export function executionSummary(feature, projectTasks = []) {
+  const run = feature?.execution;
+  if (!run) return '';
+  const tasks = executionTasks(feature, projectTasks);
+  const retry = run.attempt && run.lastError ? ` Attempt ${run.attempt + 1} of ${run.policy?.maxAttempts || 3} follows: ${run.lastError}` : '';
+  switch (run.status) {
+    case 'planning': return (run.turn ? 'The planner is reading the repository and writing the plan.' : 'Waiting to plan.') + retry;
+    case 'question': return `The planner needs your answer to ${plural((run.questions || []).filter(item => !item.answer).length, 'question')} before it can plan.`;
+    case 'preparing': return 'Creating the feature worktree.';
+    case 'implementing': {
+      const current = tasks.find(task => task.id === run.turn?.taskId) || tasks.find(task => task.status !== 'done');
+      const done = tasks.filter(task => task.status === 'done').length;
+      if (!current) return 'Building.';
+      return `${run.turn ? 'Working on' : 'Next up:'} task ${tasks.indexOf(current) + 1} of ${tasks.length}, “${current.title}”. ${plural(done, 'task')} committed.${retry}`;
+    }
+    case 'verifying': return `All tasks are committed on ${run.worktree?.branch || 'the feature branch'} at ${shortCommit(run.candidateCommit)}. Waiting for verification before delivery.`;
+    case 'blocked': return `Blocked: ${run.blocked?.reason || 'it needs you.'}`;
+    case 'done': return `Ready for delivery at ${shortCommit(run.candidateCommit)}.`;
+    case 'stopped': return 'This run stopped. The feature runs again from planning when it is next in line.';
+    default: return '';
+  }
+}
+
+/** One sentence about a project's automatic execution. */
+export function executionStatusText(state, folderId) {
+  const settings = executionFor(state, folderId);
+  const active = activeExecution(state, folderId);
+  if (!settings.enabled || !settings.policy) {
+    return settings.policy
+      ? `Off.${active ? ` “${active.title}” keeps its progress until you turn it back on.` : ' Turn it on to build the first approved feature.'}`
+      : 'Off. Choose a repository and an agent, and Convoke will plan and build the first approved feature in its own worktree, even with this window closed.';
+  }
+  const where = `${AGENT_NAMES[settings.policy.runtimeId] || settings.policy.runtimeId} · ${repoName(settings.policy.repository.path)}`;
+  if (settings.pause) return `Paused: ${settings.pause.reason}${active?.execution?.turn ? ' The step already running will finish first.' : ''}`;
+  if (active) return `On · ${where}. Building “${active.title}”.`;
+  return `On · ${where}. Waiting for the next approved feature.`;
+}
+
+// Through the CLI these providers answer chats only, so they cannot work in a worktree.
+const CLI_WITHOUT_PROJECTS = new Set(['cursor-agent', 'opencode-go', 'opencode-zen', 'openrouter']);
+
+/** Enabled agents that can edit a project through their current connection. */
+export function executionRuntimes(runtimes = [], projectRuntimeIds = [], names = {}) {
+  return runtimes
+    .filter(runtime => runtime.enabled && projectRuntimeIds.includes(runtime.id) && !(runtime.transport === 'cli' && CLI_WITHOUT_PROJECTS.has(runtime.id)))
+    .map(runtime => ({ id: runtime.id, name: names[runtime.id] || runtime.name || runtime.id }));
+}
+
+export function executionFormValues(settings, repositories = [], runtimes = []) {
+  return {
+    repository: settings?.policy?.repository?.path || repositories[0] || '',
+    runtimeId: settings?.policy?.runtimeId || runtimes[0]?.id || '',
+    maxAttempts: settings?.policy?.maxAttempts || 3,
+  };
+}
+
+export function executionPayload(values, revision, { enabled = true } = {}) {
+  return { revision, enabled, repository: values.repository, runtimeId: values.runtimeId, maxAttempts: Number(values.maxAttempts) };
 }
 
 // ─── Shared pieces ──────────────────────────────────────────────────────────
@@ -171,6 +365,33 @@ function metaPills(parent, feature, state) {
   const tasks = (state?.projectTasks || []).filter(task => task.featureId === feature.id);
   if (tasks.length) child(parent, 'span', 'task-pill', `${tasks.filter(task => task.status === 'done').length}/${tasks.length} tasks done`);
   if (needsApproval(feature)) child(parent, 'span', 'task-pill is-warn', `Revision ${feature.scopeRevision} needs approval`);
+  if (feature.hypothesis) child(parent, 'span', 'task-pill is-warn', 'Hypothesis').title = 'No observation supports this yet.';
+  const since = evidenceSinceDecision(feature);
+  if (since) child(parent, 'span', 'task-pill is-accent', `${plural(since, 'new observation')} since ${feature.decision === 'deferred' ? 'deferral' : 'decline'}`);
+  if (feature.mergedInto) {
+    const target = (state?.features || []).find(item => item.id === feature.mergedInto);
+    child(parent, 'span', 'task-pill', `Merged into “${target?.title || 'another feature'}”`);
+  }
+}
+
+// A discovery scan's question for the owner: is this the same problem as an existing feature?
+function duplicatePrompt(parent, feature, state, callbacks, { detail = false } = {}) {
+  const target = feature.possibleDuplicateOf ? (state?.features || []).find(item => item.id === feature.possibleDuplicateOf) : null;
+  if (!target) return null;
+  const box = child(parent, 'div', 'feature-duplicate');
+  const text = child(box, 'p', 'feature-duplicate-text');
+  text.append('May duplicate ');
+  const link = child(text, 'button', 'feature-title-link', `“${target.title}”`);
+  link.type = 'button';
+  link.onclick = event => {
+    event.stopPropagation();
+    callbacks.openFeature(target.id);
+  };
+  text.append(` (${DECISION_LABELS[target.decision]?.toLowerCase() || target.decision}).${detail ? ' Merging adds this proposal’s evidence to it and moves this one to Declined.' : ''}`);
+  const actions = child(box, 'div', 'feature-duplicate-actions');
+  if (feature.decision === 'proposed') button(actions, 'secondary-button is-compact', 'Merge', () => callbacks.resolveDuplicate(feature, 'merge', target));
+  button(actions, 'secondary-button is-compact', 'Keep separate', () => callbacks.resolveDuplicate(feature, 'keep', target));
+  return box;
 }
 
 function decisionButtons(parent, feature, callbacks, { compact = false } = {}) {
@@ -294,7 +515,7 @@ function renderFeatureForm(container, { values, folderChats, repositories, submi
     sourceList.replaceChildren();
     draft.sources.forEach((source, index) => {
       const row = child(sourceList, 'li', 'feature-source-input');
-      child(row, 'span', 'task-pill', source.kind === 'conversation' || source.kind === 'message' ? 'Chat' : source.kind === 'url' ? 'Link' : 'Note');
+      child(row, 'span', 'task-pill', source.kind === 'conversation' || source.kind === 'message' ? 'Chat' : source.kind === 'url' ? 'Link' : source.kind === 'file' ? 'File' : 'Note');
       child(row, 'span', 'feature-source-label', sourceLabel(source, folderChats));
       const remove = button(row, 'icon-button feature-remove-btn', '×', () => {
         draft.sources.splice(index, 1);
@@ -378,16 +599,375 @@ function sourceLabel(source, chats = []) {
     return source.label || chat?.title || 'Chat';
   }
   if (source.kind === 'url') return source.label || source.url;
+  if (source.kind === 'file') return source.label || source.path || 'Feedback file';
   return source.label || '';
+}
+
+// ─── Discovery ──────────────────────────────────────────────────────────────
+
+function checkbox(parent, label, checked, onChange, { hint = '', disabled = false } = {}) {
+  const wrap = child(parent, 'label', 'discovery-check');
+  const input = child(wrap, 'input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  input.disabled = disabled;
+  input.onchange = () => onChange(input.checked);
+  const text = child(wrap, 'span', 'discovery-check-text');
+  child(text, 'span', '', label);
+  if (hint) child(text, 'span', 'feature-meta-text', hint);
+  return input;
+}
+
+function renderDiscoverySettings(container, { folder, values, repositories, runtimes, chatCount, onChange, onSubmit, onCancel }) {
+  const form = child(container, 'form', 'discovery-settings');
+  const draft = structuredClone(values);
+  const changed = () => onChange?.(structuredClone(draft));
+  let fileRow;
+  const syncFile = () => fileRow.querySelectorAll('select, input').forEach(node => { node.disabled = !draft.fileEnabled || (node.tagName === 'SELECT' && !repositories.length); });
+
+  const sources = child(form, 'fieldset', 'discovery-fieldset');
+  child(sources, 'legend', '', 'What agents may read');
+  checkbox(sources, 'Your messages in this folder’s chats', draft.chats, checked => { draft.chats = checked; changed(); },
+    { hint: chatCount ? `${plural(chatCount, 'open chat')}. Agent replies and scheduled prompts are left out.` : 'No chats in this folder yet.' });
+  checkbox(sources, 'A feedback file in the repository', draft.fileEnabled, checked => { draft.fileEnabled = checked; syncFile(); changed(); },
+    { hint: repositories.length ? 'Each list item or paragraph is one observation.' : 'Attach a repository to a chat in this folder first.', disabled: !repositories.length && !draft.fileEnabled });
+  fileRow = child(sources, 'div', 'discovery-file-row');
+  const repo = child(fileRow, 'select');
+  repo.setAttribute('aria-label', 'Repository with the feedback file');
+  const repoOptions = new Set(repositories);
+  if (draft.repository) repoOptions.add(draft.repository);
+  if (!repoOptions.size) child(repo, 'option', '', 'No repository attached').value = '';
+  for (const path of repoOptions) child(repo, 'option', '', path).value = path;
+  repo.value = draft.repository || '';
+  repo.onchange = () => { draft.repository = repo.value; changed(); };
+  const path = child(fileRow, 'input');
+  path.type = 'text';
+  path.maxLength = 300;
+  path.value = draft.path;
+  path.placeholder = 'FEEDBACK.md';
+  path.setAttribute('aria-label', 'Feedback file path inside the repository');
+  path.oninput = () => { draft.path = path.value; changed(); };
+  syncFile();
+
+  const lenses = child(form, 'fieldset', 'discovery-fieldset');
+  child(lenses, 'legend', '', 'Lenses');
+  for (const lens of ['friction', 'gaps']) {
+    const hint = lens === 'gaps' && !folder.brief ? 'Add a project brief on the Tasks tab; without one this lens is skipped.' : LENS_HINTS[lens];
+    checkbox(lenses, LENS_LABELS[lens], draft.lenses.includes(lens), checked => {
+      draft.lenses = ['friction', 'gaps'].filter(item => (item === lens ? checked : draft.lenses.includes(item)));
+      changed();
+    }, { hint });
+  }
+
+  const grid = child(form, 'div', 'task-editor-grid');
+  const agentField = child(grid, 'label', 'task-editor-field');
+  child(agentField, 'span', '', 'Agent');
+  const agent = child(agentField, 'select');
+  child(agent, 'option', '', `Auto${runtimes[0] ? ` · ${runtimes[0].name}` : ''}`).value = 'auto';
+  const runtimeIds = new Set(runtimes.map(runtime => runtime.id));
+  for (const runtime of runtimes) child(agent, 'option', '', runtime.name).value = runtime.id;
+  if (draft.runtimeId !== 'auto' && !runtimeIds.has(draft.runtimeId)) child(agent, 'option', '', `${AGENT_NAMES[draft.runtimeId] || draft.runtimeId} (unavailable)`).value = draft.runtimeId;
+  agent.value = draft.runtimeId;
+  agent.onchange = () => { draft.runtimeId = agent.value; changed(); };
+  const repeatField = child(grid, 'label', 'task-editor-field');
+  child(repeatField, 'span', '', 'Repeat');
+  const repeat = child(repeatField, 'select');
+  child(repeat, 'option', '', 'Only when I ask').value = '0';
+  for (const hours of DISCOVERY_SCHEDULE_HOURS) child(repeat, 'option', '', SCHEDULE_LABELS[hours]).value = String(hours);
+  repeat.value = draft.scheduleEnabled ? String(draft.everyHours) : '0';
+  repeat.onchange = () => {
+    const hours = Number(repeat.value);
+    draft.scheduleEnabled = hours > 0;
+    if (hours) draft.everyHours = hours;
+    changed();
+  };
+  child(form, 'p', 'feature-hint', 'Each lens runs as a separate session with no tools, reading only what you select here. Scans can propose features and add evidence to existing ones; they never accept, prioritize, or start work.');
+
+  const actions = child(form, 'div', 'task-editor-actions');
+  const save = child(actions, 'button', 'send-button', 'Save');
+  save.type = 'submit';
+  button(actions, 'secondary-button', 'Cancel', () => onCancel?.());
+  form.onsubmit = event => {
+    event.preventDefault();
+    onSubmit?.(structuredClone(draft));
+  };
+  return form;
+}
+
+/** The Discovery card at the top of the Proposal Inbox: sources, the latest scan, and the scan button. */
+export function renderDiscoveryPanel(container, { state, folder, open = false, draft = null, repositories = [], runtimes = [], chatCount = 0, callbacks }) {
+  const settings = discoveryFor(state, folder.id);
+  const run = settings.runs?.[0] || null;
+  const running = run?.status === 'running';
+  const panel = child(container, 'section', `feature-card discovery-panel${running ? ' is-running' : ''}`);
+  const head = child(panel, 'div', 'discovery-head');
+  const intro = child(head, 'div', 'discovery-intro');
+  child(intro, 'h2', 'feature-card-heading', 'Discovery');
+  child(intro, 'p', 'feature-intro', discoverySourceSummary(settings));
+  const actions = child(head, 'div', 'discovery-actions');
+  if (!open) button(actions, 'secondary-button', 'Settings', () => callbacks.toggleDiscoverySettings(true));
+  if (running) button(actions, 'secondary-button', 'Cancel scan', () => callbacks.cancelDiscovery());
+  else button(actions, 'send-button', 'Discover opportunities', () => callbacks.runDiscovery());
+
+  if (run) {
+    const status = child(panel, 'div', 'discovery-status');
+    status.setAttribute('role', 'status');
+    const line = child(status, 'p', `discovery-summary${run.status === 'failed' ? ' is-error' : ''}`);
+    if (!running) child(line, 'span', 'feature-meta-text', `${run.trigger === 'schedule' ? 'Scheduled scan' : 'Last scan'} ${shortDate(run.finishedAt || run.startedAt)}${run.runtimeName ? ` · ${run.runtimeName}` : ''} · `);
+    line.append(discoveryRunSummary(run));
+    if (running || (run.lenses || []).some(entry => entry.note || entry.error)) {
+      const list = child(status, 'ul', 'discovery-lenses');
+      for (const entry of run.lenses || []) {
+        const item = child(list, 'li', `is-${entry.status}`);
+        child(item, 'span', 'discovery-lens-name', LENS_LABELS[entry.lens] || entry.lens);
+        const label = { pending: 'Waiting', running: 'Reading…', done: 'Done', failed: 'Failed', skipped: 'Skipped', cancelled: 'Cancelled' }[entry.status] || entry.status;
+        child(item, 'span', 'feature-meta-text', entry.note || entry.error ? `${label}: ${entry.note || entry.error}` : label);
+      }
+    }
+    for (const warning of run.warnings || []) child(status, 'p', 'feature-warning', warning);
+  }
+  if (settings.schedule?.enabled && settings.schedule.nextAt) {
+    child(panel, 'p', 'feature-meta-text discovery-next', `${SCHEDULE_LABELS[settings.schedule.everyHours] || 'Scheduled'} · next scan ${shortDate(new Date(settings.schedule.nextAt).toISOString())}`);
+  }
+  if (open) {
+    renderDiscoverySettings(panel, {
+      folder,
+      values: draft || discoveryFormValues(settings, repositories),
+      repositories,
+      runtimes,
+      chatCount,
+      onChange: values => callbacks.discoveryDraftChanged(values),
+      onSubmit: values => callbacks.saveDiscovery(values),
+      onCancel: () => callbacks.toggleDiscoverySettings(false),
+    });
+  }
+  return panel;
+}
+
+// ─── Automatic execution ────────────────────────────────────────────────────
+
+function renderExecutionSettings(container, { settings, values, repositories, runtimes, onChange, onSubmit, onTurnOff, onCancel }) {
+  const form = child(container, 'form', 'discovery-settings execution-settings');
+  const draft = structuredClone(values);
+  const grid = child(form, 'div', 'task-editor-grid');
+
+  const repoField = child(grid, 'label', 'task-editor-field execution-repo-field');
+  child(repoField, 'span', '', 'Repository');
+  const repo = child(repoField, 'select');
+  const repoOptions = new Set(repositories);
+  if (draft.repository) repoOptions.add(draft.repository);
+  if (!repoOptions.size) child(repo, 'option', '', 'Attach a repository to a chat in this folder first').value = '';
+  for (const path of repoOptions) child(repo, 'option', '', path).value = path;
+  repo.value = draft.repository || '';
+
+  const agentField = child(grid, 'label', 'task-editor-field');
+  child(agentField, 'span', '', 'Agent');
+  const agent = child(agentField, 'select');
+  const runtimeIds = new Set(runtimes.map(runtime => runtime.id));
+  if (!runtimes.length && !draft.runtimeId) child(agent, 'option', '', 'Enable a project-capable agent in Settings').value = '';
+  for (const runtime of runtimes) child(agent, 'option', '', runtime.name).value = runtime.id;
+  if (draft.runtimeId && !runtimeIds.has(draft.runtimeId)) child(agent, 'option', '', `${AGENT_NAMES[draft.runtimeId] || draft.runtimeId} (unavailable)`).value = draft.runtimeId;
+  agent.value = draft.runtimeId || '';
+
+  const attemptsField = child(grid, 'label', 'task-editor-field');
+  child(attemptsField, 'span', '', 'Attempts per step');
+  const attempts = child(attemptsField, 'select');
+  for (const count of EXECUTION_ATTEMPT_CHOICES) child(attempts, 'option', '', count === 1 ? '1 (no retries)' : String(count)).value = String(count);
+  attempts.value = String(draft.maxAttempts);
+
+  const rules = child(form, 'div', 'execution-policy');
+  child(rules, 'p', 'feature-meta-text', 'The agent may:');
+  const list = child(rules, 'ul', 'execution-policy-list');
+  child(list, 'li', '', 'Read this repository to plan the first approved feature on the roadmap.');
+  child(list, 'li', '', 'Edit files and run commands without asking, inside a new worktree created for that feature.');
+  child(list, 'li', '', 'Commit each finished task to the feature’s own branch.');
+  child(form, 'p', 'feature-hint', 'It never pushes, merges, or changes your checkout. A failed step is retried up to the number of attempts above, then waits for you in the Attention Inbox. Work continues while this window is closed.');
+
+  const actions = child(form, 'div', 'task-editor-actions');
+  const save = child(actions, 'button', 'send-button', settings.enabled ? 'Save' : 'Save and turn on');
+  save.type = 'submit';
+  const changed = () => {
+    save.disabled = !draft.repository || !draft.runtimeId;
+    onChange?.(structuredClone(draft));
+  };
+  save.disabled = !draft.repository || !draft.runtimeId;
+  repo.onchange = () => { draft.repository = repo.value; changed(); };
+  agent.onchange = () => { draft.runtimeId = agent.value; changed(); };
+  attempts.onchange = () => { draft.maxAttempts = Number(attempts.value); changed(); };
+  if (settings.enabled) button(actions, 'secondary-button', 'Turn off', () => onTurnOff?.());
+  button(actions, 'secondary-button', 'Cancel', () => onCancel?.());
+  form.onsubmit = event => {
+    event.preventDefault();
+    onSubmit?.(structuredClone(draft));
+  };
+  return form;
+}
+
+/** The execution card at the top of the Roadmap: the binding, the active run, and its controls. */
+export function renderExecutionPanel(container, { state, folder, open = false, draft = null, repositories = [], runtimes = [], callbacks }) {
+  const settings = executionFor(state, folder.id);
+  const active = activeExecution(state, folder.id);
+  const on = Boolean(settings.enabled && settings.policy);
+  const panel = child(container, 'section', `feature-card discovery-panel execution-panel${on && !settings.pause ? ' is-running' : ''}`);
+  const head = child(panel, 'div', 'discovery-head');
+  const intro = child(head, 'div', 'discovery-intro');
+  child(intro, 'h2', 'feature-card-heading', 'Automatic execution');
+  child(intro, 'p', settings.pause?.by === 'system' ? 'feature-warning' : 'feature-intro', executionStatusText(state, folder.id)).setAttribute('role', 'status');
+  const actions = child(head, 'div', 'discovery-actions');
+  if (!open) button(actions, 'secondary-button', settings.policy ? 'Settings' : 'Set up', () => callbacks.toggleExecutionSettings(true));
+  if (on) {
+    if (settings.pause) button(actions, 'send-button', 'Resume', () => callbacks.setExecutionPaused(false));
+    else {
+      button(actions, 'secondary-button', 'Pause', () => callbacks.setExecutionPaused(true));
+      if (!active?.execution?.turn) button(actions, 'secondary-button', 'Run now', () => callbacks.runExecution());
+    }
+  } else if (settings.policy && !open) button(actions, 'send-button', 'Turn on', () => callbacks.setExecutionEnabled(true));
+
+  if (active) {
+    const status = child(panel, 'div', 'discovery-status execution-status');
+    const line = child(status, 'p', `discovery-summary${active.execution.status === 'blocked' ? ' is-error' : ''}`);
+    const link = child(line, 'button', 'feature-title-link', active.title);
+    link.type = 'button';
+    link.onclick = () => callbacks.openFeature(active.id);
+    line.append(` · ${executionSummary(active, state?.projectTasks || [])}`);
+  }
+  if (open) {
+    renderExecutionSettings(panel, {
+      settings,
+      values: draft || executionFormValues(settings, repositories, runtimes),
+      repositories,
+      runtimes,
+      onChange: values => callbacks.executionDraftChanged(values),
+      onSubmit: values => callbacks.saveExecution(values),
+      onTurnOff: () => callbacks.setExecutionEnabled(false),
+      onCancel: () => callbacks.toggleExecutionSettings(false),
+    });
+  }
+  return panel;
+}
+
+function renderQuestion(parent, feature, question, callbacks) {
+  const card = child(parent, 'div', 'execution-question');
+  child(card, 'p', 'execution-question-text', question.question);
+  const criterion = feature.criteria?.find(item => item.id === question.criterionId);
+  if (criterion) {
+    const affects = child(card, 'p', 'feature-meta-text');
+    child(affects, 'span', 'feature-criterion-id', criterion.id);
+    affects.append(` ${criterion.text}`);
+  }
+  const options = child(card, 'div', 'execution-question-options');
+  for (const option of question.options || []) button(options, 'secondary-button', option, () => callbacks.answerQuestion(feature, question, option));
+  const form = child(card, 'form', 'tasks-quick-add execution-answer');
+  const input = child(form, 'input');
+  input.type = 'text';
+  input.maxLength = 1000;
+  input.placeholder = 'Or write your own answer…';
+  input.setAttribute('aria-label', `Answer: ${question.question}`);
+  const send = child(form, 'button', 'send-button', 'Answer');
+  send.type = 'submit';
+  form.onsubmit = event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    if (text) callbacks.answerQuestion(feature, question, text);
+  };
+}
+
+function factRow(list, label, value) {
+  if (!value) return;
+  child(list, 'dt', '', label);
+  child(child(list, 'dd', ''), 'code', 'feature-repo-path', value);
+}
+
+/** Feature Detail's account of the run: what it is doing, what it needs, and where the work is. */
+function renderExecutionSection(parent, feature, state, callbacks) {
+  const run = feature.execution;
+  const tasks = executionTasks(feature, state?.projectTasks || []);
+  const wrap = section(parent, 'Execution');
+  wrap.classList.add('execution-section');
+  const pills = child(wrap, 'div', 'task-row-meta');
+  const cls = { blocked: 'task-pill is-warn', question: 'task-pill is-warn', done: 'task-pill is-ok' }[run.status] || 'task-pill is-info';
+  child(pills, 'span', cls, EXECUTION_STEP_LABELS[run.status] || run.status);
+  if (run.turn) child(pills, 'span', 'task-pill is-accent', 'Running now');
+  if (run.attempt && ACTIVE_RUN.has(run.status) && run.status !== 'blocked') child(pills, 'span', 'task-pill is-warn', `Attempt ${run.attempt + 1} of ${run.policy?.maxAttempts || 3}`);
+  child(pills, 'span', 'feature-meta-text', `Started ${shortDate(run.startedAt)}${run.policy?.runtimeId ? ` · ${AGENT_NAMES[run.policy.runtimeId] || run.policy.runtimeId}` : ''}`);
+  child(wrap, 'p', run.status === 'blocked' ? 'feature-warning' : 'feature-text', executionSummary(feature, state?.projectTasks || []));
+
+  if (run.status === 'question') {
+    for (const question of (run.questions || []).filter(item => !item.answer)) renderQuestion(wrap, feature, question, callbacks);
+  }
+  if (run.status === 'blocked' && run.blocked) {
+    const box = child(wrap, 'div', 'execution-blocked');
+    if (run.blocked.detail) child(box, 'p', 'feature-text', run.blocked.detail);
+    const inspect = [...(run.blocked.paths || []), ...(run.blocked.commits || [])];
+    if (inspect.length) {
+      child(box, 'p', 'feature-meta-text', 'Inspect:');
+      const list = child(box, 'ul', 'execution-inspect');
+      for (const item of inspect) child(child(list, 'li', ''), 'code', 'feature-repo-path', item);
+    }
+    const actions = child(box, 'div', 'feature-decision-actions');
+    if (run.blocked.kind !== 'scope') button(actions, 'send-button', 'Retry', () => callbacks.retryExecution(feature));
+    button(actions, run.blocked.kind === 'scope' ? 'send-button' : 'secondary-button', 'Start over', () => callbacks.restartExecution(feature));
+  }
+  if (run.status === 'verifying') {
+    const box = child(wrap, 'div', 'execution-ready');
+    child(box, 'p', 'feature-hint', 'Automated testing against the criteria is not connected yet. Check the worktree yourself, then confirm this commit to free the repository for the next feature.');
+    const actions = child(box, 'div', 'feature-decision-actions');
+    button(actions, 'send-button', `Mark ${shortCommit(run.candidateCommit)} ready for delivery`, () => callbacks.markReady(feature));
+    button(actions, 'secondary-button', 'Start over', () => callbacks.restartExecution(feature));
+  }
+
+  const answered = (run.questions || []).filter(item => item.answer);
+  if (answered.length) {
+    const list = child(wrap, 'ul', 'execution-answers');
+    for (const item of answered) {
+      const row = child(list, 'li', '');
+      child(row, 'span', 'feature-meta-text', item.question);
+      child(row, 'span', 'feature-text', item.answer);
+    }
+  }
+
+  const facts = child(wrap, 'dl', 'execution-facts');
+  factRow(facts, 'Repository', run.policy?.repository?.path);
+  factRow(facts, 'Worktree', run.worktree?.path);
+  factRow(facts, 'Branch', run.worktree?.branch);
+  factRow(facts, 'Base commit', shortCommit(run.worktree?.base));
+  factRow(facts, 'Latest commit', shortCommit(run.candidateCommit));
+  if (!facts.childElementCount) facts.remove();
+
+  const chats = [[run.plannerConversationId, 'Planner chat'], [run.workerConversationId, 'Worker chat']]
+    .map(([id, label]) => [(state?.conversations || []).find(room => room.id === id), label])
+    .filter(([room]) => room);
+  if (chats.length) {
+    const links = child(wrap, 'div', 'execution-chats');
+    for (const [room, label] of chats) {
+      const link = child(links, 'button', 'task-chat-link', label);
+      link.type = 'button';
+      link.title = room.title;
+      link.onclick = () => callbacks.openChat(room.id);
+    }
+  }
+
+  if (run.testPlan?.length) {
+    child(wrap, 'h4', 'execution-subheading', 'Test plan');
+    const list = child(wrap, 'ul', 'feature-criteria execution-test-plan');
+    for (const item of run.testPlan) {
+      const row = child(list, 'li', '');
+      child(row, 'span', 'feature-criterion-id', item.criterionId);
+      child(row, 'span', '', item.check);
+    }
+  }
+  if (!tasks.length && run.status === 'planning') child(wrap, 'p', 'feature-empty', 'Tasks appear under Tasks once the planner finishes.');
 }
 
 // ─── Proposal Inbox ─────────────────────────────────────────────────────────
 
-export function renderProposalInbox(container, { state, folder, filter = 'proposed', composing = false, draft = null, folderChats = [], repositories = [], callbacks }) {
+export function renderProposalInbox(container, { state, folder, filter = 'proposed', composing = false, draft = null, folderChats = [], repositories = [], discovery = null, callbacks }) {
   container.replaceChildren();
   if (!folder) return;
   const activeFilter = INBOX_FILTERS.includes(filter) ? filter : 'proposed';
   const counts = featureCounts(state, folder.id);
+
+  if (discovery) renderDiscoveryPanel(container, { state, folder, ...discovery, repositories, chatCount: folderChats.length, callbacks });
 
   const toolbar = child(container, 'div', 'feature-toolbar');
   const filters = child(toolbar, 'div', 'tasks-view-toggle');
@@ -419,7 +999,7 @@ export function renderProposalInbox(container, { state, folder, filter = 'propos
     .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   if (!items.length) {
     const empty = {
-      proposed: `No proposals are waiting. Add one, or ask an agent in a ${folder.name} chat to propose a feature.`,
+      proposed: `No proposals are waiting. Add one, discover opportunities, or ask an agent in a ${folder.name} chat to propose a feature.`,
       deferred: 'Nothing deferred. Deferred proposals wait here until you accept or reopen them.',
       declined: 'Nothing declined.',
     }[activeFilter];
@@ -445,21 +1025,26 @@ export function renderProposalInbox(container, { state, folder, filter = 'propos
     child(meta, 'span', 'feature-meta-text', `${actorLabel(feature.proposedBy)} · ${shortDate(feature.createdAt)}`);
     const actions = child(top, 'div', 'task-row-actions feature-row-actions');
     decisionButtons(actions, feature, callbacks, { compact: true });
+    duplicatePrompt(card, feature, state, callbacks);
   }
 }
 
 // ─── Roadmap ────────────────────────────────────────────────────────────────
 
-export function renderRoadmap(container, { state, folder, callbacks }) {
+export function renderRoadmap(container, { state, folder, execution = null, callbacks }) {
   container.replaceChildren();
   if (!folder) return;
+  if (execution) renderExecutionPanel(container, { state, folder, ...execution, callbacks });
   const order = roadmapOrder(state, folder.id);
   const features = order.map(id => (state?.features || []).find(feature => feature.id === id)).filter(Boolean);
   const counts = featureCounts(state, folder.id);
+  const activeId = features.find(feature => ACTIVE_RUN.has(feature.execution?.status))?.id;
+  const nextId = features.find(feature => feature.id !== activeId && feature.stage === 'queued' && !needsApproval(feature))?.id;
+  const focusId = activeId || nextId;
 
   const intro = child(container, 'div', 'feature-toolbar');
   child(intro, 'p', 'feature-intro', features.length
-    ? 'Accepted features in priority order. The first one is next. Drag a feature or use its arrows to change the order.'
+    ? 'Accepted features in priority order. The first queued one is built next. Drag a feature or use its arrows to change the order.'
     : 'No accepted features yet.');
   if (counts.proposed) button(intro, 'secondary-button', `Review ${counts.proposed} proposal${counts.proposed === 1 ? '' : 's'}`, () => callbacks.openView('proposals'));
   if (!features.length) return;
@@ -468,7 +1053,7 @@ export function renderRoadmap(container, { state, folder, callbacks }) {
   let dragId = null;
   const clearDropMarks = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach(node => node.classList.remove('is-drop-before', 'is-drop-after'));
   features.forEach((feature, index) => {
-    const row = child(list, 'li', `task-row roadmap-row${index === 0 ? ' is-next' : ''}`);
+    const row = child(list, 'li', `task-row roadmap-row${feature.id === focusId ? ' is-next' : ''}`);
     row.draggable = true;
     row.dataset.featureId = feature.id;
     row.ondragstart = event => {
@@ -513,8 +1098,11 @@ export function renderRoadmap(container, { state, folder, callbacks }) {
     };
     if (feature.scope) child(main, 'p', 'task-row-notes', feature.scope);
     const meta = child(main, 'div', 'task-row-meta');
-    if (index === 0) child(meta, 'span', 'task-pill is-accent', 'Next');
+    const run = feature.execution;
+    if (feature.id === activeId) child(meta, 'span', 'task-pill is-accent', 'Active');
+    else if (feature.id === nextId) child(meta, 'span', 'task-pill is-accent', 'Next');
     child(meta, 'span', 'task-pill is-info', STAGE_LABELS[feature.stage] || 'Queued');
+    if (['question', 'blocked'].includes(run?.status)) child(meta, 'span', 'task-pill is-warn', EXECUTION_STEP_LABELS[run.status]);
     metaPills(meta, feature, state);
 
     const controls = child(top, 'div', 'task-row-actions roadmap-controls');
@@ -601,13 +1189,24 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
   } else if (feature.decision === 'proposed') {
     const blockers = acceptBlockers(feature);
     child(decisions, 'p', 'feature-status-text', blockers.length ? `Before you can accept it: ${blockers.join(' ')}` : 'Waiting for your decision. Accepting adds it to the end of the roadmap.');
+  } else if (feature.mergedInto) {
+    const target = (state?.features || []).find(item => item.id === feature.mergedInto);
+    const text = child(decisions, 'p', 'feature-status-text', `Merged${feature.decidedAt ? ` on ${shortDate(feature.decidedAt)}` : ''} into `);
+    const link = child(text, 'button', 'feature-title-link', `“${target?.title || 'another feature'}”`);
+    link.type = 'button';
+    link.disabled = !target;
+    link.onclick = () => target && callbacks.openFeature(target.id);
+    text.append('. Its evidence was copied there.');
   } else {
-    child(decisions, 'p', 'feature-status-text', `${DECISION_LABELS[feature.decision]}${feature.decidedAt ? ` on ${shortDate(feature.decidedAt)}` : ''}.`);
+    const since = evidenceSinceDecision(feature);
+    child(decisions, 'p', since ? 'feature-warning' : 'feature-status-text', `${DECISION_LABELS[feature.decision]}${feature.decidedAt ? ` on ${shortDate(feature.decidedAt)}` : ''}.${since ? ` Discovery found ${plural(since, 'new observation')} since then.` : ''}`);
   }
   const decisionActionsWrap = child(decisions, 'div', 'feature-decision-actions');
   decisionButtons(decisionActionsWrap, feature, callbacks);
+  duplicatePrompt(card, feature, state, callbacks, { detail: true });
 
   const body = child(card, 'div', 'feature-detail-body');
+  if (feature.execution) renderExecutionSection(body, feature, state, callbacks);
   textSection(body, 'Problem', feature.problem, 'Not described yet.');
   textSection(body, 'Affected users', feature.affectedUsers, 'Not specified.');
   textSection(body, 'Proposed scope', feature.scope, 'Not described yet. Accepting requires a scope.');
@@ -628,7 +1227,7 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
   const repo = section(body, 'Repository', { empty: feature.repository?.path ? '' : 'Not chosen. Pick the repository this feature will be built in before work starts.' });
   if (feature.repository?.path) child(repo, 'code', 'feature-repo-path', feature.repository.path);
 
-  const sources = section(body, 'Sources', { empty: feature.sources?.length ? '' : 'No linked evidence.' });
+  const sources = section(body, 'Sources', { empty: feature.sources?.length ? '' : feature.hypothesis ? 'Hypothesis: no observation supports this yet.' : 'No linked evidence.' });
   if (feature.sources?.length) {
     const list = child(sources, 'ul', 'feature-sources');
     for (const source of feature.sources) {
@@ -647,6 +1246,8 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
         link.rel = 'noopener noreferrer';
       } else if (source.kind === 'conversation' || source.kind === 'message') {
         child(row, 'span', 'feature-source-label', `${source.label || 'Chat'} (chat deleted)`);
+      } else if (source.kind === 'file') {
+        child(row, 'span', 'feature-source-label', `File: ${source.label || source.path}`).title = source.repository || '';
       } else {
         child(row, 'span', 'feature-source-label', source.label);
       }
@@ -666,6 +1267,8 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
         const link = child(row, 'button', 'feature-title-link', task.title);
         link.type = 'button';
         link.onclick = () => callbacks.openTask(task.id);
+        for (const id of task.criteria || []) child(row, 'span', 'feature-criterion-id', id);
+        if (task.commit) child(row, 'code', 'feature-meta-text', shortCommit(task.commit));
       }
     }
     const add = child(taskSection, 'form', 'tasks-quick-add feature-task-add');

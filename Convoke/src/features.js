@@ -11,6 +11,8 @@ export const FEATURE_DECISIONS = Object.freeze(['proposed', 'accepted', 'deferre
 export const FEATURE_STAGES = Object.freeze(['queued', 'planning', 'implementing', 'testing', 'repair', 'ready', 'released']);
 export const FEATURE_EFFORTS = Object.freeze(['small', 'medium', 'large']);
 export const FEATURE_ACTIONS = Object.freeze(['accept', 'defer', 'decline', 'reopen']);
+export const DUPLICATE_ACTIONS = Object.freeze(['merge', 'keep']);
+export const DISCOVERY_LENSES = Object.freeze(['friction', 'gaps']);
 export const MAX_FEATURES_PER_FOLDER = 300;
 export const MAX_FEATURE_TITLE_CHARS = 160;
 export const MAX_FEATURE_TEXT_CHARS = 4000;
@@ -21,6 +23,7 @@ export const MAX_SOURCE_LABEL_CHARS = 200;
 export const MAX_SOURCE_EXCERPT_CHARS = 600;
 export const MAX_DECISION_NOTE_CHARS = 1000;
 export const MAX_FEATURE_HISTORY = 200;
+export const MAX_PROBLEM_KEY_CHARS = 80;
 
 export const FEATURE_MCP_SERVER = 'convoke_features';
 export const FEATURE_MCP_TOOLS = Object.freeze(['feature_list', 'feature_propose']);
@@ -142,6 +145,7 @@ function validateSource(data, raw, folderId) {
     if (!label) throw invalid('Write the observation for this source.');
     return { ...base, kind, label };
   }
+  if (kind === 'file') throw invalid('File evidence is added by discovery scans.');
   throw invalid('Source kind must be conversation, message, url, or note.');
 }
 
@@ -194,12 +198,34 @@ function actorRecord(actor) {
       ...(typeof actor.conversationId === 'string' ? { conversationId: actor.conversationId } : {}),
     };
   }
+  // A discovery scan: one lens (friction or gaps) of one run, on one provider.
+  if (actor?.kind === 'discovery') {
+    return {
+      kind: 'discovery',
+      ...(DISCOVERY_LENSES.includes(actor.lens) ? { lens: actor.lens } : {}),
+      ...(typeof actor.runId === 'string' ? { runId: actor.runId.slice(0, 64) } : {}),
+      ...(typeof actor.runtimeId === 'string' ? { runtimeId: actor.runtimeId.slice(0, 40) } : {}),
+    };
+  }
   return { ...OWNER };
+}
+
+/** Normalizes a discovery problem key, e.g. "Resume unfinished work" → "resume-unfinished-work". */
+export function normalizeProblemKey(value) {
+  if (typeof value !== 'string') return null;
+  const key = value.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, MAX_PROBLEM_KEY_CHARS).replace(/-+$/, '');
+  return key || null;
 }
 
 function pushHistory(feature, entry) {
   feature.history.push({ id: randomUUID(), at: new Date().toISOString(), scopeRevision: feature.scopeRevision, ...entry });
   if (feature.history.length > MAX_FEATURE_HISTORY) feature.history.splice(0, feature.history.length - MAX_FEATURE_HISTORY);
+}
+
+/** Appends a history entry written by the runtime, such as a feature run's progress. */
+export function recordFeatureHistory(feature, entry) {
+  if (!Array.isArray(feature.history)) feature.history = [];
+  pushHistory(feature, entry);
 }
 
 function scopeSnapshot(feature) {
@@ -255,8 +281,11 @@ function bump(feature) {
   feature.updatedAt = new Date().toISOString();
 }
 
-/** Creates a proposal. Every new feature starts as `proposed`, whoever submits it. */
-export function createFeature(data, input = {}, { actor = OWNER } = {}) {
+/**
+ * Creates a proposal. Every new feature starts as `proposed`, whoever submits it.
+ * `discovery` carries a scan's prepared evidence, problem key, and duplicate suggestion.
+ */
+export function createFeature(data, input = {}, { actor = OWNER, discovery = null } = {}) {
   if (!Array.isArray(data.features)) data.features = [];
   const folderId = input.folderId;
   if (!folderExists(data, folderId)) throw Object.assign(new Error('Folder not found'), { status: 404 });
@@ -274,8 +303,12 @@ export function createFeature(data, input = {}, { actor = OWNER } = {}) {
     effort: validateEffort(input.effort),
     criteria,
     criterionSeq,
-    sources: validateSources(data, input.sources, draft, folderId),
+    sources: discovery ? discovery.sources.slice(0, MAX_FEATURE_SOURCES) : validateSources(data, input.sources, draft, folderId),
     repository: validateRepository(data, input.repository, folderId),
+    problemKey: discovery ? normalizeProblemKey(discovery.problemKey) : null,
+    hypothesis: Boolean(discovery?.hypothesis),
+    possibleDuplicateOf: discovery?.possibleDuplicateOf || null,
+    mergedInto: null,
     decision: 'proposed',
     stage: null,
     scopeRevision: 1,
@@ -382,6 +415,9 @@ export function decideFeature(data, featureId, { action, revision, note } = {}) 
   }
   feature.decision = to;
   feature.decidedAt = now;
+  // Accepting answers the duplicate question; reopening a merged proposal makes it independent again.
+  if (action === 'accept') feature.possibleDuplicateOf = null;
+  if (action === 'reopen') feature.mergedInto = null;
   bump(feature);
   pushHistory(feature, {
     action: from === 'accepted' && action === 'accept' ? 'approved-revision' : to === 'proposed' ? 'reopened' : to,
@@ -442,6 +478,73 @@ export function reorderRoadmap(data, folderId, { order, revision, featureId = nu
   return roadmap;
 }
 
+/** The observation IDs a feature already cites, so a scan never adds the same evidence twice. */
+export function featureObservationIds(feature) {
+  return new Set((feature?.sources || []).map(source => source.observationId).filter(Boolean));
+}
+
+/**
+ * Attaches new evidence from a discovery scan. The decision, scope, and scope revision stay as they
+ * are; a deferred or declined feature keeps its decision and shows the evidence that arrived since.
+ * Returns the number of sources added.
+ */
+export function addFeatureEvidence(feature, sources, { actor } = {}) {
+  const known = featureObservationIds(feature);
+  const room = Math.max(0, MAX_FEATURE_SOURCES - feature.sources.length);
+  const fresh = sources.filter(source => source.observationId && !known.has(source.observationId)).slice(0, room);
+  if (!fresh.length) return 0;
+  feature.sources.push(...fresh);
+  if (feature.hypothesis) feature.hypothesis = false;
+  bump(feature);
+  pushHistory(feature, { action: 'evidence-added', actor: actorRecord(actor), count: fresh.length, observationIds: fresh.map(source => source.observationId) });
+  return fresh.length;
+}
+
+/**
+ * Settles a discovery scan's duplicate suggestion. `merge` copies the proposal's evidence into the
+ * suggested feature and declines the proposal as merged; `keep` keeps both as separate features.
+ */
+export function resolveDuplicate(data, featureId, { action, revision } = {}) {
+  const feature = findFeature(data, featureId);
+  if (!feature) return null;
+  if (!DUPLICATE_ACTIONS.includes(action)) throw invalid('Choose merge or keep.');
+  checkRevision(feature, revision);
+  const target = feature.possibleDuplicateOf ? findFeature(data, feature.possibleDuplicateOf) : null;
+  if (!target || target.folderId !== feature.folderId) {
+    throw Object.assign(new Error('This proposal has no duplicate to resolve.'), { status: 409 });
+  }
+  if (action === 'keep') {
+    feature.possibleDuplicateOf = null;
+    bump(feature);
+    pushHistory(feature, { action: 'kept-separate', actor: { ...OWNER }, featureId: target.id, featureTitle: target.title });
+    return { feature, target };
+  }
+  if (feature.decision !== 'proposed') {
+    throw Object.assign(new Error('Only a proposal waiting for review can be merged.'), { status: 409 });
+  }
+  const known = featureObservationIds(target);
+  const knownIds = new Set(target.sources.map(source => source.id));
+  const room = Math.max(0, MAX_FEATURE_SOURCES - target.sources.length);
+  const copied = feature.sources
+    .filter(source => !knownIds.has(source.id) && !(source.observationId && known.has(source.observationId)))
+    .slice(0, room)
+    .map(source => ({ ...source, id: randomUUID() }));
+  target.sources.push(...copied);
+  if (copied.some(source => source.observationId)) target.hypothesis = false;
+  target.problemKey ||= feature.problemKey;
+  bump(target);
+  pushHistory(target, { action: 'merged-from', actor: { ...OWNER }, featureId: feature.id, featureTitle: feature.title, count: copied.length });
+
+  const now = new Date().toISOString();
+  feature.mergedInto = target.id;
+  feature.possibleDuplicateOf = null;
+  feature.decision = 'declined';
+  feature.decidedAt = now;
+  bump(feature);
+  pushHistory(feature, { action: 'merged', actor: { ...OWNER }, from: 'proposed', to: 'declined', featureId: target.id, featureTitle: target.title });
+  return { feature, target };
+}
+
 /** Keeps the feature readable after a linked chat is deleted. */
 export function unlinkConversationFeatures(data, conversationId) {
   const now = new Date().toISOString();
@@ -461,6 +564,8 @@ export function unlinkConversationFeatures(data, conversationId) {
 export function cleanupFolderFeatures(data, folderId) {
   if (Array.isArray(data.features)) data.features = data.features.filter(feature => feature.folderId !== folderId);
   if (data.featureRoadmaps && typeof data.featureRoadmaps === 'object') delete data.featureRoadmaps[folderId];
+  if (data.featureDiscovery && typeof data.featureDiscovery === 'object') delete data.featureDiscovery[folderId];
+  if (data.featureExecution && typeof data.featureExecution === 'object') delete data.featureExecution[folderId];
 }
 
 /** Ordered accepted features for a folder. */
@@ -492,6 +597,8 @@ export function migrateFeatures(data) {
     feature.criterionSeq = Math.max(Number.isSafeInteger(feature.criterionSeq) ? feature.criterionSeq : 0, highest);
     feature.sources = Array.isArray(feature.sources) ? feature.sources.filter(item => item && typeof item.id === 'string').slice(0, MAX_FEATURE_SOURCES) : [];
     feature.repository = typeof feature.repository?.path === 'string' ? { path: feature.repository.path } : null;
+    feature.problemKey = normalizeProblemKey(feature.problemKey);
+    feature.hypothesis = feature.hypothesis === true;
     feature.decision = FEATURE_DECISIONS.includes(feature.decision) ? feature.decision : 'proposed';
     feature.stage = FEATURE_STAGES.includes(feature.stage) ? feature.stage : feature.decision === 'accepted' ? 'queued' : null;
     feature.scopeRevision = Number.isSafeInteger(feature.scopeRevision) && feature.scopeRevision > 0 ? feature.scopeRevision : 1;
@@ -506,6 +613,13 @@ export function migrateFeatures(data) {
     feature.createdAt ||= new Date().toISOString();
     feature.updatedAt ||= feature.createdAt;
     feature.decidedAt ??= null;
+  }
+  // Duplicate links must point at another feature of the same folder.
+  const byId = new Map(data.features.map(feature => [feature.id, feature]));
+  const sameFolder = (feature, id) => typeof id === 'string' && id !== feature.id && byId.get(id)?.folderId === feature.folderId;
+  for (const feature of data.features) {
+    feature.possibleDuplicateOf = sameFolder(feature, feature.possibleDuplicateOf) ? feature.possibleDuplicateOf : null;
+    feature.mergedInto = sameFolder(feature, feature.mergedInto) ? feature.mergedInto : null;
   }
 
   // The roadmap lists exactly the accepted features of its folder, keeping any saved order.

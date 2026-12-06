@@ -4926,8 +4926,107 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .feature-history-text { font-size: 12.5px; color: var(--theme-text-body); }
 .task-feature-link { max-width: 260px; }
 
+/* Discovery: the scan card at the top of the Proposal Inbox, and duplicate questions on proposals. */
+.discovery-panel { gap: 10px; }
+.discovery-panel.is-running { border-color: var(--theme-accent-border); }
+.discovery-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.discovery-intro { display: flex; flex-direction: column; gap: 4px; flex: 1 1 320px; min-width: 0; }
+.discovery-intro .feature-intro { flex: none; }
+.discovery-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.discovery-status { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--theme-border-subtle); }
+.discovery-summary { margin: 0; font-size: 12.5px; color: var(--theme-text-body); overflow-wrap: anywhere; }
+.discovery-summary.is-error { color: var(--theme-danger-text); }
+.discovery-lenses { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.discovery-lenses li { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; font-size: 12px; }
+.discovery-lens-name { color: var(--theme-text-secondary); font-weight: 500; }
+.discovery-lenses li.is-running .discovery-lens-name { color: var(--theme-accent-text); }
+.discovery-lenses li.is-failed .feature-meta-text { color: var(--theme-danger-text); }
+.discovery-status .feature-warning { flex: none; }
+.discovery-next { margin: 0; }
+.discovery-settings { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--theme-border-subtle); }
+.discovery-fieldset { margin: 0; padding: 0; border: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.discovery-fieldset legend { padding: 0; margin-bottom: 4px; font-size: 11.5px; font-weight: 600; color: var(--theme-text-secondary); }
+.discovery-check { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.discovery-check input { margin: 2px 0 0; flex-shrink: 0; }
+.discovery-check-text { display: flex; flex-direction: column; gap: 1px; font-size: 12.5px; color: var(--theme-text-body); min-width: 0; }
+.discovery-file-row { display: flex; gap: 8px; flex-wrap: wrap; padding-left: 24px; }
+.discovery-file-row select,
+.discovery-file-row input {
+  min-width: 0;
+  background-color: var(--theme-canvas);
+  border: 1px solid var(--theme-border);
+  border-radius: 8px;
+  color: var(--theme-text);
+  font: inherit;
+  font-size: 12.5px;
+  padding: 7px 10px;
+}
+.discovery-file-row select { flex: 1 1 240px; }
+.discovery-file-row input { flex: 1 1 180px; }
+.discovery-file-row :disabled { opacity: .55; }
+.discovery-file-row select:focus,
+.discovery-file-row input:focus { outline: 2px solid var(--theme-accent-border); outline-offset: 1px; }
+.feature-duplicate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--theme-warning-surface);
+  border: 1px solid var(--theme-warning-border);
+}
+.feature-duplicate-text { margin: 0; flex: 1 1 260px; font-size: 12.5px; color: var(--theme-warning-text); }
+.feature-duplicate-text .feature-title-link,
+.feature-status-text .feature-title-link { display: inline; font-size: inherit; }
+.feature-duplicate-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* Automatic execution: the Roadmap card and the run section in Feature Detail. */
+.execution-panel .discovery-intro .feature-warning { flex: none; }
+.execution-status .feature-title-link { display: inline; font-size: inherit; font-weight: 600; }
+.execution-repo-field { grid-column: 1 / -1; }
+.execution-repo-field select { text-overflow: ellipsis; }
+.execution-policy { display: flex; flex-direction: column; gap: 4px; }
+.execution-policy .feature-meta-text { margin: 0; }
+.execution-policy-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--theme-text-body); }
+.execution-section .task-row-meta { margin-top: 0; }
+.execution-question,
+.execution-blocked,
+.execution-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  min-width: 0;
+}
+.execution-question,
+.execution-blocked { background: var(--theme-warning-surface); border: 1px solid var(--theme-warning-border); }
+.execution-ready { background: var(--theme-surface-raised); border: 1px solid var(--theme-border-subtle); }
+.execution-question-text { margin: 0; font-size: 13px; font-weight: 600; line-height: 1.45; color: var(--theme-text); overflow-wrap: anywhere; }
+.execution-question .feature-meta-text,
+.execution-blocked .feature-meta-text { margin: 0; overflow-wrap: anywhere; }
+.execution-question-options { display: flex; gap: 6px; flex-wrap: wrap; }
+.execution-question-options .secondary-button { padding: 6px 12px; font-size: 12.5px; white-space: normal; text-align: left; }
+.execution-answer { margin: 0; }
+.execution-inspect { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 3px; }
+.execution-ready .feature-hint { margin: 0; }
+.execution-answers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.execution-answers li { display: flex; flex-direction: column; gap: 1px; }
+.execution-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 12.5px; }
+.execution-facts dt { color: var(--theme-text-muted); }
+.execution-facts dd { margin: 0; min-width: 0; }
+.execution-chats { display: flex; gap: 8px; flex-wrap: wrap; }
+.execution-subheading { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--theme-text-secondary); }
+.feature-task { flex-wrap: wrap; }
+.feature-task code.feature-meta-text { font-size: 11.5px; }
+
 @media (max-width: 700px) {
+  .execution-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .execution-facts dd { margin-bottom: 6px; }
   .workbench-tabs { width: calc(100% - 32px); padding-top: 10px; overflow-x: auto; }
+  .discovery-file-row { padding-left: 0; }
   .feature-card { padding: 14px; }
   .feature-detail-head { flex-direction: column; }
   .task-row-top:has(.feature-row-actions),

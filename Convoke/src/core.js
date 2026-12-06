@@ -1,6 +1,8 @@
 import { migrateTokenUsage } from './token-usage.js';
 import { cleanupFolderTasks, migrateProjectTasks } from './project-tasks.js';
 import { cleanupFolderFeatures, migrateFeatures } from './features.js';
+import { migrateDiscovery } from './discovery.js';
+import { migrateFeatureExecution } from './feature-execution.js';
 import { DEFAULT_TASK_AGENT_POLICY, normalizeTaskAgentPolicy } from './project-task-agent.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -10,7 +12,7 @@ export const VALID_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 export const MAX_MESSAGE_CHARS = 200000;
 
 export function seededData() {
-  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], features: [], featureRoadmaps: {}, taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
+  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], features: [], featureRoadmaps: {}, featureDiscovery: {}, featureExecution: {}, taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
 }
 
 // Provisional title from the first user message until an agent generates a better one.
@@ -149,7 +151,9 @@ export class Store {
     }
     // Features first, so task links to removed features are dropped.
     migrateFeatures(this.data);
+    migrateDiscovery(this.data);
     migrateProjectTasks(this.data);
+    migrateFeatureExecution(this.data);
     this.data.taskAgentPolicy = normalizeTaskAgentPolicy(this.data.taskAgentPolicy);
     if (!this.data.antigravityAcpMigrated) {
       // The old Antigravity entry described the desktop application, not ACP.

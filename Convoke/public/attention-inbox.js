@@ -15,10 +15,13 @@ const APPROVAL_ACTION_TEXT = {
 export const ATTENTION_PRIORITY = Object.freeze({
   approval: 100,
   terminal_blocked: 95,
+  feature_question: 90,
   error: 85,
+  feature_blocked: 80,
   goal_blocked: 78,
   goal_budget: 76,
   goal_paused: 74,
+  feature_paused: 72,
   discuss_paused: 70,
   worktrees_ready: 60,
   team_message: 58,
@@ -31,6 +34,9 @@ export const ATTENTION_PRIORITY = Object.freeze({
 export const ATTENTION_FILTER_GROUP = Object.freeze({
   approval: 'approval',
   terminal_blocked: 'approval',
+  feature_question: 'approval',
+  feature_blocked: 'issue',
+  feature_paused: 'issue',
   error: 'issue',
   goal_blocked: 'issue',
   goal_budget: 'issue',
@@ -470,6 +476,71 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     });
   }
 
+  // 5. Feature runs: a product decision for the planner, a blocked run, or a project the runtime paused.
+  // They stay until the owner answers or acts, so they cannot be dismissed.
+  for (const feature of Array.isArray(state?.features) ? state.features : []) {
+    const run = feature?.execution;
+    if (!run || typeof run !== 'object') continue;
+    const title = clip(feature.title || 'Feature', 80);
+    const base = { featureId: feature.id, folderId: feature.folderId, roomTitle: title, runtimeId: run.policy?.runtimeId || null, dismissible: false };
+    if (run.status === 'question') {
+      for (const question of (Array.isArray(run.questions) ? run.questions : []).filter(item => item && !item.answer)) {
+        const criterion = (feature.criteria || []).find(item => item.id === question.criterionId);
+        items.push({
+          ...base,
+          key: `feature-question:${feature.id}:${question.id}`,
+          kind: 'feature_question',
+          group: ATTENTION_FILTER_GROUP.feature_question,
+          priority: ATTENTION_PRIORITY.feature_question,
+          urgency: 'urgent',
+          conversationId: run.plannerConversationId || null,
+          agentName: 'Planner',
+          label: 'Decision needed',
+          summary: clip(question.question, 160),
+          detail: clip(`Options: ${(question.options || []).join(' · ')}${criterion ? ` — affects ${criterion.id}: ${criterion.text}` : ''}`, 220),
+          timestamp: timestampOf(question.askedAt, now),
+        });
+      }
+    } else if (run.status === 'blocked' && run.blocked) {
+      items.push({
+        ...base,
+        key: `feature-blocked:${feature.id}:${run.runId}`,
+        kind: 'feature_blocked',
+        group: ATTENTION_FILTER_GROUP.feature_blocked,
+        priority: ATTENTION_PRIORITY.feature_blocked,
+        urgency: 'error',
+        conversationId: run.workerConversationId || run.plannerConversationId || null,
+        agentName: 'Feature run',
+        label: 'Feature blocked',
+        summary: clip(run.blocked.reason || 'This feature run needs you.', 160),
+        detail: clip(run.blocked.detail || '', 220),
+        timestamp: timestampOf(run.blocked.at, now),
+      });
+    }
+  }
+  const folderNames = new Map((Array.isArray(state?.folders) ? state.folders : []).map(folder => [folder.id, folder.name]));
+  for (const [folderId, settings] of Object.entries(state?.featureExecution || {})) {
+    if (!settings?.enabled || settings.pause?.by !== 'system') continue;
+    items.push({
+      key: `feature-paused:${folderId}:${settings.revision}`,
+      kind: 'feature_paused',
+      group: ATTENTION_FILTER_GROUP.feature_paused,
+      priority: ATTENTION_PRIORITY.feature_paused,
+      urgency: 'warning',
+      conversationId: null,
+      featureId: null,
+      folderId,
+      roomTitle: clip(folderNames.get(folderId) || 'Project', 80),
+      agentName: 'Feature run',
+      runtimeId: settings.policy?.runtimeId || null,
+      label: 'Execution paused',
+      summary: clip(settings.pause.reason, 160),
+      detail: 'Open the roadmap to choose another agent or resume.',
+      timestamp: timestampOf(settings.pause.at, now),
+      dismissible: false,
+    });
+  }
+
   items.sort((a, b) => (b.priority - a.priority) || (b.timestamp - a.timestamp));
 
   const counts = { total: items.length, approval: 0, issue: 0, finished: 0 };
@@ -478,7 +549,7 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
     if (item.group === 'approval') counts.approval++;
     else if (item.group === 'issue') counts.issue++;
     else counts.finished++;
-    if (!byRoom[item.conversationId]) byRoom[item.conversationId] = item;
+    if (item.conversationId && !byRoom[item.conversationId]) byRoom[item.conversationId] = item;
   }
 
   return {
@@ -529,9 +600,9 @@ export function detectCompletedRuns(prevOperations = [], nextState = null, now =
 }
 
 export function notificationCategoryFor(kind) {
-  if (kind === 'approval' || kind === 'terminal_blocked') return 'approvals';
+  if (kind === 'approval' || kind === 'terminal_blocked' || kind === 'feature_question') return 'approvals';
   if (kind === 'error') return 'errors';
-  if (['discuss_paused', 'goal_blocked', 'goal_budget', 'goal_paused'].includes(kind)) return 'paused';
+  if (['discuss_paused', 'goal_blocked', 'goal_budget', 'goal_paused', 'feature_blocked', 'feature_paused'].includes(kind)) return 'paused';
   return 'finished';
 }
 

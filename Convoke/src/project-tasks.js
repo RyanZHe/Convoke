@@ -316,6 +316,9 @@ export function migrateProjectTasks(data) {
       : null;
     // Older tasks have no feature link and stay usable on their own.
     if (Object.hasOwn(task, 'featureId') && findFeature(data, task.featureId)?.folderId !== task.folderId) delete task.featureId;
+    // A feature's implementation tasks name the acceptance criteria they serve.
+    if (task.featureId && Array.isArray(task.criteria)) task.criteria = [...new Set(task.criteria.filter(id => typeof id === 'string' && /^AC-\d+$/.test(id)))].slice(0, 20);
+    else delete task.criteria;
     task.createdAt ||= new Date().toISOString();
     task.updatedAt ||= task.createdAt;
     task.completedAt = task.status === 'done' ? (task.completedAt || task.updatedAt) : null;

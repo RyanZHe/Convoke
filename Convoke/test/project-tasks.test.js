@@ -673,6 +673,10 @@ test('app.js initializes project task state before top-level await boot render',
     'let composingFeatureFolderId',
     'let editingFeatureId',
     'let featureDraft',
+    'let discoverySettingsFolderId',
+    'let discoveryDraft',
+    'let executionSettingsFolderId',
+    'let executionDraft',
   ]) {
     const idx = source.indexOf(decl);
     assert.ok(idx > 0 && idx < bootIndex, `expected "${decl}" before top-level await boot render`);

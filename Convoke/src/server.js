@@ -71,7 +71,9 @@ import { petSettings, validatePetSettings, petActivity } from './pet.js';
 import { avatarInstructions, readAvatarExpression } from './pet-expressions.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
 import { validateFolderBrief, createProjectTask, updateProjectTask, deleteProjectTask, unlinkConversationTasks, latestFolderProject, buildTaskDispatchPrompt, syncTaskOnTurnStart, syncTaskAfterTurn, buildProjectTaskContext, unresolvedBlockers } from './project-tasks.js';
-import { createFeature, editFeature, decideFeature, reorderRoadmap, unlinkConversationFeatures, featureAgentInstructions, createFeatureBroker } from './features.js';
+import { createFeature, editFeature, decideFeature, reorderRoadmap, resolveDuplicate, unlinkConversationFeatures, featureAgentInstructions, createFeatureBroker } from './features.js';
+import { createDiscoveryRunner, updateDiscoverySettings } from './discovery.js';
+import { createFeatureExecutor, updateExecutionSettings } from './feature-execution.js';
 import { normalizeTaskAgentPolicy, validateTaskAgentPolicy, readTodoDirectives, processAgentTodoAction, decideTodoUpdate, todoAgentInstructions, createTodoBroker } from './project-task-agent.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -201,6 +203,8 @@ function responseState(store, env, { folderPicker = false, desktopAvatars = fals
     projectTasks: store.data.projectTasks || [],
     features: store.data.features || [],
     featureRoadmaps: store.data.featureRoadmaps || {},
+    featureDiscovery: store.data.featureDiscovery || {},
+    featureExecution: store.data.featureExecution || {},
     taskAgentPolicy: normalizeTaskAgentPolicy(store.data.taskAgentPolicy),
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
     attentionInbox: normalizeAttentionInbox(store.data.attentionInbox),
@@ -218,7 +222,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   return message;
 }
 const agentSettings = (settings, ids) => Object.fromEntries(Object.entries(settings || {}).filter(([id]) => ids.includes(id)));
-async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, runCommandImpl = runShellCommand, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
+async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, runCommandImpl = runShellCommand, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns = null, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
   const selectedTools = workspaceToolsFor(store.data, room);
   const roomId = room.id;
   const saveModeReply = (...args) => {
@@ -329,15 +333,17 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       const linkedTask = folder
         ? (store.data.projectTasks || []).find(task => task.folderId === folder.id && task.conversationId === roomId && task.status !== 'done') || null
         : null;
-      if (openTodoMcp && folder && phase !== 'review' && todoPolicy !== 'off' && runtime.transport !== 'cli' && ['claude', 'codex'].includes(runtime.id)) {
+      // Feature runs get their plan in the prompt; they do not manage the folder's TODOs.
+      const projectWork = !['review', 'feature'].includes(phase);
+      if (openTodoMcp && folder && projectWork && todoPolicy !== 'off' && runtime.transport !== 'cli' && ['claude', 'codex'].includes(runtime.id)) {
         todoMcp = openTodoMcp({ folderId: folder.id, roomId, policy: todoPolicy });
       }
       // Agents may file proposals for the owner to review; decisions stay with the owner.
       if (openFeatureMcp && folder && phase === 'answer' && mode === 'ask' && runtime.transport !== 'cli' && ['claude', 'codex'].includes(runtime.id)) {
         featureMcp = openFeatureMcp({ folderId: folder.id, roomId, runtimeId: runtime.id });
       }
-      const taskContext = phase !== 'review' ? buildProjectTaskContext(folder, store.data.projectTasks || [], roomId) : '';
-      const todoInstructions = folder && phase !== 'review' && todoPolicy !== 'off'
+      const taskContext = projectWork ? buildProjectTaskContext(folder, store.data.projectTasks || [], roomId) : '';
+      const todoInstructions = folder && projectWork && todoPolicy !== 'off'
         ? todoAgentInstructions({ policy: todoPolicy, hasMcp: Boolean(todoMcp), linkedTask })
         : '';
       const skills = phase === 'review' ? [] : workspaceTools.filter(item => item.kind === 'skill');
@@ -375,7 +381,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       const expression = firstAvatar.expression || secondAvatar?.expression || null;
 
       const todoUpdates = [...(todoMcp?.updates || [])];
-      if (folder && phase !== 'review' && todoPolicy !== 'off' && todoPass.actions.length) {
+      if (folder && projectWork && todoPolicy !== 'off' && todoPass.actions.length) {
         const seenKeys = todoMcp?.seenKeys || new Set();
         let mutated = false;
         for (const action of todoPass.actions) {
@@ -700,6 +706,15 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     });
     return;
   }
+  if (promptTurn.featureRun) {
+    // A feature run's planner or worker step. The coordinator builds the prompt, chooses the folder
+    // (the repository read-only, or the feature worktree), and records the outcome.
+    if (!featureTurns) throw new Error('Feature execution is not available in this runtime.');
+    await featureTurns.execute({ turn: promptTurn, signal,
+      run: (messages, runProject) => run(selectedRuntime, messages, runProject, 'feature'),
+      reply: (content, result, runProject) => saveModeReply(store, roomId, `local:${selectedRuntime.id}`, content, 'message', { ...metadata(result), ...(runProject ? { project: runProject } : {}) }) });
+    return;
+  }
   if (mode === 'ask' && /^\/loop(?:\s|$)/i.test(promptTurn.body)) {
     const command = promptTurn.body.slice(5).trim();
     const flag = /^--reviewer(?:\s+|=)(\S+)(?:\s+|$)/i.exec(command);
@@ -759,7 +774,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const usageRecordId = recordTokenUsage(storage.data, result, {
       conversationId: options.conversationId, runtimeId: options.runtime.id,
       model: options.runtime.model, turnId: options.turnId,
-      purpose: String(options.turnId || '').startsWith('title:') ? 'title' : 'reply',
+      purpose: String(options.turnId || '').startsWith('title:') ? 'title' : String(options.turnId || '').startsWith('discovery:') ? 'discovery' : 'reply',
     });
     storage.save();
     return { ...result, usageRecordId };
@@ -785,6 +800,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const address = server.address();
     return address && typeof address === 'object' ? featureBroker.open({ ...options, baseUrl: `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}` }) : null;
   };
+  // Discovery scans run as independent sessions with no tools; only the owner's routes start them.
+  const discovery = createDiscoveryRunner({ store: storage, run: trackedRun, detectRuntimes: detectRuntimesImpl, env, onStateChange: () => pushState() });
   const reviewLocks = new Set();
   const candidateVerifications = new Map();
   const verificationControllers = new Set();
@@ -793,6 +810,15 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const suggestingRooms = new Map();
   const operations = new Map();
   const runControllers = new Map();
+  // Feature execution: the coordinator runs its planner and worker steps as ordinary turns in folder
+  // chats, so they stream, stop, and record usage like any other reply, with or without a window open.
+  const featureExecution = createFeatureExecutor({
+    store: storage, env, detectRuntimes: detectRuntimesImpl,
+    isBusy: roomId => runningRooms.has(roomId),
+    launchTurn: (room, turn) => { void runTurn({ room, turn, requestOptions: turn.requestOptions, body: turn.body }); },
+    stopTurn: roomId => runControllers.get(roomId)?.abort(),
+    onStateChange: () => pushState(),
+  });
   let mobileRevision = 0;
   // The runtimes phone sharing last detected; the snapshot lists the agents a phone may choose.
   let mobileRuntimeList = [];
@@ -1464,6 +1490,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     operations.set(room.id, operation);
     if (syncTaskOnTurnStart(storage.data, room.id)) storage.save();
     pushState();
+    let featureOutcome = {};
     const refreshTitle = async () => {
       if (turn.goalId || turn.researchId || !room.autoTitle || regeneration || synthesisRetry || synthesizeCompare) return;
       try {
@@ -1483,7 +1510,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
     };
     try {
-      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp, openFeatureMcp, recallMemory,
+      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns: featureExecution,
         onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
         onStateChange: pushState,
         avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions,
@@ -1502,6 +1529,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (res) return respond(res, 200, { state: publicState() });
     } catch (err) {
       operations.delete(room.id);
+      featureOutcome = { error: err, aborted: controller.signal.aborted };
       if (turn.goalId && room.goal?.id === turn.goalId && room.goal.status === 'active') {
         room.goal.status = controller.signal.aborted ? 'paused' : 'blocked';
         room.goal.note = err.message;
@@ -1524,6 +1552,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (turn.goalId && room.goal?.id === turn.goalId) { room.goal.inFlight = false; storage.save(); }
       if (turn.researchId && room.research?.id === turn.researchId) { room.research.inFlight = false; storage.save(); }
       if (syncTaskAfterTurn(storage.data, room)) { storage.save(); pushState(); }
+      if (turn.featureRun) featureExecution.settled(turn, featureOutcome);
       res?.removeListener('close', cancel);
       wakeGoal(room);
     }
@@ -2040,6 +2069,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             else delete folder.brief;
           }
         } else {
+          discovery.cancel(folder.id);
           deleteFolder(storage.data, folder.id);
         }
         storage.save();
@@ -2093,12 +2123,77 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         pushState();
         return respond(res, folderFeaturesMatch ? 201 : 200, { ...result, state: publicState() });
       }
+      // Discovery: the owner chooses sources and starts or schedules scans. Scans can only file proposals
+      // and attach evidence; merging a suggested duplicate is the owner's decision.
+      const discoverySettingsMatch = pathname.match(/^\/api\/folders\/([\w-]+)\/discovery$/);
+      const discoveryRunMatch = pathname.match(/^\/api\/folders\/([\w-]+)\/discovery\/(runs|cancel)$/);
+      const featureDuplicateMatch = pathname.match(/^\/api\/features\/([\w-]+)\/duplicate$/);
+      if ((req.method === 'PUT' && discoverySettingsMatch) || (req.method === 'POST' && (discoveryRunMatch || featureDuplicateMatch))) {
+        const payload = await readBody(req);
+        try {
+          if (discoverySettingsMatch) {
+            const { revision, ...input } = payload || {};
+            const settings = updateDiscoverySettings(storage.data, discoverySettingsMatch[1], input, { revision });
+            storage.save();
+            pushState();
+            return respond(res, 200, { settings, state: publicState() });
+          }
+          if (discoveryRunMatch?.[2] === 'runs') {
+            const { run } = discovery.start(discoveryRunMatch[1], { trigger: 'owner' });
+            return respond(res, 202, { run, state: publicState() });
+          }
+          if (discoveryRunMatch) {
+            if (!(storage.data.folders || []).some(folder => folder.id === discoveryRunMatch[1])) return respond(res, 404, { error: 'Folder not found' });
+            return respond(res, 200, { cancelled: discovery.cancel(discoveryRunMatch[1]), state: publicState() });
+          }
+          const result = resolveDuplicate(storage.data, featureDuplicateMatch[1], payload || {});
+          if (!result) return respond(res, 404, { error: 'Feature not found' });
+          storage.save();
+          pushState();
+          return respond(res, 200, { ...result, state: publicState() });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
+      // Feature execution: the owner binds the repository and agent, pauses or runs it, answers the
+      // planner's questions, and confirms the implemented commit. Agents never reach these routes.
+      const executionMatch = pathname.match(/^\/api\/folders\/([\w-]+)\/execution(\/run)?$/);
+      const featureRunMatch = pathname.match(/^\/api\/features\/([\w-]+)\/execution\/(answer|retry|restart|ready)$/);
+      if ((req.method === 'PUT' && executionMatch && !executionMatch[2]) || (req.method === 'POST' && (executionMatch?.[2] || featureRunMatch))) {
+        const payload = await readBody(req);
+        try {
+          if (executionMatch && !executionMatch[2]) {
+            const { revision, ...input } = payload || {};
+            const settings = updateExecutionSettings(storage.data, executionMatch[1], input, { revision });
+            storage.save();
+            pushState();
+            if (settings.enabled && !settings.pause) void featureExecution.advance(executionMatch[1]).catch(() => {});
+            return respond(res, 200, { settings, state: publicState() });
+          }
+          if (executionMatch) {
+            if (!(storage.data.folders || []).some(folder => folder.id === executionMatch[1])) return respond(res, 404, { error: 'Folder not found' });
+            const result = await featureExecution.advance(executionMatch[1], { owner: true });
+            return respond(res, 200, { result, state: publicState() });
+          }
+          const [, featureId, action] = featureRunMatch;
+          const act = { answer: featureExecution.answer, retry: featureExecution.retry, restart: featureExecution.restart, ready: featureExecution.markReady }[action];
+          const feature = act(featureId, payload || {});
+          return respond(res, 200, { feature, state: publicState() });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
       const taskDispatchMatch = pathname.match(/^\/api\/tasks\/([\w-]+)\/dispatch$/);
       if (req.method === 'POST' && taskDispatchMatch) {
         const task = (storage.data.projectTasks || []).find(item => item.id === taskDispatchMatch[1]);
         if (!task) return respond(res, 404, { error: 'Task not found' });
         if (task.conversationId && runningRooms.has(task.conversationId)) {
           return respond(res, 409, { error: 'This task already has a running chat.' });
+        }
+        if (featureExecution.ownsTask(task.id)) {
+          return respond(res, 409, { error: 'Automatic execution runs this task as part of its feature. Pause execution to work on it yourself.' });
         }
         const blockers = unresolvedBlockers(storage.data.projectTasks || [], task);
         if (blockers.length > 0) {
@@ -3229,15 +3324,22 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       wakeGoal(room);
     }
-    scheduleTimer = setInterval(() => dispatchDueLoops(storage.data.conversations, {
-      now: Date.now(), busy: room => !canRunScheduledTask(room),
-      save: () => storage.save(),
-      start: startScheduledTask,
-    }), 1000);
+    // Reconcile feature turns that were in flight when the runtime stopped, before anything dispatches.
+    void featureExecution.recover();
+    scheduleTimer = setInterval(() => {
+      dispatchDueLoops(storage.data.conversations, {
+        now: Date.now(), busy: room => !canRunScheduledTask(room),
+        save: () => storage.save(),
+        start: startScheduledTask,
+      });
+      discovery.dispatchDue(Date.now());
+      featureExecution.dispatchDue();
+    }, 1000);
     scheduleTimer.unref();
   });
   const originalClose = server.close.bind(server);
   server.close = callback => {
+    featureExecution.close();
     stopGoalTimers();
     const mobileStopped = Promise.all([mobile.stop(), team.stop({ forget: false })]);
     clearInterval(scheduleTimer);
@@ -3248,8 +3350,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   };
   server.avatars = avatars;
   server.terminals = terminals;
-  server.cancelRuns = () => { terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
-  server.once('close', () => { terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.cancelRuns = () => { featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.once('close', () => { featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

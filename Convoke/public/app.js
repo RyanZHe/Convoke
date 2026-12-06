@@ -31,7 +31,7 @@ import { installRemoteMachines, remoteLabel } from './remote-machines.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
-import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals } from './features.js';
+import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals, discoveryFor, discoveryFormValues, discoveryPayload, executionFor, executionFormValues, executionPayload, executionRuntimes } from './features.js';
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
@@ -4260,6 +4260,12 @@ function dismissAllAttention() {
 
 function openConversationFromInbox(item, { openDiff = false, continueDiscuss = false } = {}) {
   try { $('attentionInbox')?.hidePopover(); } catch {}
+  // Feature runs open where the owner can act on them: the feature, or the roadmap's execution card.
+  if (item?.folderId && ['feature_question', 'feature_blocked', 'feature_paused'].includes(item.kind)) {
+    if (!state?.folders?.some(folder => folder.id === item.folderId)) return;
+    openWorkbench(item.folderId, item.featureId ? 'feature' : 'roadmap', item.featureId || null);
+    return;
+  }
   if (!item?.conversationId || !state?.conversations?.some(c => c.id === item.conversationId)) return;
   setRoom(item.conversationId);
   if (item.kind === 'team_message') dismissAttentionKey(item.key);
@@ -4369,7 +4375,8 @@ function renderAttentionInboxList() {
           diffBtn.onclick = () => openConversationFromInbox(item, { openDiff: true });
         }
         if (!item.terminalId) {
-          const openBtn = child(actions, 'button', 'secondary-button attention-open-btn', 'Open');
+          const openLabel = item.kind === 'feature_question' ? 'Answer' : item.kind === 'feature_blocked' ? 'Open feature' : item.kind === 'feature_paused' ? 'Open roadmap' : 'Open';
+          const openBtn = child(actions, 'button', item.kind === 'feature_question' ? 'approval-allow attention-open-btn' : 'secondary-button attention-open-btn', openLabel);
           openBtn.type = 'button';
           openBtn.onclick = () => openConversationFromInbox(item);
         }
@@ -6294,6 +6301,12 @@ let featureInboxFilter = 'proposed';
 let composingFeatureFolderId = null;
 let editingFeatureId = null;
 let featureDraft = null;
+// Discovery settings form: which folder has it open, and its unsaved values.
+let discoverySettingsFolderId = null;
+let discoveryDraft = null;
+// Execution settings form on the Roadmap: which folder has it open, and its unsaved values.
+let executionSettingsFolderId = null;
+let executionDraft = null;
 
 function syncTasksViewToggle() {
   $('tasksPage')?.classList.toggle('is-board', tasksViewMode === 'board');
@@ -6994,7 +7007,173 @@ function featureCallbacks(folderId) {
         toast(error.message, { tone: 'error' });
       }
     },
+    resolveDuplicate: (feature, action, target) => {
+      const send = async () => {
+        try {
+          await request(`/api/features/${encodeURIComponent(feature.id)}/duplicate`, { method: 'POST', body: JSON.stringify({ action, revision: feature.revision }) });
+          toast(action === 'merge' ? `Merged into “${target.title}”` : 'Kept as a separate proposal',
+            action === 'merge' ? { actionLabel: 'Open', onAction: () => openWorkbench(folderId, 'feature', target.id) } : {});
+          refresh();
+        } catch (error) {
+          if (error.stale) reloadAfterConflict('This proposal changed in another window. Reload to see the latest version.');
+          else toast(error.message, { tone: 'error' });
+        }
+      };
+      if (action !== 'merge') return void send();
+      confirmAction(`Merge “${feature.title}” into “${target.title}”?`,
+        `Its evidence is added to “${target.title}”, and this proposal moves to Declined as merged. Reopen it later to make it independent again.`,
+        false, () => void send(), { confirmLabel: 'Merge' });
+    },
+    toggleDiscoverySettings: open => {
+      const settings = discoveryFor(state, folderId);
+      discoverySettingsFolderId = open ? folderId : null;
+      discoveryDraft = open ? { folderId, values: discoveryFormValues(settings, folderRepositoryPaths(state, folderId)), baseRevision: settings.revision } : null;
+      refresh();
+    },
+    discoveryDraftChanged: values => { if (discoveryDraft) discoveryDraft.values = values; },
+    saveDiscovery: async values => {
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/discovery`, { method: 'PUT', body: JSON.stringify(discoveryPayload(values, discoveryDraft?.baseRevision ?? discoveryFor(state, folderId).revision)) });
+        discoverySettingsFolderId = null;
+        discoveryDraft = null;
+        toast('Discovery settings saved');
+        refresh();
+      } catch (error) {
+        if (error.stale) {
+          discoverySettingsFolderId = null;
+          discoveryDraft = null;
+          reloadAfterConflict('Discovery settings changed in another window. Reload to see them, then change them again.');
+        } else toast(error.message, { tone: 'error' });
+      }
+    },
+    runDiscovery: async () => {
+      const settings = discoveryFor(state, folderId);
+      if (!settings.sources?.chats && !settings.sources?.file) {
+        toast('Choose what agents may read first.');
+        if (discoverySettingsFolderId !== folderId) featureCallbacks(folderId).toggleDiscoverySettings(true);
+        return;
+      }
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/discovery/runs`, { method: 'POST', body: '{}' });
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    cancelDiscovery: async () => {
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/discovery/cancel`, { method: 'POST', body: '{}' });
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    toggleExecutionSettings: open => {
+      const settings = executionFor(state, folderId);
+      executionSettingsFolderId = open ? folderId : null;
+      executionDraft = open ? { folderId, values: executionFormValues(settings, folderRepositoryPaths(state, folderId), workbenchExecutionRuntimes()), baseRevision: settings.revision } : null;
+      refresh();
+    },
+    executionDraftChanged: values => { if (executionDraft) executionDraft.values = values; },
+    saveExecution: async values => {
+      const settings = executionFor(state, folderId);
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/execution`, { method: 'PUT', body: JSON.stringify(executionPayload(values, executionDraft?.baseRevision ?? settings.revision)) });
+        executionSettingsFolderId = null;
+        executionDraft = null;
+        toast(settings.enabled ? 'Execution settings saved' : 'Automatic execution is on');
+        refresh();
+      } catch (error) {
+        if (error.stale) {
+          executionSettingsFolderId = null;
+          executionDraft = null;
+          reloadAfterConflict('Execution settings changed in another window. Reload to see them, then change them again.');
+        } else toast(error.message, { tone: 'error' });
+      }
+    },
+    setExecutionEnabled: enabled => {
+      const send = async () => {
+        try {
+          await request(`/api/folders/${encodeURIComponent(folderId)}/execution`, { method: 'PUT', body: JSON.stringify({ revision: executionFor(state, folderId).revision, enabled }) });
+          executionSettingsFolderId = null;
+          executionDraft = null;
+          toast(enabled ? 'Automatic execution is on' : 'Automatic execution is off');
+          refresh();
+        } catch (error) {
+          if (error.stale) reloadAfterConflict('Execution settings changed in another window. Reload to see them.');
+          else toast(error.message, { tone: 'error' });
+        }
+      };
+      if (enabled) return void send();
+      confirmAction('Turn off automatic execution?', 'No new steps start. A step already running finishes, and the active feature keeps its progress until you turn execution back on.', false, () => void send(), { confirmLabel: 'Turn off' });
+    },
+    setExecutionPaused: async paused => {
+      try {
+        await request(`/api/folders/${encodeURIComponent(folderId)}/execution`, { method: 'PUT', body: JSON.stringify({ revision: executionFor(state, folderId).revision, paused }) });
+        toast(paused ? 'Paused. A step already running will finish.' : 'Resumed');
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict('Execution settings changed in another window. Reload to see them.');
+        else toast(error.message, { tone: 'error' });
+      }
+    },
+    runExecution: async () => {
+      try {
+        const { result } = await request(`/api/folders/${encodeURIComponent(folderId)}/execution/run`, { method: 'POST', body: '{}' });
+        const message = { idle: 'No approved feature is waiting.', paused: 'Execution is paused.', off: 'Automatic execution is off.', running: 'Started the next step.', failed: `That step failed: ${result.error || 'see the feature for details'}` }[result.status];
+        if (message) toast(message, result.status === 'failed' ? { tone: 'error' } : {});
+        refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      }
+    },
+    answerQuestion: async (feature, question, answer) => {
+      try {
+        await request(`/api/features/${encodeURIComponent(feature.id)}/execution/answer`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId, questionId: question.id, answer }) });
+        toast('Answer sent to the planner');
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict(error.message);
+        else toast(error.message, { tone: 'error' });
+      }
+    },
+    retryExecution: async feature => {
+      try {
+        await request(`/api/features/${encodeURIComponent(feature.id)}/execution/retry`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId }) });
+        toast('Retrying');
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict(error.message);
+        else toast(error.message, { tone: 'error' });
+      }
+    },
+    restartExecution: feature => {
+      confirmAction(`Start “${feature.title}” over?`, 'The current run stops. Its worktree, branch, and tasks stay for reference, and the feature is planned again from its approved scope when it is next on the roadmap.', false, async () => {
+        try {
+          await request(`/api/features/${encodeURIComponent(feature.id)}/execution/restart`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId }) });
+          toast('Starting over');
+          refresh();
+        } catch (error) {
+          if (error.stale) reloadAfterConflict(error.message);
+          else toast(error.message, { tone: 'error' });
+        }
+      }, { confirmLabel: 'Start over' });
+    },
+    markReady: async feature => {
+      try {
+        await request(`/api/features/${encodeURIComponent(feature.id)}/execution/ready`, { method: 'POST', body: JSON.stringify({ runId: feature.execution.runId, commit: feature.execution.candidateCommit }) });
+        toast(`“${feature.title}” is ready for delivery`);
+        refresh();
+      } catch (error) {
+        if (error.stale) reloadAfterConflict(error.message);
+        else toast(error.message, { tone: 'error' });
+      }
+    },
   };
+}
+
+function workbenchExecutionRuntimes() {
+  return executionRuntimes(chatRuntimes, state?.capabilities?.projectRuntimeIds || [], chatRuntimeNames);
 }
 
 function renderFeatureWorkbench(folder, view, featureId) {
@@ -7014,6 +7193,10 @@ function renderFeatureWorkbench(folder, view, featureId) {
   const draftKey = composing && view === 'proposals' ? `new:${folder.id}` : editing ? `edit:${feature.id}` : null;
   const draft = draftKey && featureDraft?.key === draftKey ? featureDraft.values : null;
   const folderChats = workbenchFolderChats(folder.id);
+  const discoveryOpen = view === 'proposals' && discoverySettingsFolderId === folder.id;
+  const discoveryState = discoveryFor(state, folder.id);
+  const executionOpen = view === 'roadmap' && executionSettingsFolderId === folder.id;
+  const executionRunners = view === 'roadmap' ? workbenchExecutionRuntimes() : [];
   const key = JSON.stringify({
     view,
     featureId,
@@ -7021,9 +7204,13 @@ function renderFeatureWorkbench(folder, view, featureId) {
     filter: featureInboxFilter,
     composing,
     editing,
+    discoveryOpen,
+    discovery: view === 'proposals' ? [discoveryState.revision, discoveryState.schedule, discoveryState.runs?.[0] || null, folder.brief || '', chatRuntimes.filter(runtime => runtime.enabled).map(runtime => runtime.id)] : null,
+    executionOpen,
+    execution: view === 'roadmap' ? [executionFor(state, folder.id), executionRunners.map(runtime => runtime.id)] : null,
     roadmap: state.featureRoadmaps?.[folder.id] || null,
-    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision]),
-    tasks: (state.projectTasks || []).filter(task => task.folderId === folder.id && task.featureId).map(task => [task.id, task.status, task.title, task.featureId]),
+    features: folderFeatures(state, folder.id).map(item => [item.id, item.revision, item.stage, item.execution?.status, item.execution?.updatedAt, Boolean(item.execution?.turn)]),
+    tasks: (state.projectTasks || []).filter(task => task.folderId === folder.id && task.featureId).map(task => [task.id, task.status, task.title, task.featureId, task.commit]),
     chats: folderChats.map(chat => [chat.id, chat.title]),
   });
   const body = $('tasksPageBody');
@@ -7032,8 +7219,20 @@ function renderFeatureWorkbench(folder, view, featureId) {
 
   const callbacks = featureCallbacks(folder.id);
   const repositories = folderRepositoryPaths(state, folder.id);
-  if (view === 'proposals') renderProposalInbox(body, { state, folder, filter: featureInboxFilter, composing, draft, folderChats, repositories, callbacks });
-  else if (view === 'roadmap') renderRoadmap(body, { state, folder, callbacks });
+  const discovery = {
+    open: discoveryOpen,
+    draft: discoveryOpen && discoveryDraft?.folderId === folder.id ? discoveryDraft.values : null,
+    runtimes: chatRuntimes.filter(runtime => runtime.enabled).map(runtime => ({ id: runtime.id, name: chatRuntimeNames[runtime.id] || runtime.name || runtime.id })),
+  };
+  if (view === 'proposals') renderProposalInbox(body, { state, folder, filter: featureInboxFilter, composing, draft, folderChats, repositories, discovery, callbacks });
+  else if (view === 'roadmap') {
+    renderRoadmap(body, { state, folder, callbacks, execution: {
+      open: executionOpen,
+      draft: executionOpen && executionDraft?.folderId === folder.id ? executionDraft.values : null,
+      repositories,
+      runtimes: executionRunners,
+    } });
+  }
   else renderFeatureDetail(body, { state, folder, feature, editing, draft, folderChats, repositories, callbacks });
 }
 

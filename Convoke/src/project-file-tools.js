@@ -39,6 +39,12 @@ function readText(filename, stat) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
 }
 
+/** Reads a UTF-8 text file (at most 1 MiB) inside a project, refusing links, special files, and Git metadata. */
+export function readProjectText(root, relativePath) {
+  const { filename, stat } = projectEntry(root, relativePath, false);
+  return readText(filename, stat);
+}
+
 export function createProjectFileTools(project, { onApproval, onChange, signal } = {}) {
   const edit = canEditProject(project);
   return Object.fromEntries(Object.entries(PROJECT_TOOLS).filter(([name]) => edit || name === 'project_list' || name === 'project_read').map(([name, [description, required]]) => {

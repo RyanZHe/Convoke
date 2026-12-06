@@ -961,6 +961,23 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (titles().join('|') !== 'Resume unfinished work|Show test progress') throw new Error('Roadmap order is wrong: ' + titles().join(', '));
       body().querySelector('[aria-label="Move Resume unfinished work down"]').click();
       await waitFor(() => titles()[0] === 'Show test progress', 'Roadmap did not reorder');
+      const nextRow = body().querySelector('.roadmap-row.is-next .feature-title-link');
+      if (nextRow?.textContent !== 'Show test progress' || !nextRow.closest('.roadmap-row').textContent.includes('Next')) throw new Error('Roadmap does not mark the next feature');
+
+      // Execution starts off. Its settings explain what the agent may do and need a repository first; Cancel leaves nothing saved.
+      const executionPanel = await waitFor(() => body().querySelector('.execution-panel'), 'Execution panel missing');
+      if (!executionPanel.textContent.includes('Automatic execution') || !executionPanel.textContent.includes('Off.')) throw new Error('Execution panel does not say it is off');
+      buttonNamed(executionPanel, 'Set up').click();
+      const executionForm = await waitFor(() => body().querySelector('.execution-settings'), 'Execution settings did not open');
+      const executionRepo = executionForm.querySelector('.execution-repo-field select');
+      if (!executionRepo || executionRepo.value !== '' || !executionRepo.options[0]?.textContent.includes('Attach a repository')) throw new Error('Execution settings offered a repository the folder does not have');
+      if (!buttonNamed(executionForm, 'Save and turn on')?.disabled) throw new Error('Execution could be turned on without a repository');
+      for (const text of ['Agent', 'Attempts per step', 'never pushes, merges']) {
+        if (!executionForm.textContent.includes(text)) throw new Error('Execution settings are missing: ' + text);
+      }
+      buttonNamed(executionForm, 'Cancel').click();
+      await waitFor(() => !body().querySelector('.execution-settings') && buttonNamed(body().querySelector('.execution-panel'), 'Set up'), 'Execution settings did not close');
+      if ((await send('/api/state', 'GET')).featureExecution?.[folder.id]) throw new Error('Cancelling execution setup saved settings');
 
       // Feature Detail shows the agreed scope and its history.
       [...body().querySelectorAll('.roadmap-row .feature-title-link')].find(item => item.textContent === 'Resume unfinished work').click();
@@ -972,11 +989,22 @@ Also \(x_i^2\) and \[y = x + 1\].
       const state = await send('/api/state', 'GET');
       const deferred = state.features.find(item => item.title === 'Export history');
       if (deferred.decision !== 'deferred' || deferred.history.at(-1).note !== 'After the next release') throw new Error('Deferral reason was not recorded');
+
+      // Discovery: with no sources chosen, the scan button opens the settings instead of starting a scan.
+      byId('workbenchTabProposals').click();
+      const panel = await waitFor(() => body().querySelector('.discovery-panel'), 'Discovery panel missing');
+      buttonNamed(panel, 'Discover opportunities').click();
+      const discoveryForm = await waitFor(() => body().querySelector('.discovery-settings'), 'Discovery settings did not open');
+      [...discoveryForm.querySelectorAll('.discovery-check')].find(item => item.textContent.includes('this folder’s chats')).querySelector('input').click();
+      discoveryForm.requestSubmit();
+      await waitFor(() => !body().querySelector('.discovery-settings') && body().querySelector('.discovery-panel')?.textContent.includes('Agents read your messages'), 'Discovery settings were not saved');
+      const discovery = (await send('/api/state', 'GET')).featureDiscovery[folder.id];
+      if (!discovery?.sources.chats || discovery.revision !== 1 || discovery.runs.length) throw new Error('Discovery settings are wrong: ' + JSON.stringify(discovery));
       location.hash = '#chat';
       await send('/api/folders/' + folder.id, 'DELETE');
       await waitFor(() => !document.querySelector('[data-folder-id="' + folder.id + '"]'), 'Feature folder did not disappear');
     })()`);
-    console.log('Proposal Inbox, deferral, roadmap ordering, and feature detail passed');
+    console.log('Proposal Inbox, deferral, roadmap ordering, execution setup, feature detail, and discovery settings passed');
     const status = await window.webContents.executeJavaScript(`(async () => { try {
       document.getElementById('openStatus').click();
       const deadline = Date.now() + 15000;
@@ -1142,8 +1170,10 @@ Also \(x_i^2\) and \[y = x + 1\].
       await waitFor(() => document.querySelectorAll('.runtime-model input').length === 7, 'Chat model settings missing');
       const googleSetup = document.querySelector('[data-runtime="antigravity"] .antigravity-setup');
       if (!googleSetup || !googleSetup.textContent.includes('Install or update ACP runtime')) throw new Error('Antigravity setup controls missing');
-      const connectionChoices = document.querySelectorAll('[name="transport"]');
-      if (connectionChoices.length !== 3 || [...connectionChoices].some(select => select.value !== 'native' || ![...select.options].some(option => option.value === 'cli'))) throw new Error('Native/CLI connection choices missing');
+      // Every provider with a native integration offers CLI compatibility as an alternative.
+      const connectionChoices = [...document.querySelectorAll('[name="transport"]')].map(select => ({ runtime: select.closest('[data-runtime]')?.dataset.runtime, value: select.value, cli: [...select.options].some(option => option.value === 'cli') }));
+      const nativeRuntimes = ['claude', 'codex', 'cursor-agent', 'opencode-go', 'opencode-zen', 'openrouter'];
+      if (connectionChoices.map(choice => choice.runtime).sort().join() !== nativeRuntimes.join() || connectionChoices.some(choice => choice.value !== 'native' || !choice.cli)) throw new Error('Native/CLI connection choices missing: ' + JSON.stringify(connectionChoices));
       if (document.querySelectorAll('.provider-account').length !== 2) throw new Error('Native Codex/Cursor account controls missing');
       const cursorAccount = await fetch('/api/cursor/status').then(response => response.json());
       if (!['logged-out', 'logged-in', 'environment'].includes(cursorAccount.status)) throw new Error('Bundled Cursor SDK could not check authentication');
