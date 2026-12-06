@@ -71,8 +71,8 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     else if (mode.value !== 'multi' && !roomSelect.value) status = 'Choose a conversation that supports this access level.';
     else if (mode.value === 'monitor') status = 'The phone can see run status and approval alerts.';
     else if (mode.value === 'control') status = https ? 'The phone can reply and answer project approvals until sharing ends.' : 'Select Tailscale HTTPS (or configure TLS) before enabling project replies and approvals.';
-    else if (mode.value === 'multi') status = 'The phone can switch between Ask chats and start new ones (tools disabled).';
-    else status = 'Phone messages use native Claude or Cursor with tools disabled.';
+    else if (mode.value === 'multi') status = https ? 'The phone can open every chat and project, start new ones, use all enabled agents with Ask, Compare and Synthesize, and answer approvals.' : 'The phone can switch between Ask chats and start new ones (tools disabled). Use Tailscale HTTPS for projects, every agent, Compare and Synthesize.';
+    else status = https ? 'The phone can continue this chat with any enabled agent, Compare and Synthesize.' : 'Phone messages use native Claude or Cursor with tools disabled.';
     el('phoneStatus').textContent = status;
   }
 
@@ -98,7 +98,7 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
     syncTransportUi();
     if (data.active) {
       const name = rooms().find(r => r.id === data.conversationId)?.title || 'Conversation';
-      const target = data.multi ? 'Ask chats' : '“' + name + '”';
+      const target = data.multi ? (data.full ? 'your chats and projects' : 'Ask chats') : '“' + name + '”';
       const network = data.transport === 'tailscale' ? 'On Tailscale' : 'On the same Wi-Fi';
       let status;
       if (data.paired) status = 'Phone paired to ' + target + '.';

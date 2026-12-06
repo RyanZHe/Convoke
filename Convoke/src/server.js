@@ -50,7 +50,7 @@ import { inspectRemoteFolder, probeMachine, REMOTE_AGENTS, remoteGitDiff, remote
 import { discoverPlugins, EXAMPLE_PLUGINS, injectBridge, installExample, PLUGIN_PERMISSIONS, pluginFrameCsp, pluginStatus, pluginsRoot, publicPlugin, readPluginFile, updatePluginStorage } from './plugins.js';
 import { createMobileLan, lanAddresses } from './mobile-lan.js';
 import { cleanName, createInvite, createTeamServer, publicInvite, publicMember, roomAccess, teamData, teamInterfaces, teamRole } from './team.js';
-import { mobileAgents, mobileChatRoom, mobileMultiSnapshot, mobileProjectRoom, mobileProjectSnapshot, mobileRegenerationTarget, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
+import { MOBILE_MODES, mobileAgents, mobileChatRoom, mobileMultiSnapshot, mobileProjectKey, mobileProjectRoom, mobileProjectSnapshot, mobileRegenerationTarget, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from './runtimes.js';
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
@@ -778,39 +778,55 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const operations = new Map();
   const runControllers = new Map();
   let mobileRevision = 0;
-  // The agents a phone may choose, refreshed whenever phone sharing detects runtimes.
-  let mobileAgentChoices = [];
-  const mobileFailure = (statusCode, message) => Object.assign(new Error(message), { statusCode });
+  // The runtimes phone sharing last detected; the snapshot lists the agents a phone may choose.
+  let mobileRuntimeList = [];
+  // `expose` lets the phone show why the PC refused a request.
+  const mobileFailure = (statusCode, message) => Object.assign(new Error(message), { statusCode, expose: true });
   const mobile = createMobileLanImpl({
     env,
     ...(tailscaleImpl ? { tailscale: tailscaleImpl } : {}),
-    snapshot: (id, scope, opts) => scope ? mobileProjectSnapshot(storage.data, id, scope, operations.get(id), runningRooms.has(id))
-      : opts?.multi ? mobileMultiSnapshot(storage.data, id, operations, runningRooms, { agents: mobileAgentChoices })
-      : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id), { agents: mobileAgentChoices }),
+    snapshot: (id, scope, opts = {}) => {
+      if (scope) return mobileProjectSnapshot(storage.data, id, scope, operations.get(id), runningRooms.has(id));
+      const options = { agents: mobileAgents(mobileRuntimeList, { full: opts.full }), full: Boolean(opts.full) };
+      return opts.multi ? mobileMultiSnapshot(storage.data, id, operations, runningRooms, options)
+        : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id), options);
+    },
     send: sendMobileMessage,
-    regenerate: regenerateMobileReply,
-    cancel(id, scope) {
-      const room = scope ? mobileProjectRoom(storage.data, id, scope.projectPath) : mobileChatRoom(storage.data, id);
+    regenerate: (id, isActive, opts = {}) => opts.full ? regenerateFullMobileReply(id, isActive, opts) : regenerateMobileReply(id, isActive, opts),
+    synthesize: synthesizeMobileCompare,
+    cancel(id, scope, opts = {}) {
+      const room = scope ? mobileProjectRoom(storage.data, id, scope.projectPath) : mobileChatRoom(storage.data, id, { full: opts.full });
       if (closing || !room) throw mobileFailure(409, 'This chat is unavailable.');
       return { stopped: stopRoom(room) };
     },
-    async selectVersion(id, originalId, versionId) {
-      const room = mobileChatRoom(storage.data, id);
+    async selectVersion(id, originalId, versionId, opts = {}) {
+      const room = mobileChatRoom(storage.data, id, { full: opts.full });
       if (closing || !room) throw mobileFailure(409, 'This chat is unavailable.');
       if (runningRooms.has(room.id)) throw mobileFailure(409, 'Wait for the running reply before switching versions.');
       if (!await switchResponseVersion(room, originalId, versionId)) throw mobileFailure(404, 'Response version not found.');
     },
-    createConversation(title, isActive) {
+    createConversation(title, isActive, opts = {}) {
       if (closing || !isActive()) throw Object.assign(new Error('Phone sharing ended.'), { statusCode: 403 });
-      const room = newConversation(storage.data, title || 'New chat');
+      // A new project chat copies the folder and permissions of that project's latest chat.
+      let source = null;
+      let project = null;
+      if (opts.project) {
+        source = storage.data.conversations.findLast(item => opts.full && item.project?.path && mobileProjectKey(item.project.path) === opts.project && mobileChatRoom(storage.data, item.id, { full: true }));
+        if (!source) throw mobileFailure(404, 'This project is no longer available.');
+        try { project = validateProject(source.project); }
+        catch (error) { throw mobileFailure(409, error.message); }
+      }
+      const room = newConversation(storage.data, title || 'New chat', { autoTitle: !title, folderId: source?.folderId || null });
       room.autoTitle = !title;
+      if (project) room.project = project;
       storage.save();
       pushState();
       return { id: room.id, title: room.title };
     },
-    approve(id, approvalId, optionId, scope) {
+    approve(id, approvalId, optionId, scope, opts = {}) {
       const entry = pendingApprovals.get(approvalId);
-      if (closing || !mobileProjectRoom(storage.data, id, scope.projectPath) || entry?.conversationId !== id || !entry.optionIds.includes(optionId)) {
+      const room = scope ? mobileProjectRoom(storage.data, id, scope.projectPath) : opts.full && mobileChatRoom(storage.data, id, { full: true });
+      if (closing || !room || entry?.conversationId !== id || !entry.optionIds.includes(optionId)) {
         throw Object.assign(new Error('This approval is no longer available.'), { statusCode: 409 });
       }
       entry.settle(optionId);
@@ -861,8 +877,103 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   }
   async function detectMobileRuntimes() {
     const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-    mobileAgentChoices = mobileAgents(runtimes);
+    mobileRuntimeList = runtimes;
     return runtimes;
+  }
+  // Full phone sharing (HTTPS) sends turns the way the desktop composer does. The phone picks
+  // the mode and agents; models and thinking levels follow the room's previous turns.
+  function mobileRequestOptions(room, runtimes, { mode = 'ask', runtimeId, compareRuntimeIds } = {}) {
+    if (!MOBILE_MODES.includes(mode)) throw mobileFailure(400, 'Choose Ask, Compare, or Synthesize.');
+    if (room?.isolatedAgent && mode !== 'ask') throw mobileFailure(409, 'This isolated agent chat uses Ask in its own worktree.');
+    const agents = mobileAgents(runtimes, { full: true });
+    const previous = room && storage.data.messages.findLast(message => message.conversationId === room.id && message.senderId === 'you' && message.requestOptions)?.requestOptions;
+    const base = { mode, webSearch: false, ...(room?.isolatedAgent ? { worktrees: true, isolated: true } : {}) };
+    if (mode === 'ask') {
+      const eligible = room?.project ? agents.filter(agent => agent.project) : agents;
+      const lastAgent = room && storage.data.messages.findLast(message => message.conversationId === room.id && message.runtimeId && message.kind === 'message')?.runtimeId;
+      const agent = runtimeId ? eligible.find(item => item.id === runtimeId) : eligible.find(item => item.id === lastAgent) || eligible[0];
+      if (!agent) {
+        const named = agents.find(item => item.id === runtimeId);
+        throw mobileFailure(409, named ? `${named.name} cannot work in a project folder. Choose another agent.` : room?.project ? 'Enable a project-capable agent in Settings.' : 'Enable an agent in Settings.');
+      }
+      // Keep the model and thinking level the room last used with this agent.
+      const same = previous?.mode === 'ask' && previous.runtimeId === agent.id;
+      return { ...base, runtimeId: agent.id, model: same ? previous.model || '' : '', effort: same ? previous.effort || '' : '' };
+    }
+    if (agents.length < 2) throw mobileFailure(409, 'Compare and Synthesize need at least two enabled agents.');
+    if (mode === 'fusion') return { ...base, runtimeId: 'auto', model: '', effort: '' };
+    const ids = compareRuntimeIds ?? agents.map(agent => agent.id);
+    if (!Array.isArray(ids) || ids.length < 2 || new Set(ids).size !== ids.length) throw mobileFailure(400, 'Choose at least two different agents to compare.');
+    const missing = ids.find(id => !agents.some(agent => agent.id === id));
+    if (missing) throw mobileFailure(409, `${missing} is not enabled on the PC.`);
+    const lastCompare = room && storage.data.messages.findLast(message => message.conversationId === room.id && message.senderId === 'you' && message.requestOptions?.mode === 'compare')?.requestOptions;
+    return { ...base, runtimeId: 'auto', model: '', effort: '', compareRuntimeIds: ids, compareModels: agentSettings(lastCompare?.compareModels, ids), compareEfforts: agentSettings(lastCompare?.compareEfforts, ids) };
+  }
+  const multiAgentRun = requestOptions => ({
+    multiAgent: requestOptions.mode === 'compare' || requestOptions.mode === 'discuss',
+    compareRuntimeIds: requestOptions.compareRuntimeIds,
+    compareModels: requestOptions.compareModels || {},
+    compareEfforts: requestOptions.compareEfforts || {},
+  });
+  async function sendFullMobileTurn(id, input, isActive, opts) {
+    const runtimes = await detectMobileRuntimes();
+    if (closing || !isActive()) throw mobileFailure(403, 'Phone sharing ended.');
+    const existing = id ? mobileChatRoom(storage.data, id, { full: true }) : null;
+    if (id && !existing) throw mobileFailure(409, 'This chat is unavailable.');
+    if (existing && !canRunScheduledTask(existing)) throw mobileFailure(409, 'A reply is already running.');
+    const requestOptions = mobileRequestOptions(existing, runtimes, opts);
+    let room = existing;
+    if (!room) {
+      if (!opts.multi) throw mobileFailure(409, 'This chat is unavailable.');
+      room = newConversation(storage.data, 'New chat', { autoTitle: true });
+      room.autoTitle = true;
+    }
+    const turn = addMessage(storage.data, room.id, 'you', input, 'message', { mode: requestOptions.mode, requestOptions, ...(requestOptions.mode === 'compare' ? { compareModels: requestOptions.compareModels } : {}) });
+    if (room.autoTitle && room.title === 'New chat') room.title = titleFromMessage(turn.body);
+    storage.save();
+    void runTurn({ room, turn, body: input, requestOptions, ...multiAgentRun(requestOptions) });
+    return { conversationId: room.id };
+  }
+  // Regenerates the latest prompt with its original mode. An Ask may switch agents.
+  async function regenerateFullMobileReply(id, isActive, opts = {}) {
+    const runtimes = await detectMobileRuntimes();
+    const room = mobileChatRoom(storage.data, id, { full: true });
+    if (closing || !isActive()) throw mobileFailure(403, 'Phone sharing ended.');
+    if (!room) throw mobileFailure(409, 'This chat is unavailable.');
+    if (!canRunScheduledTask(room)) throw mobileFailure(409, 'A reply is already running.');
+    const target = mobileRegenerationTarget(storage.data, room.id);
+    if (!target) throw mobileFailure(409, 'Regenerate this reply on the PC.');
+    const saved = target.prompt.requestOptions || { mode: target.prompt.mode || 'ask', runtimeId: 'auto' };
+    const requestOptions = (saved.mode || 'ask') === 'ask'
+      ? { ...structuredClone(saved), ...mobileRequestOptions(room, runtimes, { mode: 'ask', runtimeId: opts.runtimeId || (saved.runtimeId !== 'auto' ? saved.runtimeId : undefined) }) }
+      : structuredClone(saved);
+    // A response change invalidates provider memory built from the previous transcript.
+    runningRooms.add(room.id);
+    try { await providers.reset(room.id); } finally { runningRooms.delete(room.id); }
+    if (closing || !isActive() || mobileChatRoom(storage.data, room.id, { full: true }) !== room) throw mobileFailure(403, 'Phone sharing ended.');
+    if (!canRunScheduledTask(room)) throw mobileFailure(409, 'A reply is already running.');
+    const turn = addMessage(storage.data, room.id, 'you', target.prompt.body, 'message', {
+      mode: requestOptions.mode, requestOptions, responseVersionOf: target.original.id,
+      ...(requestOptions.mode === 'compare' ? { compareModels: requestOptions.compareModels || {} } : {}),
+    });
+    storage.save();
+    void runTurn({ room, turn, body: turn.body, requestOptions, regeneration: target.original, ...multiAgentRun(requestOptions) });
+  }
+  // Combines a finished Compare into one answer, like the desktop's Synthesize button.
+  async function synthesizeMobileCompare(id, promptId, isActive) {
+    await detectMobileRuntimes();
+    const room = mobileChatRoom(storage.data, id, { full: true });
+    if (closing || !isActive()) throw mobileFailure(403, 'Phone sharing ended.');
+    if (!room) throw mobileFailure(409, 'This chat is unavailable.');
+    if (!canRunScheduledTask(room)) throw mobileFailure(409, 'Wait for the running reply before synthesizing.');
+    const prompt = storage.data.messages.find(message => message.conversationId === room.id && message.id === promptId && message.senderId === 'you' && message.mode === 'compare');
+    if (!prompt) throw mobileFailure(404, 'Comparison prompt not found.');
+    const replies = storage.data.messages.filter(message => message.conversationId === room.id && message.replyToId === prompt.id);
+    if (!replies.some(message => message.kind === 'comparison')) throw mobileFailure(409, 'At least one completed comparison reply is required to synthesize.');
+    if (replies.some(message => message.senderId === 'fusion')) throw mobileFailure(409, 'These answers were already synthesized.');
+    const saved = prompt.requestOptions || {};
+    const requestOptions = { mode: 'fusion', runtimeId: saved.runtimeId || 'auto', model: saved.model || '', effort: saved.effort || '', webSearch: Boolean(saved.webSearch) };
+    void runTurn({ room, turn: prompt, body: prompt.body, requestOptions, synthesizeCompare: true, compareRuntimeIds: saved.compareRuntimeIds, compareModels: {}, compareEfforts: {} });
   }
   async function prepareMobileRoom(id, requestedRuntimeId) {
     const requireRoom = () => {
@@ -930,6 +1041,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   }
   async function sendMobileMessage(id, input, isActive, scope, opts) {
     if (typeof input !== 'string' || !input.trim() || input.length > MAX_MESSAGE_CHARS) throw Object.assign(new Error('Invalid message.'), { statusCode: 400 });
+    if (!scope && opts?.full) return sendFullMobileTurn(id, input, isActive, opts);
     if (scope?.mode === 'control') {
       const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
       const room = mobileProjectRoom(storage.data, id, scope.projectPath);
@@ -1489,10 +1601,16 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           let scope;
           let multi = false;
           let startId = conversationId || null;
+          // HTTPS sharing runs phone turns like the desktop; plain HTTP keeps tool-free Ask chats.
+          const full = transport === 'tailscale' || address === 'tailscale' || env.CONVOKE_MOBILE_TLS_CERT !== undefined || env.CONVOKE_MOBILE_TLS_KEY !== undefined;
           if (mode === 'multi') {
-            await prepareMobileMultiRuntime();
+            if (full) await detectMobileRuntimes();
+            else await prepareMobileMultiRuntime();
             multi = true;
-            startId = startId && mobileChatRoom(storage.data, startId) ? startId : null;
+            startId = startId && mobileChatRoom(storage.data, startId, { full }) ? startId : null;
+          } else if (mode === 'chat' && full) {
+            await detectMobileRuntimes();
+            if (!mobileChatRoom(storage.data, conversationId, { full })) throw new Error('Choose an unarchived chat without a goal, research session, or scheduled loop.');
           } else if (mode === 'chat') {
             await prepareMobileRoom(conversationId);
           } else if (['monitor', 'control'].includes(mode)) {

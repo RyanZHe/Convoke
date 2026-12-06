@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { realpathSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -250,7 +251,7 @@ test('SSE streams incremental reply text, survives reconnect, and revokes immedi
   assert.equal(await stream2.nextEvent(), null);
 });
 
-test('multi-chat mode switches between eligible Ask chats, starts new chats, and works over Tailscale Serve', async t => {
+test('multi-chat mode switches between chats and projects, starts new chats, and works over Tailscale Serve', async t => {
   let localPort = 0;
   let stoppedPort = null;
   const tailscaleImpl = {
@@ -270,8 +271,8 @@ test('multi-chat mode switches between eligible Ask chats, starts new chats, and
     providerAdapters: {
       claude: {
         async sendTurn(options) {
-          options.onActivity({ entries: [{ kind: 'text', text: 'Streaming reply' }] });
-          return { content: 'Reply for ' + options.prompt.split('\n').at(-1), model: 'stub' };
+          options.onActivity({ entries: [{ kind: 'text', text: 'Streaming reply' }], changedFiles: [], truncated: false });
+          return { content: 'Reply for ' + options.prompt.split('\n').at(-1), model: 'stub', sessionId: 'phone-session' };
         },
       },
     },
@@ -319,7 +320,9 @@ test('multi-chat mode switches between eligible Ask chats, starts new chats, and
   const initial = await (await fetch(localBase + '/mobile/state', { headers: auth })).json();
   assert.equal(initial.multi, true);
   assert.equal(initial.conversationId, room.id);
-  assert.deepEqual(initial.conversations.map(c => c.id).sort(), [room.id, second.id].sort());
+  // Over HTTPS, project chats are listed too, by folder name only.
+  assert.deepEqual(initial.conversations.map(c => c.id).sort(), [room.id, second.id, projectRoom.id].sort());
+  assert.equal(initial.conversations.find(c => c.id === projectRoom.id).project.name, 'repo');
   assert.equal(initial.messages[0].text, 'Hello room 1');
 
   // Switch to second eligible Ask chat.
@@ -328,9 +331,12 @@ test('multi-chat mode switches between eligible Ask chats, starts new chats, and
   assert.equal(switched.title, 'Second Ask');
   assert.equal(switched.messages[0].text, 'Hello room 2');
 
-  // Ineligible project room is never exposed; falls back to an eligible Ask chat.
-  const hiddenCheck = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(projectRoom.id)}`, { headers: auth })).json();
-  assert.notEqual(hiddenCheck.conversationId, projectRoom.id);
+  // The project chat opens; the archived chat never does and falls back to an eligible chat.
+  const projectCheck = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(projectRoom.id)}`, { headers: auth })).json();
+  assert.equal(projectCheck.conversationId, projectRoom.id);
+  assert.equal(projectCheck.project.name, 'repo');
+  const hiddenCheck = await (await fetch(`${localBase}/mobile/state?conversationId=${encodeURIComponent(archivedRoom.id)}`, { headers: auth })).json();
+  assert.notEqual(hiddenCheck.conversationId, archivedRoom.id);
 
   // Create a brand new Ask chat from the phone and send a message into it.
   const createdRes = await post('/mobile/conversations', {}, sessionToken);
@@ -351,6 +357,152 @@ test('multi-chat mode switches between eligible Ask chats, starts new chats, and
 
   await desktop('/api/mobile/stop', {});
   assert.equal(stoppedPort, 8443);
+});
+
+test('over HTTPS the phone uses every agent, Compare, Synthesize, project chats and approvals', async t => {
+  let localPort = 0;
+  const served = { dnsName: 'studio.tail1.ts.net', port: 8443, host: 'studio.tail1.ts.net:8443', origin: 'https://studio.tail1.ts.net:8443' };
+  const tailscaleImpl = {
+    detect: async () => ({ installed: true, running: true, httpsReady: true, ...served }),
+    startServe: async ({ localPort: port }) => { localPort = port; return served; },
+    stopServe: async () => {},
+  };
+  const calls = [];
+  const adapter = id => ({
+    async sendTurn(options) {
+      calls.push({ id, prompt: options.prompt, cwd: options.project?.path || null });
+      if (options.prompt.includes('Run the tests') && options.onApproval) {
+        const decision = await options.onApproval({ kind: 'tool', title: 'Run command', detail: 'npm test', options: [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }] });
+        return { content: `${id} ran the tests: ${decision}`, model: `${id}-model`, sessionId: `${id}-session` };
+      }
+      if (/Synthesize the available independent answers/.test(options.systemPrompt)) return { content: `${id} synthesis`, model: `${id}-model` };
+      options.onActivity({ entries: [{ kind: 'text', text: `${id} is writing` }], changedFiles: [], truncated: false });
+      return { content: `${id} answer`, model: `${id}-model`, sessionId: `${id}-session` };
+    },
+    // Synthesize picks each agent's best model from its catalog.
+    listModels: async () => [{ id: id === 'cursor-agent' ? 'grok-4' : `${id}-best` }],
+  });
+  const codex = { id: 'codex', name: 'Codex', transport: 'native', enabled: true, executablePath: 'codex' };
+  const cursor = { id: 'cursor-agent', name: 'Cursor', transport: 'native', enabled: true };
+  const antigravity = { id: 'antigravity', name: 'Antigravity', transport: 'native', enabled: false, executablePath: 'agy' };
+  const folder = realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'convoke-phone-project-')));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const { store, room, desktop } = await fixture(t, {
+    tailscaleImpl,
+    detectRuntimesImpl: async () => ({ runtimes: [native, codex, cursor, antigravity] }),
+    providerAdapters: { claude: adapter('claude'), codex: adapter('codex'), 'cursor-agent': adapter('cursor-agent') },
+  });
+  const projectRoom = newConversation(store.data, 'Fix the build');
+  projectRoom.project = { path: folder, access: 'ask' };
+  const goalRoom = newConversation(store.data, 'Goal chat');
+  goalRoom.goal = { id: 'goal', status: 'paused', objective: 'x' };
+
+  const share = await (await desktop('/api/mobile/start', { address: 'tailscale', transport: 'tailscale', mode: 'multi', conversationId: room.id })).json();
+  assert.equal(share.full, true);
+  const base = `http://127.0.0.1:${localPort}`;
+  const forwarded = { 'X-Forwarded-Host': served.host };
+  const token = new URLSearchParams(new URL(share.pairingUrl).hash.slice(1)).get('token');
+  const pairing = await fetch(base + '/mobile/pair', { method: 'POST', headers: { ...forwarded, Origin: share.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token }) });
+  const { sessionToken } = await pairing.json();
+  const auth = { ...forwarded, Authorization: 'Bearer ' + sessionToken };
+  const post = (route, body) => fetch(base + route, { method: 'POST', headers: { ...auth, Origin: share.origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const state = id => fetch(`${base}/mobile/state?conversationId=${encodeURIComponent(id)}`, { headers: auth }).then(response => response.json());
+  const settled = async id => {
+    let snap;
+    await t.waitFor(async () => { snap = await state(id); assert.equal(snap.busy, false); });
+    return snap;
+  };
+
+  // Every enabled agent is offered; the project chat is listed by name, never by path.
+  const initial = await state(room.id);
+  assert.deepEqual(initial.agents, [
+    { id: 'codex', name: 'Codex', project: true },
+    { id: 'claude', name: 'Claude', project: true },
+    { id: 'cursor-agent', name: 'Cursor', project: true },
+  ]);
+  assert.deepEqual(initial.modes, ['ask', 'compare', 'fusion']);
+  assert.equal(initial.full, true);
+  const listed = initial.conversations.find(item => item.id === projectRoom.id);
+  assert.equal(listed.project.name, path.basename(folder));
+  assert.ok(!initial.conversations.some(item => item.id === goalRoom.id));
+  assert.ok(!JSON.stringify(initial).includes(JSON.stringify(folder).slice(1, -1)));
+
+  // Ask with an agent the tool-free mode never offered.
+  assert.equal((await post('/mobile/messages', { conversationId: room.id, body: 'Hello Codex', mode: 'ask', runtimeId: 'codex' })).status, 202);
+  let snap = await settled(room.id);
+  assert.equal(snap.messages.at(-1).text, 'codex answer');
+  assert.equal(snap.messages.at(-1).agentId, 'codex');
+  assert.equal(snap.agentId, 'codex');
+
+  // Compare: each answer joins its prompt's group, and the prompt can then be synthesized.
+  assert.equal((await post('/mobile/messages', { conversationId: room.id, body: 'Compare this', mode: 'compare', compareRuntimeIds: ['claude', 'cursor-agent'] })).status, 202);
+  snap = await settled(room.id);
+  const comparePrompt = snap.messages.find(message => message.text === 'Compare this');
+  assert.equal(comparePrompt.mode, 'compare');
+  assert.equal(comparePrompt.synthesizable, true);
+  const answers = snap.messages.filter(message => message.group === comparePrompt.id);
+  assert.deepEqual(answers.map(message => message.agentId).sort(), ['claude', 'cursor-agent']);
+  assert.deepEqual(snap.compareIds, ['claude', 'cursor-agent']);
+  assert.equal(snap.mode, 'compare');
+  assert.equal((await post('/mobile/synthesize', { conversationId: room.id, promptId: comparePrompt.id })).status, 202);
+  snap = await settled(room.id);
+  const synthesis = snap.messages.find(message => message.synthesis);
+  assert.match(synthesis.text, /synthesis$/);
+  assert.equal(synthesis.replyTo, comparePrompt.id);
+  assert.equal(snap.messages.find(message => message.id === comparePrompt.id).synthesizable, undefined);
+  assert.equal((await post('/mobile/synthesize', { conversationId: room.id, promptId: comparePrompt.id })).status, 409);
+
+  // Synthesize from the composer runs every enabled agent, then one synthesis.
+  assert.equal((await post('/mobile/messages', { conversationId: room.id, body: 'Synthesize this', mode: 'fusion' })).status, 202);
+  snap = await settled(room.id);
+  const fusionPrompt = snap.messages.find(message => message.text === 'Synthesize this');
+  assert.equal(fusionPrompt.mode, 'fusion');
+  assert.equal(snap.messages.filter(message => message.group === fusionPrompt.id).length, 3);
+  assert.ok(snap.messages.some(message => message.synthesis && message.replyTo === fusionPrompt.id));
+
+  // Requests the PC refuses explain why.
+  const refused = await post('/mobile/messages', { conversationId: room.id, body: 'Hi', mode: 'compare', compareRuntimeIds: ['claude', 'antigravity'] });
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json()).error, /antigravity is not enabled/);
+  assert.equal((await post('/mobile/messages', { conversationId: room.id, body: 'Hi', mode: 'discuss' })).status, 400);
+
+  // A project chat runs in its folder and asks the phone for approval.
+  assert.equal((await post('/mobile/messages', { conversationId: projectRoom.id, body: 'Run the tests', runtimeId: 'claude' })).status, 202);
+  let approval;
+  await t.waitFor(async () => {
+    const live = await state(projectRoom.id);
+    assert.equal(live.approvals.length, 1);
+    approval = live.approvals[0];
+  });
+  assert.equal(approval.title, 'Run command');
+  assert.deepEqual(approval.options, [{ optionId: 'allow', label: 'Allow once', kind: 'allow_once' }, { optionId: 'deny', label: 'Deny', kind: 'reject_once' }]);
+  assert.equal((await post('/mobile/approval', { conversationId: projectRoom.id, id: approval.id, optionId: 'allow' })).status, 200);
+  snap = await settled(projectRoom.id);
+  assert.equal(snap.messages.at(-1).text, 'claude ran the tests: allow');
+  assert.equal(calls.findLast(call => call.id === 'claude' && call.prompt.includes('Run the tests')).cwd, folder);
+  assert.equal(snap.project.name, path.basename(folder));
+
+  // New chats from the phone can open in a project.
+  const created = await (await post('/mobile/conversations', { project: listed.project.key })).json();
+  const createdRoom = store.data.conversations.find(item => item.id === created.conversationId);
+  assert.equal(createdRoom.project.path, folder);
+  assert.equal((await post('/mobile/conversations', { project: 'unknown' })).status, 404);
+
+  // Plain HTTP sharing keeps the tool-free Ask chats.
+  await desktop('/api/mobile/stop', {});
+  const plain = await (await desktop('/api/mobile/start', { address, conversationId: room.id, allowPlaintext: true, mode: 'multi' })).json();
+  assert.equal(plain.full, false);
+  const url = new URL(plain.pairingUrl);
+  const plainPair = await fetch(url.origin + '/mobile/pair', { method: 'POST', headers: { Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ token: new URLSearchParams(url.hash.slice(1)).get('token') }) });
+  const plainHeaders = { Authorization: 'Bearer ' + (await plainPair.json()).sessionToken };
+  const plainState = await (await fetch(url.origin + '/mobile/state', { headers: plainHeaders })).json();
+  assert.equal(plainState.full, undefined);
+  assert.ok(!plainState.conversations.some(item => item.id === projectRoom.id));
+  assert.deepEqual(plainState.agents, [{ id: 'claude', name: 'Claude' }, { id: 'cursor-agent', name: 'Cursor' }]);
+  const plainPost = (route, body) => fetch(url.origin + route, { method: 'POST', headers: { ...plainHeaders, Origin: url.origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await plainPost('/mobile/messages', { body: 'Hi', mode: 'compare' })).status, 400);
+  assert.equal((await plainPost('/mobile/synthesize', { promptId: comparePrompt.id })).status, 403);
+  await desktop('/api/mobile/stop', {});
 });
 
 test('a phone stops a reply, regenerates it with another agent and switches response versions', async t => {

@@ -69,12 +69,13 @@
         <div id="messages"></div>
         <article id="live" class="message assistant live" hidden>
           <div class="message-meta">
-            <span class="agent-avatar" aria-hidden="true"></span>
+            <span id="liveAvatar" class="agent-avatar" aria-hidden="true"></span>
             <span id="liveAgent" class="agent-name">Assistant</span>
             <span id="liveStatus" class="live-status"><span class="typing" aria-hidden="true"><i></i><i></i><i></i></span><span id="liveStatusText">Waiting…</span></span>
           </div>
           <div id="liveText" class="markdown" dir="auto"></div>
         </article>
+        <section id="approvals" aria-label="Approvals" aria-live="polite" hidden></section>
       </div>
     </main>
 
@@ -93,11 +94,11 @@
         <div class="composer-box">
           <textarea id="draft" rows="1" maxlength="20000" aria-label="Message" placeholder="Message…" autocomplete="off" enterkeyhint="enter" disabled></textarea>
           <div class="composer-bar">
-            <label id="agentPickerWrap" class="agent-picker" hidden>
-              <span class="visually-hidden">Agent</span>
-              <select id="agentPicker"></select>
+            <button type="button" id="modeButton" class="mode-chip" aria-haspopup="dialog" aria-controls="agentSheet" hidden>
+              <span id="modeDots" class="agent-dots" aria-hidden="true"></span>
+              <span id="modeLabel"></span>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
-            </label>
+            </button>
             <div class="composer-end">
               <span id="counter" class="counter" hidden></span>
               <button type="button" id="stop" class="send-button stop-button" aria-label="Stop reply" hidden>
@@ -125,12 +126,31 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>
     </div>
+    <div id="drawerTabs" class="segmented drawer-tabs" role="tablist" aria-label="Show" hidden>
+      <button type="button" role="tab" id="tabChats" data-tab="chats" aria-selected="true">Chats</button>
+      <button type="button" role="tab" id="tabProjects" data-tab="projects" aria-selected="false">Projects</button>
+    </div>
     <label class="search">
       <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
       <input id="chatSearch" type="search" placeholder="Search chats" aria-label="Search chats" autocomplete="off">
     </label>
     <div id="chatList"></div>
   </nav>
+
+  <div id="sheetBackdrop" class="backdrop" hidden></div>
+  <section id="agentSheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="agentSheetTitle" hidden>
+    <div class="sheet-head">
+      <h2 id="agentSheetTitle">Reply with</h2>
+      <button type="button" id="closeSheet" class="pill-button">Done</button>
+    </div>
+    <div id="modeTabs" class="segmented" role="radiogroup" aria-label="Mode">
+      <button type="button" role="radio" data-mode="ask" aria-checked="true">Ask</button>
+      <button type="button" role="radio" data-mode="compare" aria-checked="false">Compare</button>
+      <button type="button" role="radio" data-mode="fusion" aria-checked="false">Synthesize</button>
+    </div>
+    <p id="modeHint" class="sheet-hint"></p>
+    <div id="agentOptions" class="agent-options"></div>
+  </section>
 
   <div id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightboxTitle" hidden>
     <div class="lightbox-bar">

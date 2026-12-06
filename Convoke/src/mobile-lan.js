@@ -106,8 +106,12 @@ async function readJson(req, limit) {
 }
 
 const optionalId = value => value === undefined || (typeof value === 'string' && value.trim() && value.length <= 120);
+const MODES = ['ask', 'compare', 'fusion'];
+// Over HTTPS a phone chat runs like the desktop's: every agent, Compare, Synthesize, projects
+// and approvals. Plain HTTP could expose the session, so it keeps tool-free Ask chats.
+const fullAccess = run => Boolean(run.tls && !run.scope);
 
-export function createMobileLan({ snapshot, send, approve, createConversation, cancel, regenerate, selectVersion, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
+export function createMobileLan({ snapshot, send, approve, createConversation, cancel, regenerate, synthesize, selectVersion, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
   let current = null;
   const tailscale = tailscaleImpl || createTailscaleController({ env });
   const tlsConfigured = () => env.CONVOKE_MOBILE_TLS_CERT !== undefined || env.CONVOKE_MOBILE_TLS_KEY !== undefined;
@@ -125,6 +129,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
       origin: active ? run.origin : null,
       conversationId: active ? run.conversationId : null,
       ...(active && run.scope ? { mode: run.scope.mode } : active && run.multi ? { mode: 'multi' } : {}),
+      ...(active ? { full: fullAccess(run) } : {}),
       pairingUrl: active && run.pair && Date.now() < run.deadline ? `${run.origin}/mobile#token=${run.pair}` : null,
       expiresAt: active ? new Date(run.deadline).toISOString() : null,
     };
@@ -170,7 +175,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
 
   function sharedState(run, conversationId = run.conversationId) {
     if (run !== current || Date.now() >= run.deadline) fail(401);
-    const data = snapshot(conversationId, run.scope, { multi: run.multi });
+    const data = snapshot(conversationId, run.scope, { multi: run.multi, full: fullAccess(run) });
     if (data == null) {
       void stop();
       fail(403);
@@ -288,13 +293,15 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
       return;
     }
     const isActive = () => current === run && !!run.session && Date.now() < run.deadline;
+    const full = fullAccess(run);
     if (req.method === 'POST' && pathname === '/mobile/conversations') {
       if (!run.multi || typeof createConversation !== 'function') fail(404);
       const input = await readJson(req, 1024);
       const keys = Object.keys(input);
-      if (keys.some(key => key !== 'title')) fail(400);
+      if (keys.some(key => key !== 'title' && !(full && key === 'project'))) fail(400);
       if (input.title !== undefined && (typeof input.title !== 'string' || input.title.trim().length > 80)) fail(400);
-      const created = await createConversation(input.title?.trim() || '', isActive);
+      if (!optionalId(input.project)) fail(400);
+      const created = await createConversation(input.title?.trim() || '', isActive, { full, ...(input.project ? { project: input.project } : {}) });
       run.conversationId = created.id;
       return json(res, 201, { conversationId: created.id, title: created.title });
     }
@@ -316,10 +323,17 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
     }
     if (req.method === 'POST' && pathname === '/mobile/messages') {
       if (run.scope?.mode === 'monitor') fail(403);
-      const { input, targetId } = await roomInput(128 * 1024, ['body', 'runtimeId']);
+      const { input, targetId } = await roomInput(128 * 1024, ['body', 'runtimeId', ...(full ? ['mode', 'compareRuntimeIds'] : [])]);
       if (typeof input.body !== 'string' || !input.body.trim() || input.body.length > 20_000) fail(400);
       if (!optionalId(input.runtimeId) || (run.scope && input.runtimeId !== undefined)) fail(400);
-      const sent = await exclusive(() => send(targetId, input.body.trim(), isActive, run.scope, { multi: run.multi, ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}) }));
+      if (input.mode !== undefined && !MODES.includes(input.mode)) fail(400);
+      if (input.compareRuntimeIds !== undefined && (!Array.isArray(input.compareRuntimeIds) || input.compareRuntimeIds.length > 16 || !input.compareRuntimeIds.every(id => id !== undefined && optionalId(id)))) fail(400);
+      const choice = {
+        ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}),
+        ...(input.mode ? { mode: input.mode } : {}),
+        ...(input.compareRuntimeIds ? { compareRuntimeIds: input.compareRuntimeIds } : {}),
+      };
+      const sent = await exclusive(() => send(targetId, input.body.trim(), isActive, run.scope, { multi: run.multi, full, ...choice }));
       if (run.multi && sent?.conversationId) run.conversationId = sent.conversationId;
       return json(res, 202, { ok: true, ...(sent?.conversationId ? { conversationId: sent.conversationId } : {}) });
     }
@@ -327,7 +341,7 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
       if (run.scope?.mode === 'monitor' || (run.scope && !run.tls) || typeof cancel !== 'function') fail(403);
       const { targetId } = await roomInput(1024, []);
       if (!targetId) fail(409);
-      const result = await cancel(targetId, run.scope);
+      const result = await cancel(targetId, run.scope, { full });
       return json(res, 200, { ok: true, stopped: Boolean(result?.stopped) });
     }
     if (req.method === 'POST' && pathname === '/mobile/regenerate') {
@@ -335,22 +349,28 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
       const { input, targetId } = await roomInput(1024, ['runtimeId']);
       if (!optionalId(input.runtimeId)) fail(400);
       if (!targetId) fail(409);
-      await exclusive(() => regenerate(targetId, isActive, input.runtimeId ? { runtimeId: input.runtimeId } : {}));
+      await exclusive(() => regenerate(targetId, isActive, { full, ...(input.runtimeId ? { runtimeId: input.runtimeId } : {}) }));
+      return json(res, 202, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/mobile/synthesize') {
+      if (!full || typeof synthesize !== 'function') fail(403);
+      const { input, targetId } = await roomInput(1024, ['promptId']);
+      if (!targetId || !input.promptId || !optionalId(input.promptId)) fail(400);
+      await exclusive(() => synthesize(targetId, input.promptId, isActive));
       return json(res, 202, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/mobile/version') {
       if (run.scope || typeof selectVersion !== 'function') fail(403);
       const { input, targetId } = await roomInput(1024, ['originalId', 'versionId']);
       if (!targetId || !optionalId(input.originalId) || !optionalId(input.versionId) || !input.originalId || !input.versionId) fail(400);
-      await exclusive(() => selectVersion(targetId, input.originalId, input.versionId));
+      await exclusive(() => selectVersion(targetId, input.originalId, input.versionId, { full }));
       return json(res, 200, { ok: true });
     }
     if (req.method === 'POST' && pathname === '/mobile/approval') {
-      if (run.scope?.mode !== 'control' || !run.tls) fail(403);
-      const { id, optionId } = await readJson(req, 4096);
-      if (typeof id !== 'string' || typeof optionId !== 'string') fail(400);
-      sharedState(run);
-      await approve(run.conversationId, id, optionId, run.scope);
+      if (!(run.scope?.mode === 'control' && run.tls) && !full) fail(403);
+      const { input, targetId } = await roomInput(4096, ['id', 'optionId']);
+      if (typeof input.id !== 'string' || typeof input.optionId !== 'string') fail(400);
+      await approve(targetId, input.id, input.optionId, run.scope, { full });
       return json(res, 200, { ok: true });
     }
     fail(404);
@@ -362,9 +382,10 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
     if (multi && scope) throw new Error('Multi-chat mode is only available for Ask chats.');
     const nic = useTailscale ? null : interfaces().find(entry => entry.address === address);
     if (!useTailscale && !nic) throw new Error('Choose a private IPv4 address on this PC.');
-    if (!multi && (!conversationId || snapshot(conversationId, scope, { multi: false }) == null)) throw new Error('Choose a conversation to share.');
-    if (multi && snapshot(conversationId, scope, { multi: true }) == null) throw new Error('Phone chat sharing is unavailable.');
     const tls = useTailscale || tlsConfigured();
+    const full = tls && !scope;
+    if (!multi && (!conversationId || snapshot(conversationId, scope, { multi: false, full }) == null)) throw new Error('Choose a conversation to share.');
+    if (multi && snapshot(conversationId, scope, { multi: true, full }) == null) throw new Error('Phone chat sharing is unavailable.');
     // Plain HTTP exposes the chat and session token to anyone watching the network, so it needs explicit consent.
     if (!tls && scope?.mode === 'control') throw new Error('Project replies and approvals require HTTPS phone sharing.');
     if (!tls && allowPlaintext !== true) throw new Error('Confirm unencrypted sharing, or use Tailscale HTTPS / set CONVOKE_MOBILE_TLS_CERT and CONVOKE_MOBILE_TLS_KEY.');
@@ -387,7 +408,9 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
         if (res.headersSent || res.destroyed) { res.destroy(); return; }
         const code = errors.has(error.statusCode) ? error.statusCode : 500;
         if (code === 413) res.setHeader('Connection', 'close');
-        json(res, code, { error: errors.get(code) || 'The PC could not complete the request.' });
+        // Hooks mark messages written for the phone; anything else stays generic.
+        const message = error.expose && code !== 500 && typeof error.message === 'string' ? error.message.slice(0, 300) : errors.get(code);
+        json(res, code, { error: message || 'The PC could not complete the request.' });
       });
     };
     run.ready = (async () => {
