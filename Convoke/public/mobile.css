@@ -108,12 +108,15 @@ button { cursor: pointer; }
   position: fixed;
   inset: 0;
   display: grid;
+  /* minmax(0, 1fr): a long title or URL must not widen the column past the screen. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(0, 1fr) auto;
   max-width: 52rem;
   margin: 0 auto;
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
 }
 /* Explicit rows: the banner is often hidden and must not shift the thread or composer. */
+#app > * { min-width: 0; }
 .topbar { grid-row: 1; }
 #banner { grid-row: 2; }
 #thread { grid-row: 3; }
