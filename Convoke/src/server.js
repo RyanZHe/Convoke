@@ -1367,14 +1367,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       return unavailableUsage(id, 'Install the Antigravity CLI in Settings to check its quota.');
     }
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
+    if (id === 'cursor-agent' && runtime.planQuota === false) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Cursor plan quota is turned off in Settings.'); }
+    const nativeCursor = id === 'cursor-agent' && runtime.transport === 'native';
+    if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
     if (antigravityCli && blockedAntigravityUsage.has(runtime.executablePath)) return blockedAntigravityUsage.get(runtime.executablePath);
-    const identity = async () => JSON.stringify([runtime.transport, antigravityCli || id === 'opencode' || id === 'openrouter' ? runtime.executablePath : nativeClaude ? await providers.claudeUsageIdentity(runtime) : null]);
+    const identity = async () => JSON.stringify([runtime.transport, antigravityCli || id === 'opencode' || id === 'openrouter' ? runtime.executablePath : nativeClaude ? await providers.claudeUsageIdentity(runtime) : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = nativeClaude ? () => providers.claudeAccount('usage', runtime) : {
+      const reader = nativeClaude ? () => providers.claudeAccount('usage', runtime) : nativeCursor ? () => providers.cursorAccount('usage') : {
         [ANTIGRAVITY_CLI_USAGE_ID]: readAntigravityCliUsageImpl,
         claude: readClaudePlanUsageImpl,
         'cursor-agent': readCursorPlanUsageImpl,

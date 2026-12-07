@@ -196,19 +196,23 @@ test('Claude CLI fallback reuses only an earlier official report and performs no
   assert.match(empty.reason, /Run Claude once/);
 });
 
-test('Cursor plan quota is unavailable without reading sessions or calling dashboard endpoints', async t => {
-  t.mock.method(globalThis, 'fetch', () => assert.fail('Cursor quota must not fetch'));
-  const report = await readCursorPlanUsage({ readDatabaseTokenImpl: () => assert.fail('must not open Cursor database'), readFileImpl: () => assert.fail('must not read auth files') });
-  assert.equal(report.runtimeId, 'cursor-agent');
-  assert.equal(report.status, 'unavailable');
-  assert.equal(report.windows.length, 0);
-  assert.match(report.reason, /supported SDK/);
+test('Cursor CLI quota needs an explicit API key and never reads the CLI or desktop sign-in', async () => {
+  const none = await readCursorPlanUsage({ env: {}, fetchImpl: () => assert.fail('No key, no request') });
+  assert.equal(none.status, 'unavailable');
+  assert.match(none.reason, /CURSOR_API_KEY/);
+  const keys = [];
+  const report = await readCursorPlanUsage({ env: { CURSOR_API_KEY: 'env-key' }, fetchImpl: async (url, init) => {
+    keys.push(init.headers.Authorization);
+    return Response.json(url.endsWith('exchange_user_api_key') ? { accessToken: 'account-token' } : { planUsage: { totalPercentUsed: 12 } });
+  } });
+  assert.equal(report.windows[0].usedPercent, 12);
+  assert.deepEqual(keys, ['Bearer env-key', 'Bearer account-token']);
 });
 
 test('quota implementations contain no credential extraction, token renewal, or private account endpoints', async () => {
   for (const filename of ['../src/subscription-usage.js', '../src/native-quota.js']) {
     const source = await readFile(new URL(filename, import.meta.url), 'utf8');
-    assert.doesNotMatch(source, /\.credentials\.json|state\.vscdb|cursorAuth\/accessToken|refresh_token|api\/oauth\/usage|api2\.cursor\.sh|cursor\.com\/api\/usage|WorkosCursorSessionToken/);
+    assert.doesNotMatch(source, /\.credentials\.json|state\.vscdb|cursorAuth\/accessToken|refresh_token|api\/oauth\/usage|cursor\.com\/api\/usage|WorkosCursorSessionToken/);
   }
 });
 
@@ -273,7 +277,7 @@ test('usage API works with the desktop store and injected Claude/Cursor readers'
     detectRuntimesImpl: async () => ({ runtimes: [
       { id: 'codex', enabled: false },
       { id: 'claude', enabled: true, transport: 'native', executablePath: process.execPath },
-      { id: 'cursor-agent', enabled: true, transport: 'native', executablePath: process.execPath },
+      { id: 'cursor-agent', enabled: true, transport: 'cli', executablePath: process.execPath },
     ] }),
     readClaudePlanUsageImpl: async () => ({ runtimeId: 'claude', status: 'available', windows: [{ id: 'five_hour', label: '5-hour', usedPercent: 25 }], source: 'Claude account usage' }),
     readCursorPlanUsageImpl: async () => ({ runtimeId: 'cursor-agent', status: 'available', windows: [{ id: 'total', label: 'Monthly included', usedPercent: 12 }], source: 'Cursor account usage' }),

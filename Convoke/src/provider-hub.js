@@ -9,6 +9,7 @@ import { createCodexProvider } from './native-codex.js';
 import { createOpenCodeProvider } from './native-opencode.js';
 import { createSdkProvider } from './native-sdk.js';
 import { normalizeClaudePlanUsage } from './subscription-usage.js';
+import { quotaCredentialIdentity } from './native-quota.js';
 import { nativeFilename, SIGN_IN_MARKER, antigravitySignInVersion } from './antigravity-install.js';
 import { MAX_IMAGES_PER_TURN, transcriptLine } from './attachments.js';
 
@@ -261,6 +262,7 @@ export function createProviderHub({ store, env = process.env, root = providerDat
       await mkdir(root, { recursive: true, mode: 0o700 });
       return sdk.execute({ action, runtime: { id: 'cursor-agent' }, cwd: root, authPath: path.join(root, 'cursor-auth.json') }, { env, onLoginUrl, signal, timeoutMs: action === 'login' ? 5 * 60000 : 30000 });
     },
+    cursorUsageIdentity() { return quotaCredentialIdentity(env.CURSOR_API_KEY ? [] : [path.join(root, 'cursor-auth.json')], JSON.stringify([env.CURSOR_API_KEY || 'stored-sdk-key', env.CURSOR_BACKEND_URL || ''])); },
     async codexAccount(action, runtime, onLoginUrl, signal) {
       if (['login', 'logout'].includes(action) && (active || waitQueue.length)) throw new Error('Wait for running replies before changing provider sign-in.');
       await mkdir(root, { recursive: true, mode: 0o700 });

@@ -18,9 +18,15 @@ This document describes Convoke's implementation, not a legal determination. Pro
 | **Anthropic / Claude** | Official Agent SDK or unmodified `claude` CLI. The provider owns its login and credential store. Interactive SDK use may use the profile selected by `CLAUDE_CONFIG_DIR`; unattended SDK use requires API-key/supported-cloud billing, while a personal subscription uses the official CLI. | Native: official SDK `get_usage` control request with `skipBehaviors: true`, which starts no model turn. CLI and fallback: the latest official `rate_limit_event` received during a Claude reply. | No reading or writing `~/.claude/.credentials.json`, no OAuth refresh-token exchange, no hard-coded OAuth client identity, and no direct calls to `api.anthropic.com/api/oauth/usage` from Convoke. |
 | **OpenAI / Codex** | Official Codex app-server with its own sign-in and an isolated Convoke `CODEX_HOME`, or the unmodified Codex CLI. Account reads use `refreshToken: false`. | Official app-server account/rate-limit RPCs and rate-limit events pushed during replies. | No token scraping, account pooling, or automatic account switching. |
 | **Google / Antigravity** | Official `agy acp --sandbox` or the official Antigravity ACP harness. Sign-in methods are selected explicitly; API-key and cloud settings are isolated from ambient provider variables. | Official Antigravity CLI usage reporting. ACP usage events are used for turn data where available. | No OAuth-token extraction, raw-completion proxy outside the official harness, or entitlement pooling. |
-| **Cursor** | Official `@cursor/sdk` with `CURSOR_API_KEY` or the SDK's own credential store/login flow. CLI compatibility uses the official agent. | Per-agent/per-run token usage and cost through `agent.getUsage()`. Whole-plan percentages are shown as unavailable because the supported SDK does not expose them. | No reading/decrypting `state.vscdb`, no conversion of access tokens into web cookies, no `exchange_user_api_key`, and no private DashboardService or `cursor.com/api/usage*` calls. |
+| **Cursor** | Official `@cursor/sdk` with `CURSOR_API_KEY` or the SDK's own credential store/login flow. CLI compatibility uses the official agent. | Per-run tokens and cost from the SDK. Whole-plan percentages come from an **unofficial endpoint** (see below), on by default. | No reading/decrypting the Cursor app or CLI sign-in (`state.vscdb`, keychain, `auth.json`), no conversion of access tokens into web cookies, and no `cursor.com/api/usage*` calls. |
 | **OpenCode Go / Zen** | Official OpenCode CLI/server with its configured accounts. | Official OpenCode CLI `api experimental.usage.limits --standalone`. | No browser-cookie import or private web-session emulation. |
 | **OpenRouter** | Official OpenCode integration and the user's OpenRouter API key exported by the official OpenCode CLI. | Public OpenRouter `GET /api/v1/key` endpoint with that API key; redirects are refused and reports exclude the key. | No account rotation or use of cookies/private endpoints. |
+
+## Cursor plan quota uses an unofficial endpoint
+
+Cursor documents no API for an individual plan's remaining quota. Following T3 Code, `src/native-quota.js` sends the user's SDK key (`CURSOR_API_KEY`, or the key saved by Convoke's Cursor SDK sign-in) to `api2.cursor.sh/auth/exchange_user_api_key`, then reads `aiserver.v1.DashboardService/GetCurrentPeriodUsage`. Both requests are read-only, refuse redirects, and are skipped for custom backends. CLI compatibility reads quota only when `CURSOR_API_KEY` is set.
+
+Cursor's terms (last updated September 3, 2026) neither name nor authorize this use, and they restrict extracting data from the service. The endpoint can change or stop working without notice. **Settings → Agents & Routing → Cursor → Show plan quota in Usage** turns it off.
 
 ## Why Claude CLI fallback does not use a custom status-line script
 
@@ -38,7 +44,7 @@ The Node suite includes regression checks that:
 
 - native Claude usage uses the official SDK control request without a model turn;
 - CLI fallback performs no credential-file or network access;
-- Cursor whole-plan quota performs no dashboard request and creates no agent;
+- Cursor whole-plan quota uses only the SDK key, creates no agent, and makes no request when turned off;
 - unattended consumer-OAuth SDK runs are rejected before reaching a provider adapter;
 - official CLI, interactive SDK, and API-billed unattended paths remain available;
 - delegated work preserves the parent run's unattended policy;

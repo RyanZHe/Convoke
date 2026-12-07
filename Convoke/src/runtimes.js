@@ -39,6 +39,10 @@ export function validateRuntimeSettings(runtimes, platform = process.platform) {
     if (runtime.transport !== undefined && !['native', 'cli'].includes(runtime.transport)) throw new Error('Choose a native or CLI connection.');
     if (runtime.transport === 'cli' && !['codex', 'claude', 'cursor-agent'].includes(runtime.id) && !isOpenCodeRuntime(runtime.id)) throw new Error('This provider has no CLI compatibility adapter.');
     if (runtime.transport) settings[runtime.id].transport = runtime.transport;
+    if (runtime.planQuota !== undefined) {
+      if (runtime.id !== 'cursor-agent' || typeof runtime.planQuota !== 'boolean') throw new Error('Invalid runtime settings');
+      settings[runtime.id].planQuota = runtime.planQuota;
+    }
     if (runtime.model !== undefined && (typeof runtime.model !== 'string' || runtime.model.length > 150 || (runtime.model && !/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(runtime.model)))) throw new Error('Model must be a model ID using letters, numbers, dots, colons, slashes, underscores, or hyphens');
     if (runtime.model) settings[runtime.id].model = runtime.model;
     if (runtime.effort !== undefined && runtime.effort !== '' && !EFFORT_LEVELS[runtime.id]?.includes(runtime.effort)) throw new Error('Choose a supported thinking level for this agent');
@@ -121,7 +125,7 @@ export async function detectRuntimes({ env = process.env, platform = process.pla
     const transport = preference?.transport || 'native';
     const bundledSdk = !override && transport === 'native' && ['claude', 'cursor-agent'].includes(runtime.id);
     const installed = Boolean(executablePath) || bundledSdk;
-    return { ...runtime, transport, capabilities: providerCapabilities({ ...runtime, transport }), model: preference?.model || null, effort: preference?.effort || null, allowedModels: Array.isArray(preference?.allowedModels) ? [...preference.allowedModels] : null, installed, executablePath, configuredPath: override, enabled: installed && (preference?.enabled ?? true), selected: preference?.enabled ?? installed, source: override ? 'manual' : bundledSdk && !executablePath ? 'bundled-sdk' : 'automatic', error: installed ? null : error };
+    return { ...runtime, ...(runtime.id === 'cursor-agent' ? { planQuota: preference?.planQuota !== false } : {}), transport, capabilities: providerCapabilities({ ...runtime, transport }), model: preference?.model || null, effort: preference?.effort || null, allowedModels: Array.isArray(preference?.allowedModels) ? [...preference.allowedModels] : null, installed, executablePath, configuredPath: override, enabled: installed && (preference?.enabled ?? true), selected: preference?.enabled ?? installed, source: override ? 'manual' : bundledSdk && !executablePath ? 'bundled-sdk' : 'automatic', error: installed ? null : error };
   }));
   return { runtimes, scannedAt: new Date().toISOString(), platform };
 }

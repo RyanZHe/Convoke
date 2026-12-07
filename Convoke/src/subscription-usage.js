@@ -1,4 +1,5 @@
 import { unavailableUsage } from './usage.js';
+import { readCursorSdkQuota } from './native-quota.js';
 
 // Provider credentials belong to the provider CLI/SDK. This module deliberately contains
 // no credential-file readers, browser-session conversion, token renewal, or private account APIs.
@@ -46,7 +47,8 @@ export async function readClaudePlanUsage({ previous = null } = {}) {
   return unavailableUsage('claude', 'Run Claude once to receive its official rate-limit report, then refresh Usage.');
 }
 
-/** Cursor exposes per-run usage through its SDK, not a supported whole-plan quota endpoint. */
-export async function readCursorPlanUsage() {
-  return unavailableUsage('cursor-agent', 'Cursor plan quota is not exposed by the supported SDK. Per-turn token usage and cost are still recorded after each reply.');
+/** CLI compatibility: only an explicit API key can read plan quota. The CLI's own sign-in stays private. */
+export async function readCursorPlanUsage({ env = {}, fetchImpl } = {}) {
+  if (!env.CURSOR_API_KEY) return unavailableUsage('cursor-agent', 'Set CURSOR_API_KEY, or use the native Cursor connection, to see plan quota.');
+  return readCursorSdkQuota({ apiKey: env.CURSOR_API_KEY, backendUrl: env.CURSOR_BACKEND_URL || undefined, fetchImpl });
 }

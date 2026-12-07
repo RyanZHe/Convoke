@@ -6152,6 +6152,12 @@ function renderRuntimeSettings() {
       child(field, 'small', '', 'Native Ask sessions remember earlier turns. Compare always starts independently. Save changes to apply a different connection.');
     }
     if (runtime.transport !== 'cli' && ['codex', 'cursor-agent'].includes(runtime.id)) renderProviderAccount(card, request, { provider: runtime.id === 'cursor-agent' ? 'cursor' : 'codex', onChanged: () => { loadChatModels(); refreshAccountUsage(runtime.id); } });
+    if (runtime.id === 'cursor-agent') {
+      const quota = child(card, 'label', 'avatar-toggle');
+      const input = child(quota, 'input'); input.type = 'checkbox'; input.name = 'planQuota'; input.checked = runtime.planQuota;
+      child(quota, 'span', '', 'Show plan quota in Usage');
+      child(card, 'p', 'runtime-caption', 'Sends your Cursor SDK key to an unofficial Cursor endpoint that may stop working without notice. CLI compatibility needs CURSOR_API_KEY.');
+    }
     if (runtime.id === 'antigravity') renderAntigravitySettings(card, request, { installed: runtime.installed, onChanged: () => { scanRuntimes(); loadChatModels(); } });
     const openCodeCaption = {
       'opencode-go': 'Runs OpenCode Go models through OpenCode, using your OpenCode sign-in.',
@@ -6224,6 +6230,7 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
       model: card.elements.namedItem('model')?.value.trim() || '',
       effort: card.elements.namedItem('effort')?.value || '',
       ...(card.elements.namedItem('transport') ? { transport: card.elements.namedItem('transport').value } : {}),
+      ...(card.elements.namedItem('planQuota') ? { planQuota: card.elements.namedItem('planQuota').checked } : {}),
       ...(draft ? { allowedModels: draft.mode === 'selected' ? [...draft.selected] : null } : {}),
     };
   });

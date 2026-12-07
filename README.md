@@ -46,7 +46,7 @@ One provider is enough for **Ask**. Models, usage limits, and billing depend on 
 
 Codex, Claude, Cursor, and OpenCode also offer **CLI compatibility** under **Settings → Connection**. This uses your existing CLI login and starts a fresh session for each turn. If a locally installed runtime is missing from the list, select **Rescan** in Settings.
 
-Account selection is manual: Convoke does not rotate accounts to work around a quota. For unattended or scheduled work, the native Claude SDK requires `ANTHROPIC_API_KEY` or supported Bedrock, Vertex, or Foundry billing; a personal Claude subscription uses the official CLI connection instead. Claude limits come from the official SDK or its latest reported rate-limit event. Cursor's supported SDK provides per-run token usage and cost, not whole-plan percentages. See [Provider invocation and credential boundaries](Convoke/docs/PROVIDER-TERMS.md).
+Account selection is manual: Convoke does not rotate accounts to work around a quota. For unattended or scheduled work, the native Claude SDK requires `ANTHROPIC_API_KEY` or supported Bedrock, Vertex, or Foundry billing; a personal Claude subscription uses the official CLI connection instead. Claude limits come from the official SDK or its latest reported rate-limit event. Cursor plan percentages come from an unofficial Cursor endpoint using your SDK key; turn this off under **Settings → Agents & Routing → Cursor**. See [Provider invocation and credential boundaries](Convoke/docs/PROVIDER-TERMS.md).
 
 ## Work on a repository
 
