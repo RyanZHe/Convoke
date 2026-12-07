@@ -2,6 +2,7 @@ import { drawUsageChart } from './usage-chart.js';
 import { renderUsageLimits } from './usage-limits.js';
 import { drawReceipt, receiptData } from './usage-receipt.js';
 import { growFrom } from './chat-helpers.js';
+import { labelClosed, labelDelay } from './tooltip.js';
 const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
@@ -148,12 +149,13 @@ function infoIcon(parent, text, { interactive = true, label = 'API estimate deta
   dot.setAttribute('d', 'M12 8h.01');
   svg.append(circle, stem, dot);
   trigger.append(svg);
-  trigger.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showTooltip(trigger, text); });
-  trigger.addEventListener('pointerleave', () => { if (activeTrigger === trigger && pinnedTrigger !== trigger) hideTooltip(); });
+  let waiting;
+  trigger.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') waiting = setTimeout(() => { if (trigger.isConnected) showTooltip(trigger, text); }, labelDelay()); });
+  trigger.addEventListener('pointerleave', () => { clearTimeout(waiting); if (activeTrigger === trigger && pinnedTrigger !== trigger) { hideTooltip(); labelClosed(); } });
   if (interactive) {
     trigger.addEventListener('focus', () => showTooltip(trigger, text));
     trigger.addEventListener('blur', () => { if (activeTrigger === trigger) hideTooltip(true); });
-    trigger.addEventListener('click', event => { event.stopPropagation(); if (pinnedTrigger === trigger) hideTooltip(true); else showTooltip(trigger, text, { pin: true }); });
+    trigger.addEventListener('click', event => { event.stopPropagation(); clearTimeout(waiting); if (pinnedTrigger === trigger) hideTooltip(true); else showTooltip(trigger, text, { pin: true }); });
   }
   parent.append(trigger);
   return trigger;

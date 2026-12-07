@@ -29,6 +29,7 @@ import { installTeamSharing, teamAccessLabel } from './team-sharing.js';
 import { installPluginPanels } from './plugin-panels.js';
 import { installRemoteMachines, remoteLabel } from './remote-machines.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs, growFrom } from './chat-helpers.js';
+import { installTooltips } from './tooltip.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals, discoveryFor, discoveryFormValues, discoveryPayload, executionFor, executionFormValues, executionPayload, executionRuntimes } from './features.js';
@@ -2245,32 +2246,92 @@ async function request(url, opts = {}) {
   if (!res.ok) throw Object.assign(new Error(json.error || 'Request failed'), { status: res.status, stale: Boolean(json.stale) });
   return json;
 }
-function toast(text, { actionLabel, onAction, duration = 6000, tone } = {}) {
-  const stack = $('toast');
-  const item = child(stack, 'div', `toast-item${tone === 'error' ? ' toast-error' : ''}`);
-  child(item, 'span', 'toast-message', String(text || ''));
-  const dismiss = () => {
-    clearTimeout(item._timer);
+// One toast at a time. One with a button, or an error, comes back after whatever interrupts it.
+const toastStack = $('toast'); // moves into an open dialog, so look it up once
+const waitingToasts = [];
+let currentToast = null;
+function placeToasts() {
+  // A modal dialog makes the rest of the page inert, so the toast goes inside it.
+  const host = [...document.querySelectorAll('dialog:modal')].at(-1) || document.body;
+  const covered = host !== document.body || document.querySelector(':popover-open:not(.toast-stack, .tooltip)');
+  if (toastStack.parentElement !== host) host.append(toastStack);
+  else if (covered && toastStack.matches(':popover-open')) toastStack.hidePopover(); // back to the top of the top layer
+  if (!toastStack.matches(':popover-open')) toastStack.showPopover();
+}
+function runToast(entry) {
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  if (entry.item.matches(':hover') || entry.item.contains(document.activeElement)) return;
+  entry.started = Date.now();
+  entry.timer = setTimeout(() => dismissToast(entry), entry.remaining);
+}
+function holdToast(entry) {
+  if (!entry.timer) return;
+  clearTimeout(entry.timer);
+  entry.timer = null;
+  entry.remaining -= Date.now() - entry.started;
+}
+function showToast(entry) {
+  currentToast = entry;
+  placeToasts();
+  entry.item.classList.remove('leaving');
+  toastStack.append(entry.item);
+  runToast(entry);
+}
+function leaveToast(item) {
+  item.classList.add('leaving');
+  setTimeout(() => {
+    if (!item.classList.contains('leaving')) return;
     item.remove();
-    if (!stack.childElementCount) stack.hidden = true;
-  };
+    if (!toastStack.childElementCount && toastStack.matches(':popover-open')) toastStack.hidePopover();
+  }, 160);
+}
+function nextToast() {
+  if (!currentToast && waitingToasts.length) showToast(waitingToasts.pop());
+}
+function dismissToast(entry, advance = true) {
+  clearTimeout(entry.timer);
+  if (currentToast !== entry) return;
+  currentToast = null;
+  leaveToast(entry.item);
+  if (advance) nextToast();
+}
+function toast(text, { actionLabel, onAction, duration = 6000, tone } = {}) {
+  const message = String(text || '');
+  const item = document.createElement('div');
+  item.className = `toast-item${tone === 'error' ? ' toast-error' : ''}`;
+  const entry = { item, message, keep: tone === 'error', remaining: duration, timer: null };
+  child(item, 'span', 'toast-message', message);
   if (actionLabel && typeof onAction === 'function') {
+    entry.keep = true;
     const action = child(item, 'button', 'toast-action', actionLabel);
     action.type = 'button';
-    action.onclick = () => { dismiss(); void onAction(); };
+    action.onclick = () => { dismissToast(entry, false); void (async () => onAction())().finally(nextToast); };
   }
   const close = child(item, 'button', 'toast-close', '×');
   close.type = 'button';
   close.setAttribute('aria-label', 'Dismiss notification');
-  close.onclick = dismiss;
-  while (stack.childElementCount > 4) {
-    const oldest = stack.firstElementChild;
-    clearTimeout(oldest?._timer);
-    oldest?.remove();
+  close.onclick = () => dismissToast(entry);
+  item.addEventListener('pointerenter', () => holdToast(entry));
+  item.addEventListener('pointerleave', () => { if (currentToast === entry) runToast(entry); });
+  item.addEventListener('focusin', () => holdToast(entry));
+  item.addEventListener('focusout', () => { if (currentToast === entry) runToast(entry); });
+  const previous = currentToast;
+  if (previous) {
+    holdToast(previous);
+    if (previous.keep && previous.message !== message) {
+      previous.remaining = Math.max(previous.remaining, 2000);
+      waitingToasts.push(previous);
+      if (waitingToasts.length > 3) waitingToasts.shift();
+    }
+    leaveToast(previous.item);
   }
-  stack.hidden = false;
-  item._timer = setTimeout(dismiss, duration);
+  showToast(entry);
 }
+// A toast inside a dialog moves back to the page when the dialog closes.
+document.addEventListener('close', event => {
+  if (currentToast && event.target.contains?.(toastStack)) placeToasts();
+}, true);
 // Last activity in a conversation: its newest message, or when it was created.
 function conversationActivityTimes() {
   const times = new Map();
@@ -6249,6 +6310,7 @@ $('runtimeSettingsForm').addEventListener('submit', async event => {
   } catch (error) { $('settingsStatus').textContent = error.message; }
   finally { runtimeLoading = false; $('saveRuntimeSettings').disabled = false; $('scanRuntimes').disabled = false; }
 });
+installTooltips();
 installTokenUsage(request, setRoom);
 // Auto routing scores: the key stays on the server; this page only learns where it came from and how fresh the scores are.
 function showBenchmarkSettings(info) {
