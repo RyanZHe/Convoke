@@ -454,7 +454,7 @@ test('Antigravity routes through Ask, Compare, and Fusion and serves its icon', 
     assert.deepEqual(calls.map(call => call.runtime.id), ['antigravity', 'codex']);
     calls.length = 0;
     assert.equal((await send({ body: 'Synthesize', mode: 'fusion', runtimeId: 'antigravity' })).status, 200);
-    assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'cursor-agent', 'antigravity', 'claude']);
+    assert.deepEqual(calls.map(call => call.runtime.id), ['codex', 'claude', 'antigravity', 'claude'], 'Synthesize defaults to the three strongest providers');
     assert.equal((await fetch(base + '/icons/gemini.svg')).status, 200);
   }, [runtime('codex'), runtime('claude'), runtime('cursor-agent'), { ...runtime('antigravity'), name: 'Antigravity ACP' }]);
 });

@@ -32,7 +32,7 @@ import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, no
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals, discoveryFor, discoveryFormValues, discoveryPayload, executionFor, executionFormValues, executionPayload, executionRuntimes } from './features.js';
-import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
+import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, topProviderIds, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
 
@@ -1720,7 +1720,7 @@ function compareAgentIds() {
   if (worktreeMode()) return enabledGroupRuntimes().map(runtime => runtime.id);
   const selected = room();
   const saved = currentMode === 'discuss' ? discussionSettings(selected).runtimeIds : compareSelections[selected.id] ?? selected.compareSettings?.runtimeIds;
-  return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : enabledChatIds();
+  return Array.isArray(saved) ? [...new Set(saved.filter(id => Object.hasOwn(chatRuntimeNames, id)))] : currentMode === 'compare' ? topProviderIds(enabledChatIds()) : enabledChatIds();
 }
 function changeCompareAgents(ids) {
   if (currentMode === 'discuss') return saveDiscussionSettings({ runtimeIds: ids });
@@ -1884,6 +1884,7 @@ function forecastParticipantsForCurrentMode() {
     return selectSynthesisForecastParticipants(chatRuntimes, chatModels, {
       worktrees: worktreeMode(),
       projectAgents: PROJECT_AGENTS,
+      limit: 3,
     });
   }
   if (currentMode === 'compare' || currentMode === 'discuss') {

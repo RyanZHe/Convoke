@@ -87,10 +87,21 @@ function compareSynthesisModels(a, b) {
     || Number(av.fast) - Number(bv.fast);
 }
 
+// Strongest providers first. Compare and Synthesize default to the top few instead of every provider.
+export const DEFAULT_PROVIDER_PRIORITY = ['claude', 'codex', 'antigravity', 'cursor-agent', 'opencode-go', 'opencode-zen', 'openrouter'];
+export const DEFAULT_PROVIDER_LIMIT = 3;
+export function topProviderIds(ids = [], limit = DEFAULT_PROVIDER_LIMIT) {
+  const rank = id => { const i = DEFAULT_PROVIDER_PRIORITY.indexOf(id); return i < 0 ? DEFAULT_PROVIDER_PRIORITY.length : i; };
+  const keep = new Set([...ids].sort((a, b) => rank(a) - rank(b)).slice(0, limit));
+  return ids.filter(id => keep.has(id));
+}
+
 // Mirrors src/synthesis-models.js on the client so Synthesize forecasts reflect real participants & Claude 2× pass.
-export function selectSynthesisForecastParticipants(runtimes = [], catalogs = {}, { worktrees = false, projectAgents = null } = {}) {
+export function selectSynthesisForecastParticipants(runtimes = [], catalogs = {}, { worktrees = false, projectAgents = null, limit = Infinity } = {}) {
   const allowed = Array.isArray(projectAgents) ? new Set(projectAgents) : null;
-  const enabled = (runtimes || []).filter(runtime => runtime?.enabled && (!worktrees || !allowed || allowed.has(runtime.id)));
+  const eligible = (runtimes || []).filter(runtime => runtime?.enabled && (!worktrees || !allowed || allowed.has(runtime.id)));
+  const keep = new Set(topProviderIds(eligible.map(runtime => runtime.id), limit));
+  const enabled = eligible.filter(runtime => keep.has(runtime.id));
   const participants = enabled.map(runtime => {
     let candidates = (catalogs?.[runtime.id] || []).filter(model => model?.id && !/^(auto|default)$/i.test(model.id));
     if (runtime.id === 'cursor-agent') {

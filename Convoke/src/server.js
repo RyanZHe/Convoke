@@ -30,7 +30,7 @@ import { buildAgentMessages, buildProjectMessages, conversationContext, RICH_FOR
 import { activeMessages, responseVersions, withResponseVersions } from '../public/response-versions.js';
 import { normalizeAttentionInbox } from '../public/attention-inbox.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
-import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable } from './synthesis-models.js';
+import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable, topProviders } from './synthesis-models.js';
 import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, readNoveltyClaim, appendDiscussionDecision } from './discussion.js';
 import { finalizeActivity } from './activity.js';
 import { projectBase, createCandidate, checkCandidate, checkReviewBranch, candidatePatch, reviewAction, runGh } from './git-review.js';
@@ -544,6 +544,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     let available = mode === 'compare' && compareRuntimeIds
       ? compareRuntimeIds.map(id => selectChatRuntime(runtimes, id))
       : participantIds.map(id => runtimes.find(r => r.id === id)).filter(r => r?.enabled);
+    if (!synthesisRetry && mode === 'fusion') available = topProviders(available);
     if (!synthesisRetry && available.length < 2) throw new Error('Compare and Synthesize need at least two enabled local agent CLIs. Use Ask with a single agent.');
     let synthesizer;
     const pinnedSynthesis = mode === 'fusion' && promptTurn.requestOptions?.pinSynthesis;

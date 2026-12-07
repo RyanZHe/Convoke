@@ -43,6 +43,14 @@ export function synthesisCandidates(runtime, catalogs) {
   return models.map(model => ({ ...runtime, model: model.id }));
 }
 
+// Compare and Synthesize default to the strongest few providers rather than every enabled one.
+export const DEFAULT_PROVIDER_PRIORITY = ['claude', 'codex', 'antigravity', 'cursor-agent', 'opencode-go', 'opencode-zen', 'openrouter'];
+export function topProviders(runtimes, limit = 3) {
+  const rank = runtime => { const i = DEFAULT_PROVIDER_PRIORITY.indexOf(runtime.id); return i < 0 ? DEFAULT_PROVIDER_PRIORITY.length : i; };
+  const keep = new Set([...runtimes].sort((a, b) => rank(a) - rank(b)).slice(0, limit));
+  return runtimes.filter(runtime => keep.has(runtime));
+}
+
 export function selectSynthesisModels(runtimes, catalogs) {
   const participants = runtimes.filter(runtime => runtime.enabled !== false).map(runtime => {
     let candidates = (catalogs[runtime.id] || []).filter(model => model.id && validModelId(model.id) && !/^(auto|default)$/i.test(model.id));
