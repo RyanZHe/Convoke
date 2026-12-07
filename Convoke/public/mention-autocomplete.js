@@ -576,11 +576,6 @@ export function parseSlashCommand(text) {
   };
 }
 
-export function commandPrefix(text) {
-  const value = String(text ?? '').toLowerCase();
-  return COMMAND_DEFS.findLast(def => value === def.alias || (value.startsWith(def.alias) && /\s/.test(value[def.alias.length] || '')))?.alias || '';
-}
-
 export function commandCandidates(text, { reviewers } = {}) {
   const raw = String(text ?? '');
   if (!raw.startsWith('/')) return [];

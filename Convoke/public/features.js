@@ -1,7 +1,6 @@
 // Proposal Inbox, Roadmap, and Feature Detail for the project workbench.
 // Pure DOM renderers with explicit event binding (no inline handlers or styles) for the strict CSP.
 
-export const WORKBENCH_VIEWS = Object.freeze(['tasks', 'proposals', 'roadmap', 'feature']);
 const INBOX_FILTERS = Object.freeze(['proposed', 'deferred', 'declined']);
 const DECISION_LABELS = { proposed: 'Proposed', accepted: 'Accepted', deferred: 'Deferred', declined: 'Declined' };
 const STAGE_LABELS = { queued: 'Queued', planning: 'Planning', implementing: 'Implementing', testing: 'Testing', repair: 'Fixing', ready: 'Ready for delivery', released: 'Released' };

@@ -169,7 +169,6 @@ export function flashCopied(button, ok = true) {
 
 const LANGUAGE_NAMES = { js: 'JavaScript', ts: 'TypeScript', py: 'Python', sh: 'Shell', bash: 'Bash', zsh: 'Shell', ps1: 'PowerShell', powershell: 'PowerShell', md: 'Markdown', yml: 'YAML', html: 'HTML', svg: 'SVG', json: 'JSON', css: 'CSS', sql: 'SQL', jsx: 'JSX', tsx: 'TSX', cs: 'C#', cpp: 'C++', text: 'Text', plaintext: 'Text' };
 const languageName = language => LANGUAGE_NAMES[language] || hljs?.getLanguage(language)?.name || language || 'Text';
-const DOWNLOAD_EXTENSIONS = { javascript: 'js', typescript: 'ts', python: 'py', shell: 'sh', bash: 'sh', powershell: 'ps1', markdown: 'md', yaml: 'yml', plaintext: 'txt', text: 'txt', csharp: 'cs', 'c++': 'cpp', rust: 'rs', ruby: 'rb', golang: 'go', kotlin: 'kt' };
 
 function highlight(code, language) {
   const text = code.textContent;

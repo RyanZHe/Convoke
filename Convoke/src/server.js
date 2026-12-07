@@ -1,4 +1,4 @@
-import { isFreeRoute } from '../public/model-presets.js';
+import { isFreeRoute, MODEL_PRESETS } from '../public/model-presets.js';
 import { goalCommand, finishGoalStep } from './goals.js';
 import {
   startResearchSession,
@@ -39,7 +39,6 @@ import { nativeWorkspaceTools, projectToolSelection, validateWorkspaceTools, wor
 import { stripVTControlCharacters } from 'node:util';
 import { createMemoryRetriever } from './conversation-memory.js';
 import { createProjectRelays } from './project-relays.js';
-import { MODEL_PRESETS } from '../public/model-presets.js';
 import { expandPromptTemplate, normalizePromptTemplate } from '../public/prompt-templates.js';
 import { canEditProject, validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
@@ -56,7 +55,7 @@ import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from
 import { discoverChatModels, filterCatalogModels, applyAllowedModels, validateCompareModels, validModelId, readCursorDefaultModel } from './models.js';
 import { readCodexPlanUsage, normalizeCodexUsage, normalizeClaudeUsage, unavailableUsage, mergeCodexRateLimitsUpdate } from './usage.js';
 import { readOpenCodePlanUsage, splitOpenCodeUsage } from './opencode-usage.js';
-import { OPENCODE_PROVIDERS, isOpenCodeRuntime, openCodeModel } from './opencode.js';
+import { OPENCODE_PROVIDERS, openCodeModel } from './opencode.js';
 import { readOpenRouterUsage } from './openrouter-usage.js';
 import { readClaudePlanUsage, readCursorPlanUsage } from './subscription-usage.js';
 import { ANTIGRAVITY_CLI_USAGE_ID, readAntigravityCliUsage } from './antigravity-quota.js';

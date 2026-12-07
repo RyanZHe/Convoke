@@ -63,7 +63,6 @@ export const MAX_DIFF_PATCH_CHARS = 64 * 1024;
 export const MAX_PREVIOUS_RUNS = 5;
 export const RETRY_DELAY_MS = 15000;
 export const BUG_SEVERITIES = Object.freeze(['blocker', 'major', 'minor']);
-export const BUG_STATUSES = Object.freeze(['open', 'fixing', 'fixed', 'verified']);
 export const VERIFICATION_CLASSIFICATIONS = Object.freeze(['pass', 'product_failure', 'environment_failure', 'ambiguous_requirement']);
 export const EXECUTION_STATUSES = Object.freeze(['planning', 'question', 'preparing', 'implementing', 'verifying', 'repairing', 'blocked', 'done', 'stopped']);
 
@@ -107,11 +106,6 @@ function defaultSettings() {
 function settingsMap(data) {
   if (!data.featureExecution || typeof data.featureExecution !== 'object' || Array.isArray(data.featureExecution)) data.featureExecution = {};
   return data.featureExecution;
-}
-
-/** A folder's execution settings, with defaults for folders that never enabled execution. */
-export function executionSettings(data, folderId) {
-  return data.featureExecution?.[folderId] || defaultSettings();
 }
 
 function validAttempts(value) {

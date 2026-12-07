@@ -1,28 +1,4 @@
-// Find-in-conversation helpers: literal counting and safe DOM highlight wrapping.
-
-export function findMessageMatches(messages = [], query = '') {
-  const term = String(query || '').trim().toLowerCase();
-  if (!term) return { total: 0, matches: [] };
-  const matches = [];
-  let total = 0;
-  for (const message of messages) {
-    if (typeof message?.body !== 'string' || !message.body) continue;
-    const body = message.body.toLowerCase();
-    let count = 0;
-    let index = 0;
-    while (true) {
-      const found = body.indexOf(term, index);
-      if (found < 0) break;
-      count++;
-      index = found + term.length;
-    }
-    if (count > 0) {
-      matches.push({ messageId: message.id, count });
-      total += count;
-    }
-  }
-  return { total, matches };
-}
+// Find-in-conversation helpers: safe DOM highlight wrapping.
 
 export function clearThreadHighlights(root) {
   if (!root) return;

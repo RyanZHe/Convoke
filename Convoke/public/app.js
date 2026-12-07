@@ -31,7 +31,7 @@ import { installRemoteMachines, remoteLabel } from './remote-machines.js';
 import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs, growFrom } from './chat-helpers.js';
 import { installTooltips } from './tooltip.js';
 import { activeMessages, responseVersions } from './response-versions.js';
-import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
+import { effectiveTaskStatus, folderTasks, folderTaskSummary, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals, discoveryFor, discoveryFormValues, discoveryPayload, executionFor, executionFormValues, executionPayload, executionRuntimes } from './features.js';
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, topProviderIds, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';

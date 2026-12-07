@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { runClaudeSdk, claudeSdkOptions, runCursorSdk } from '../src/sdk-worker.js';
@@ -8,7 +8,6 @@ import { createCodexProvider, codexLaunchArguments } from '../src/native-codex.j
 import { openJsonRpc } from '../src/json-rpc.js';
 import { createSdkProvider } from '../src/native-sdk.js';
 import { spawn } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
 
 const packet = { action: 'run', runtime: { id: 'claude', model: 'sonnet', effort: 'high' }, cwd: os.tmpdir(), prompt: 'Literal $(whoami) & %PATH%', systemPrompt: 'System instructions', persistent: true, sessionId: 'saved-session' };
 

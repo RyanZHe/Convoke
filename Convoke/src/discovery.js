@@ -34,7 +34,6 @@ const LENS_ROLES = Object.freeze({
   friction: 'Your lens is repeated user friction: the same difficulty, confusion, failure, or workaround showing up in more than one observation. Prefer problems that two or more observations describe. A single observation qualifies only when its impact is severe.',
   gaps: 'Your lens is gaps against the project brief: needs the brief promises or implies that the observations show are missing, broken, or hard, and important user needs the brief leaves out. Name the part of the brief each gap relates to in the problem.',
 });
-export const LENS_NAMES = Object.freeze({ friction: 'Repeated friction', gaps: 'Gaps against the brief' });
 
 function failure(message, status = 400) {
   return Object.assign(new Error(message), { status });

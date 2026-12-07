@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Store, newConversation, newFolder } from '../src/core.js';
-import { createFeature, decideFeature, reorderRoadmap } from '../src/features.js';
+import { createFeature, decideFeature } from '../src/features.js';
 import { advanceCursor, applyDiscoverySubmissions, collectObservations, selectMaterial } from '../src/discovery.js';
 import { commitTask } from '../src/feature-execution.js';
 import {

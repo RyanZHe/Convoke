@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   commandCandidates,
-  commandPrefix,
   parseSlashCommand,
   renderCommandTokens,
   installMentionAutocomplete,
@@ -165,8 +164,6 @@ test('slash commands filter by command, subcommand, and option values while leav
   assert.ok(options('/loop --').includes('/loop --reviewer'));
   assert.deepEqual(options('/goal fix the build'), []);
   assert.deepEqual(options('use /goal'), []);
-  assert.equal(commandPrefix('/goal --budget 100 fix it'), '/goal --budget');
-  assert.equal(commandPrefix('/looping'), '');
 
   // Multi-stage option value completions
   assert.deepEqual(options('/goal --budget '), ['/goal --budget 10000', '/goal --budget 25000', '/goal --budget 50000', '/goal --budget 100000']);

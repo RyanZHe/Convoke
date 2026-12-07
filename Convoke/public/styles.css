@@ -3160,7 +3160,6 @@ details[open] > summary.activity-row::after { content: '▾'; }
 }
 .token-stat span { font-size: var(--text-sm); color: var(--theme-text-secondary); }
 .token-stat strong { font-size: var(--text-2xl); font-weight: 600; color: var(--theme-text); font-variant-numeric: tabular-nums; }
-.token-coverage { grid-column: 1 / -1; }
 
 .usage-types-section { margin-bottom: 30px; max-width: 680px; }
 .usage-types-section h2 { margin-bottom: 10px; }
@@ -5220,8 +5219,7 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .execution-policy-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; font-size: var(--text-md); color: var(--theme-text-body); }
 .execution-section .task-row-meta { margin-top: 0; }
 .execution-question,
-.execution-blocked,
-.execution-ready {
+.execution-blocked {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -5231,7 +5229,6 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 }
 .execution-question,
 .execution-blocked { background: var(--theme-warning-surface); border: 1px solid var(--theme-warning-border); }
-.execution-ready { background: var(--theme-surface-raised); border: 1px solid var(--theme-border-subtle); }
 .execution-question-text { margin: 0; font-size: var(--text-md); font-weight: 600; line-height: 1.45; color: var(--theme-text); overflow-wrap: anywhere; }
 .execution-question .feature-meta-text,
 .execution-blocked .feature-meta-text { margin: 0; overflow-wrap: anywhere; }
@@ -5239,7 +5236,6 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .execution-question-options .secondary-button { padding: 6px 12px; font-size: var(--text-md); white-space: normal; text-align: left; }
 .execution-answer { margin: 0; }
 .execution-inspect { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
-.execution-ready .feature-hint { margin: 0; }
 .execution-answers { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .execution-answers li { display: flex; flex-direction: column; gap: 1px; }
 .execution-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: var(--text-md); }
