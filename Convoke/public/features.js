@@ -1493,7 +1493,21 @@ export function renderProposalInbox(container, { state, folder, filter = 'propos
 
 // ─── Roadmap ────────────────────────────────────────────────────────────────
 
+// Rows that changed place glide from where they were, however the order was changed.
+function settleRows(list, before) {
+  if (!before.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const row of list.children) {
+    const from = before.get(row.dataset.featureId);
+    const delta = from === undefined ? 0 : from - row.getBoundingClientRect().top;
+    if (delta) row.animate([{ translate: `0 ${delta}px` }, { translate: '0 0' }], { duration: 200, easing: 'cubic-bezier(.42, 0, .58, 1)' });
+  }
+}
+
 export function renderRoadmap(container, { state, folder, execution = null, callbacks }) {
+  const before = new Map([...container.querySelectorAll('.roadmap-row')]
+    .map(row => [row.dataset.featureId, row.getBoundingClientRect()])
+    .filter(([, box]) => box.height)
+    .map(([id, box]) => [id, box.top]));
   container.replaceChildren();
   if (!folder) return;
   if (execution) renderExecutionPanel(container, { state, folder, ...execution, callbacks });
@@ -1513,7 +1527,49 @@ export function renderRoadmap(container, { state, folder, execution = null, call
 
   const list = child(container, 'ol', 'roadmap-list');
   let dragId = null;
-  const clearDropMarks = () => list.querySelectorAll('.is-drop-before, .is-drop-after').forEach(node => node.classList.remove('is-drop-before', 'is-drop-after'));
+  const clearDrop = () => {
+    list.classList.remove('is-dropping');
+    for (const row of list.children) row.style.translate = row.style.transitionDelay = '';
+  };
+  // The gap the pointer is nearest, from layout positions: leaning rows must not move the target.
+  const gapAt = y => {
+    const top = list.getBoundingClientRect().top;
+    const gap = [...list.children].findIndex(row => y < top + row.offsetTop + row.offsetHeight / 2);
+    return gap < 0 ? list.children.length : gap;
+  };
+  // A line marks the gap, and the rows on both sides lean away from it, the nearest first and furthest.
+  const showDrop = gap => {
+    const from = features.findIndex(feature => feature.id === dragId);
+    if (gap === from || gap === from + 1) { clearDrop(); return; }
+    const rows = [...list.children];
+    const above = rows[gap - 1];
+    const below = rows[gap];
+    const y = !above ? -4 : !below ? above.offsetTop + above.offsetHeight + 4 : (above.offsetTop + above.offsetHeight + below.offsetTop) / 2;
+    list.style.setProperty('--drop-y', `${y - 1}px`);
+    list.classList.add('is-dropping');
+    rows.forEach((row, index) => {
+      const distance = index < gap ? gap - 1 - index : index - gap;
+      row.style.translate = index === from ? '' : `0 ${((index < gap ? -8 : 8) * 0.7 ** distance).toFixed(1)}px`;
+      row.style.transitionDelay = `${Math.min(distance, 6) * 24}ms`;
+    });
+  };
+  list.ondragover = event => {
+    if (!dragId) return;
+    event.preventDefault();
+    showDrop(gapAt(event.clientY));
+  };
+  list.ondragleave = event => { if (!list.contains(event.relatedTarget)) clearDrop(); };
+  list.ondrop = event => {
+    event.preventDefault();
+    const moving = dragId;
+    const gap = gapAt(event.clientY);
+    clearDrop();
+    if (!moving) return;
+    const without = order.filter(id => id !== moving);
+    const nextId = features.slice(gap).find(feature => feature.id !== moving)?.id;
+    const next = moveInOrder(order, moving, nextId ? without.indexOf(nextId) : without.length);
+    if (next.join() !== order.join()) callbacks.reorder(next, moving);
+  };
   features.forEach((feature, index) => {
     const row = child(list, 'li', `task-row roadmap-row${feature.id === focusId ? ' is-next' : ''}`);
     row.draggable = true;
@@ -1527,24 +1583,7 @@ export function renderRoadmap(container, { state, folder, execution = null, call
     row.ondragend = () => {
       dragId = null;
       row.classList.remove('is-dragging');
-      clearDropMarks();
-    };
-    row.ondragover = event => {
-      if (!dragId || dragId === feature.id) return;
-      event.preventDefault();
-      const after = event.offsetY > row.clientHeight / 2;
-      clearDropMarks();
-      row.classList.add(after ? 'is-drop-after' : 'is-drop-before');
-    };
-    row.ondrop = event => {
-      event.preventDefault();
-      const moving = dragId;
-      clearDropMarks();
-      if (!moving || moving === feature.id) return;
-      const after = event.offsetY > row.clientHeight / 2;
-      const without = order.filter(id => id !== moving);
-      const target = without.indexOf(feature.id) + (after ? 1 : 0);
-      callbacks.reorder(moveInOrder(order, moving, target), moving);
+      clearDrop();
     };
 
     const top = child(row, 'div', 'task-row-top');
@@ -1584,6 +1623,7 @@ export function renderRoadmap(container, { state, folder, execution = null, call
     if (needsApproval(feature)) button(controls, 'send-button is-compact', `Approve r${feature.scopeRevision}`, () => callbacks.decide(feature, 'accept'));
     button(controls, 'secondary-button is-compact', 'Defer', () => callbacks.decide(feature, 'defer'));
   });
+  settleRows(list, before);
 }
 
 // ─── Feature Detail ─────────────────────────────────────────────────────────
