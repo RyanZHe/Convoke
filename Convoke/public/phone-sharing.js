@@ -198,6 +198,7 @@ export function installPhoneSharing({ request, rooms, currentRoom, copyText }) {
   dialog.addEventListener('close', () => {
     ++revision;
     clearTimeout(timer);
-    clearCode();
+    // After the exit animation, so the dialog does not resize while it fades.
+    setTimeout(() => { if (!dialog.open) clearCode(); }, 200);
   });
 }

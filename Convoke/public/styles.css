@@ -1454,6 +1454,9 @@ details[open] > summary.activity-row::after { content: '▾'; }
 }
 .mode:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
 .mode.active { background: var(--theme-surface-card); color: var(--theme-text); font-weight: 600; box-shadow: var(--theme-shadow-sm); }
+/* Holds a label at its bold width, so choosing it never moves its neighbours. */
+.stable-label { display: inline-grid; justify-items: center; }
+.stable-label::after { content: attr(data-label); font-weight: 600; height: 0; overflow: hidden; visibility: hidden; }
 .sparkle { display: inline-flex; align-items: center; color: var(--theme-accent-text); }
 
 .project-chip {
@@ -3276,6 +3279,54 @@ details[open] > summary.activity-row::after { content: '▾'; }
 /* ─── Modals, Dialogs, Menus & Toasts ─── */
 dialog { background: transparent; border: 0; padding: 0; border-radius: 18px; box-shadow: var(--theme-shadow-lg); }
 dialog::backdrop { background: #00000066; backdrop-filter: blur(4px); }
+
+/* ─── Overlay motion ───
+   Popovers grow from their trigger (growFrom sets transform-origin); dialogs rise at the centre.
+   The open state ends on `none`, so an open overlay never becomes a containing block. */
+[popover] {
+  opacity: 0;
+  scale: .96;
+  transition: opacity var(--dur-popover-out) var(--ease-in), scale var(--dur-popover-out) var(--ease-in),
+    display var(--dur-popover-out) allow-discrete, overlay var(--dur-popover-out) allow-discrete;
+}
+[popover]:popover-open {
+  opacity: 1;
+  scale: none;
+  transition: opacity var(--dur-popover-in) var(--ease-out), scale var(--dur-popover-in) var(--ease-out),
+    display var(--dur-popover-in) allow-discrete, overlay var(--dur-popover-in) allow-discrete;
+}
+dialog {
+  opacity: 0;
+  scale: .94;
+  translate: 0 8px;
+  transition: opacity var(--dur-dialog-out) var(--ease-in), scale var(--dur-dialog-out) var(--ease-in), translate var(--dur-dialog-out) var(--ease-in),
+    display var(--dur-dialog-out) allow-discrete, overlay var(--dur-dialog-out) allow-discrete;
+}
+dialog[open] {
+  opacity: 1;
+  scale: none;
+  translate: none;
+  transition: opacity 80ms var(--ease-out), scale var(--dur-dialog-in) var(--ease-spring-panel), translate var(--dur-dialog-in) var(--ease-spring-panel),
+    display var(--dur-dialog-in) allow-discrete, overlay var(--dur-dialog-in) allow-discrete;
+}
+dialog::backdrop, [popover]::backdrop {
+  opacity: 0;
+  transition: opacity var(--dur-dialog-out) var(--ease-in), display var(--dur-dialog-out) allow-discrete, overlay var(--dur-dialog-out) allow-discrete;
+}
+dialog[open]::backdrop, [popover]:popover-open::backdrop {
+  opacity: 1;
+  transition: opacity var(--dur-dialog-in) var(--ease-out), display var(--dur-dialog-in) allow-discrete, overlay var(--dur-dialog-in) allow-discrete;
+}
+@starting-style {
+  [popover]:popover-open { opacity: 0; scale: .96; }
+  dialog[open] { opacity: 0; scale: .94; translate: 0 8px; }
+  dialog[open]::backdrop, [popover]:popover-open::backdrop { opacity: 0; }
+}
+/* A closing overlay lets clicks through to what is underneath. */
+dialog:not([open]), [popover]:not(:popover-open) { pointer-events: none; }
+@media (prefers-reduced-motion: reduce) {
+  [popover], dialog { scale: none !important; translate: none !important; }
+}
 .room-form {
   width: min(440px, 90vw);
   background: var(--theme-surface-card);

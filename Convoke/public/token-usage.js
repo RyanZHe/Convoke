@@ -1,6 +1,7 @@
 import { drawUsageChart } from './usage-chart.js';
 import { renderUsageLimits } from './usage-limits.js';
 import { drawReceipt, receiptData } from './usage-receipt.js';
+import { growFrom } from './chat-helpers.js';
 const $ = id => document.getElementById(id);
 const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
@@ -220,7 +221,8 @@ async function refreshUsage(force = false) {
 export function installTokenUsage(api, openConversation) {
   request = api; onOpen = openConversation;
   for (const [value, label] of [['1', 'Past 24h'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['365', '1 year'], ['all', 'All time']]) {
-    const button = node($('usagePeriodTabs'), 'button', label); button.type = 'button'; button.dataset.period = value;
+    const button = node($('usagePeriodTabs'), 'button', ''); button.type = 'button'; button.dataset.period = value;
+    node(button, 'span', label, 'stable-label').dataset.label = label;
     button.onclick = () => { $('tokenPeriod').value = value; renderDashboard(); };
   }
   $('tokenPeriod').onchange = renderDashboard; $('usageProvider').onchange = renderDashboard; installProviderPicker();
@@ -314,6 +316,8 @@ function installProviderPicker() {
     button.setAttribute('aria-expanded', String(open));
     if (open) {
       positionFallback();
+      const anchor = button.getBoundingClientRect();
+      growFrom(menu, anchor.left, anchor.top);
       (items().find(item => item.getAttribute('aria-checked') === 'true') || items()[0])?.focus();
     }
   });

@@ -28,7 +28,7 @@ import { installPhoneSharing } from './phone-sharing.js';
 import { installTeamSharing, teamAccessLabel } from './team-sharing.js';
 import { installPluginPanels } from './plugin-panels.js';
 import { installRemoteMachines, remoteLabel } from './remote-machines.js';
-import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs } from './chat-helpers.js';
+import { dayKey, formatDayLabel, slugifyFilename, exportConversationMarkdown, normalizeReadingPrefs, growFrom } from './chat-helpers.js';
 import { activeMessages, responseVersions } from './response-versions.js';
 import { effectiveTaskStatus, folderTasks, folderTaskSummary, recipeLabel, taskAttention, renderTasksWorkbench, renderTasksInspector, renderMessageTodoUpdates } from './project-tasks.js';
 import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featureFormValues, folderRepositoryPaths, roadmapRevision, renderProposalInbox, renderRoadmap, renderFeatureDetail, renderMessageFeatureProposals, discoveryFor, discoveryFormValues, discoveryPayload, executionFor, executionFormValues, executionPayload, executionRuntimes } from './features.js';
@@ -1517,6 +1517,7 @@ function positionAnchoredPopover(popover, trigger, { prefer = 'below', align = '
   popover.style.bottom = 'auto';
   popover.style.left = `${Math.round(left)}px`;
   popover.style.top = `${Math.round(top)}px`;
+  growFrom(popover, align === 'right' ? rect.right : rect.left, placeAbove ? rect.top : rect.bottom);
 }
 function syncMenuDividers(menu) {
   if (!menu) return;
@@ -1844,7 +1845,11 @@ function renderCompareAgents() {
     const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = configuring;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from ${discussing ? 'Discuss' : 'comparison'}`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
-    if (reopen === id) { identity.showPopover(); positionComparePopover(identity); }
+    if (reopen === id) {
+      identity.style.transition = 'none';
+      identity.showPopover(); positionComparePopover(identity);
+      requestAnimationFrame(() => { identity.style.transition = ''; });
+    }
   }
   const available = enabledGroupRuntimes().filter(r => !ids.includes(r.id));
   const picker = $('compareAddAgent'); picker.replaceChildren();
@@ -3671,6 +3676,7 @@ document.addEventListener('contextmenu', event => {
   const y = event.clientY || rect.bottom;
   menu.style.left = `${Math.max(12, Math.min(x, innerWidth - menu.offsetWidth - 12))}px`;
   menu.style.top = `${Math.max(12, Math.min(y, innerHeight - menu.offsetHeight - 12))}px`;
+  growFrom(menu, x, y);
   $('contextRenameRoom').focus();
 });
 $('conversationContextMenu').addEventListener('keydown', event => navigateActionMenu(event, $('conversationContextMenu')));
@@ -4971,6 +4977,7 @@ $('improvePrompt').addEventListener('click', () => {
   mentionController?.close();
   $('improvePromptDraft').textContent = draft;
   $('improvePromptError').hidden = true;
+  $('improveQuestions').replaceChildren();
   const status = child($('improveQuestions'), 'div', 'improve-status');
   child(status, 'span', 'improve-spinner').setAttribute('aria-hidden', 'true');
   child(status, 'span', '', 'Reading your draft…');
@@ -4983,7 +4990,6 @@ $('improvePromptDialog').addEventListener('close', () => {
   improveSession?.controller.abort();
   improveSession = null;
   improvingPrompt = false;
-  $('improveQuestions').replaceChildren();
   syncSendButton();
   $('draft').focus();
 });

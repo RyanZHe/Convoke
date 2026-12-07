@@ -58,6 +58,15 @@
 
   --scrollbar-thumb: #ffffff29;
   --scrollbar-thumb-hover: #ffffff4d;
+
+  --ease-out: cubic-bezier(0, 0, .58, 1);
+  --ease-in: cubic-bezier(.42, 0, 1, 1);
+  /* A spring with about 5% overshoot, for panels centred on the window. */
+  --ease-spring-panel: linear(0, .0617, .2047, .3798, .5541, .708, .8325, .9253, .9888, 1.0278, 1.0478, 1.0542, 1.0518, 1.0446, 1.0352, 1.0256, 1.0171, 1.01, 1.0047, 1.0011, 1);
+  --dur-popover-in: 150ms;
+  --dur-popover-out: 100ms;
+  --dur-dialog-in: 180ms;
+  --dur-dialog-out: 140ms;
 }
 
 :root[data-theme="light"] {

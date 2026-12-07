@@ -1,5 +1,6 @@
 // Message interactions share the renderer's stable message nodes.
 import { copyText, flashCopied, iconButton } from './rich-content.js';
+import { growFrom } from './chat-helpers.js';
 const $ = id => document.getElementById(id);
 const expanded = new Set();
 // Mirrors the server's starredAt flags for the open conversation, so cached message nodes can update in place.
@@ -101,6 +102,7 @@ export function openReactionPicker(anchor, { onPick } = {}) {
   const above = rect.top - picker.offsetHeight - 6;
   const top = above >= 12 ? above : Math.min(rect.bottom + 6, innerHeight - picker.offsetHeight - 12);
   picker.style.top = `${Math.max(12, top)}px`;
+  growFrom(picker, rect.left + rect.width / 2, rect.top);
   picker.querySelector('button')?.focus({ preventScroll: true });
 }
 
@@ -213,6 +215,7 @@ export function openCopyFormatMenu(anchor, { markdown, bubble, onCopied, event }
   const y = event?.clientY || rect.bottom + 4;
   menu.style.left = `${Math.max(12, Math.min(x, innerWidth - menu.offsetWidth - 12))}px`;
   menu.style.top = `${Math.max(12, Math.min(y, innerHeight - menu.offsetHeight - 12))}px`;
+  growFrom(menu, x, y);
   menu.querySelector('button')?.focus({ preventScroll: true });
 }
 
@@ -370,6 +373,7 @@ function openQuoteMenu(event, bubble, quote, addTodo, canTodo) {
   menu.showPopover();
   menu.style.left = `${Math.max(12, Math.min(event.clientX, innerWidth - menu.offsetWidth - 12))}px`;
   menu.style.top = `${Math.max(12, Math.min(event.clientY, innerHeight - menu.offsetHeight - 12))}px`;
+  growFrom(menu, event.clientX, event.clientY);
   menu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
 }
 function syncStar(node) {

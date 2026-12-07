@@ -1,5 +1,11 @@
 // Pure formatting and reading helpers for the chat experience. Exported for Node unit tests.
 
+// Makes a placed popover scale out of the viewport point (x, y), clamped to its own box.
+export function growFrom(popover, x, y) {
+  const within = (value, size) => Math.round(Math.max(0, Math.min(value, size)));
+  popover.style.transformOrigin = `${within(x - popover.offsetLeft, popover.offsetWidth)}px ${within(y - popover.offsetTop, popover.offsetHeight)}px`;
+}
+
 export function dayKey(iso) {
   if (!iso) return '';
   const date = new Date(iso);
