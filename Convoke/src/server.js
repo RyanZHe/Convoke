@@ -48,7 +48,7 @@ import { buildReactArtifact } from './react-artifacts.js';
 import { inspectRemoteFolder, probeMachine, REMOTE_AGENTS, remoteGitDiff, remoteGitStatus, remoteTerminalLaunch, validateMachines, validateRemotePath } from './remote-machines.js';
 import { discoverPlugins, EXAMPLE_PLUGINS, injectBridge, installExample, PLUGIN_PERMISSIONS, pluginFrameCsp, pluginStatus, pluginsRoot, publicPlugin, readPluginFile, updatePluginStorage } from './plugins.js';
 import { createMobileLan, lanAddresses } from './mobile-lan.js';
-import { cleanName, createInvite, createTeamServer, publicInvite, publicMember, roomAccess, teamData, teamInterfaces, teamRole } from './team.js';
+import { cleanName, createInvite, createTeamServer, publicInvite, publicMember, roomAccess, setSharedAgentUse, SHARED_AGENT_USE_REQUIRED, sharedAgentUse, teamData, teamInterfaces, teamRole } from './team.js';
 import { MOBILE_MODES, mobileAgents, mobileChatRoom, mobileMultiSnapshot, mobileProjectKey, mobileProjectRoom, mobileProjectSnapshot, mobileRegenerationTarget, mobileRuntime, mobileSnapshot } from './mobile-chat.js';
 import { cloneGitProject, gitWorkTreeRoot, projectsRoot, readGitDiff, repoNameForFolder } from './git-projects.js';
 import { detectRuntimes, migrateOpenCodeSettings, validateRuntimeSettings } from './runtimes.js';
@@ -66,7 +66,7 @@ import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabili
 import { generateConversationTitle, regenerateConversationTitle } from './titles.js';
 import { suggestNextPrompt } from './prompt-suggestion.js';
 import { improveDraft, improveQuestions, normalizeImproveAnswers } from './prompt-improve.js';
-import { petSettings, validatePetSettings, petActivity } from './pet.js';
+import { characterArtIds, petSettings, validatePetSettings, petActivity } from './pet.js';
 import { avatarInstructions, readAvatarExpression } from './pet-expressions.js';
 import { createSubagentBroker, canLeadSubagents, subagentInstructions, SUBAGENT_TOOL_TIMEOUT_MS, SUBAGENT_LEAD_TIMEOUT_MS } from './subagents.js';
 import { validateFolderBrief, createProjectTask, updateProjectTask, deleteProjectTask, unlinkConversationTasks, latestFolderProject, buildTaskDispatchPrompt, syncTaskOnTurnStart, syncTaskAfterTurn, buildProjectTaskContext, unresolvedBlockers } from './project-tasks.js';
@@ -123,14 +123,16 @@ allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
 for (const name of ['openai', 'claude', 'cursor', 'gemini', 'opencode', 'openrouter']) {
   allowedAssets.set(`/icons/${name}.svg`, [`icons/${name}.svg`, 'image/svg+xml']);
 }
-// Desktop avatars: one small window per agent loads this page with its own sprite strip.
+// Desktop avatars: one small window per agent loads this page with its character sprite or built-in picture.
 allowedAssets.set('/pet', ['pet.html', 'text/html; charset=utf-8']);
 allowedAssets.set('/pet.css', ['pet.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/pet.js', ['pet.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/pet-mood.js', ['pet-mood.js', 'text/javascript; charset=utf-8']);
-// Only agents with a sprite get a desktop avatar.
-const AVATAR_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(publicDir, 'pet', `${id}.webp`)));
-for (const id of AVATAR_IDS) allowedAssets.set(`/pet/${id}.webp`, [`pet/${id}.webp`, 'image/webp']);
+allowedAssets.set('/teammate-pfp.js', ['teammate-pfp.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=utf-8']);
+// Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
+// serves them only when its art mode allows.
+const CHARACTER_SPRITE_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(publicDir, 'pet', `${id}.webp`)));
 // The bottom terminal drawer: each terminal runs in its own same-origin frame (see TERMINAL_FRAME_CSP).
 allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
@@ -891,7 +893,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const data = storage.data.team || {};
     const status = team.status();
     const online = new Set(status.online);
-    return { ...status, hostName: data.hostName || 'Host', members: (data.members || []).map(member => publicMember(member, online.has(member.id))) };
+    return { ...status, hostName: data.hostName || 'Host', sharedAgentUse: sharedAgentUse(storage.data), members: (data.members || []).map(member => publicMember(member, online.has(member.id))) };
   }
   // A member's turn reuses the agents the host last asked in the room (one agent, Compare, or Discuss).
   function teamRequestOptions(room) {
@@ -911,6 +913,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       pushState();
       return;
     }
+    // Checked again here: the host may withdraw shared agent use while a request is on its way.
+    if (!sharedAgentUse(storage.data) || room.team?.access !== 'agents') refuse(403, 'The host has not allowed team members to ask agents.');
     if (!canRunScheduledTask(room)) refuse(409, 'Agents are already working in this room.');
     const requestOptions = teamRequestOptions(room);
     const multiAgent = requestOptions.mode === 'compare' || requestOptions.mode === 'discuss';
@@ -1269,6 +1273,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   // Desktop avatars. The desktop shell listens for 'avatars-changed' to open, close and move their windows.
   const avatarOutcomes = {};
   let avatarOutcomeSeq = 0;
+  const characterArt = characterArtIds(CHARACTER_SPRITE_IDS, env);
   const avatars = {
     settings: () => petSettings(storage.data.petSettings),
     activity: () => petActivity({
@@ -1292,7 +1297,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     // Every enabled chat agent has an avatar, in the order the app lists agents.
     async agents() {
       const { runtimes } = await detectRuntimesImpl({ env, settings: storage.data.runtimeSettings || {} });
-      return AVATAR_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled).map(runtime => ({ id: runtime.id, name: runtime.name }));
+      return CHAT_RUNTIME_IDS.map(id => runtimes.find(runtime => runtime.id === id)).filter(runtime => runtime?.enabled)
+        .map(runtime => ({ id: runtime.id, name: runtime.name, art: characterArt.has(runtime.id) ? 'character' : 'builtin' }));
     },
   };
   const publicAvatarSettings = () => { const { enabled, size, interactions, expressions } = avatars.settings(); return { enabled, size, interactions, expressions }; };
@@ -1674,7 +1680,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (req.method === 'PUT' && pathname === '/api/runtime/avatars') return respond(res, 200, avatars.update(await readBody(req)));
         if (req.method === 'PUT' && pathname === '/api/runtime/avatar-position') {
           const { id, x, y } = await readBody(req);
-          if (!AVATAR_IDS.includes(id) || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid avatar position.');
+          if (!CHAT_RUNTIME_IDS.includes(id) || !Number.isFinite(x) || !Number.isFinite(y)) throw new Error('Invalid avatar position.');
           avatars.setPosition(id, { x, y });
           return respond(res, 200, { ok: true });
         }
@@ -1855,6 +1861,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
         } catch (error) { return respond(res, error.status || 400, { error: error.message }); }
         return respond(res, 404, { error: 'Not found' });
+      }
+      const sprite = req.method === 'GET' && pathname.match(/^\/pet\/([\w-]+)\.webp$/);
+      if (sprite) {
+        if (!characterArt.has(sprite[1])) return respond(res, 404, { error: 'Not found' });
+        res.writeHead(200, { 'Content-Type': 'image/webp', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.end(await readFile(path.join(publicDir, 'pet', `${sprite[1]}.webp`)));
+        return;
       }
       if (req.method === 'GET' && allowedAssets.has(pathname)) {
         const [file, mime] = allowedAssets.get(pathname);
@@ -3107,6 +3120,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         } else if (req.method === 'PUT' && pathname === '/api/team/settings') {
           data.hostName = cleanName((await readBody(req)).hostName, 'display name');
           storage.save();
+        } else if (req.method === 'PUT' && pathname === '/api/team/agent-use') {
+          // The host's statement that its provider accounts allow other people's requests. See docs/PROVIDER-TERMS.md.
+          setSharedAgentUse(storage.data, (await readBody(req)).allowed);
+          storage.save();
         } else if (req.method === 'POST' && pathname === '/api/team/invites') {
           if (!team.status().active) return respond(res, 409, { error: 'Start team sharing first, so the invite link has an address.' });
           const input = await readBody(req);
@@ -3141,6 +3158,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const conversation = getRoom(storage, teamRoomMatch[1]);
         const access = roomAccess((await readBody(req)).access);
         if (access && conversation.archivedAt) throw new Error('Restore this conversation before sharing it.');
+        if (access === 'agents' && !sharedAgentUse(storage.data)) return respond(res, 409, { error: SHARED_AGENT_USE_REQUIRED });
         if (access) conversation.team = { access, sharedAt: conversation.team?.sharedAt || new Date().toISOString() };
         else delete conversation.team;
         storage.save();

@@ -81,9 +81,9 @@ Existing installations may keep using a profile named `Teammates`. To move saved
 
 Pair a phone through **Settings → Phone access** on the same private network. Read-only project monitoring supports local HTTP with explicit consent. Project replies and approvals require HTTPS, configured with `CONVOKE_MOBILE_TLS_CERT` and `CONVOKE_MOBILE_TLS_KEY` for a certificate the phone trusts. Keep the development server bound to loopback.
 
-To work with other people, start sharing in **Settings → Team** and send each person a one-time invite link. They join from a browser on the same network and keep their name across visits. Choose **Team access** in a conversation's menu to let the team read it, let members post, or let members also ask its agents. Asking agents requires HTTPS, configured with `CONVOKE_TEAM_TLS_CERT` and `CONVOKE_TEAM_TLS_KEY`. Grant agent access only to people you trust with the host agent’s permissions, which can include reading files outside the project. You manage approvals, settings, and member removal. After switching between HTTP and HTTPS, issue a new sign-in link for each member.
+To work with other people, start sharing in **Settings → Team** and send each person a one-time invite link. They join from a browser on the same network and keep their name across visits. Choose **Team access** in a conversation's menu to let the team read it, let members post, or let members also ask its agents. Asking agents requires HTTPS, configured with `CONVOKE_TEAM_TLS_CERT` and `CONVOKE_TEAM_TLS_KEY`, and **Members may ask agents** turned on in **Settings → Team**. Grant agent access only to people you trust with the host agent’s permissions, which can include reading files outside the project. You manage approvals, settings, and member removal. After switching between HTTP and HTTPS, issue a new sign-in link for each member.
 
-Team sharing does not make a personal provider subscription eligible for other people's requests. Keep personal plans owner-only; for shared agent access, use an organization arrangement that permits it or separate credentials and billing for each user.
+Team sharing does not make a personal provider subscription eligible for other people's requests, so members cannot ask agents until you turn on **Members may ask agents**. Turn it on only if your provider accounts allow other people's requests, such as an organization plan or separate credentials and billing for each person. An API key alone does not establish that.
 
 ## Development
 
@@ -92,7 +92,7 @@ Run these commands from the app directory (`Convoke/` inside the repository).
 | Command | Purpose |
 | --- | --- |
 | `npm test` | Run the Node.js test suite. |
-| `npm run test:desktop` | Exercise the Electron renderer and backend with isolated data and stub replies. |
+| `npm run test:desktop` | Exercise the Electron renderer and backend with isolated data and stub replies. Avatars use the built-in pictures; set `CONVOKE_AVATAR_ART=characters` to check the character sprites. |
 | `npm run start:web` | Start the browser UI at `http://127.0.0.1:3788` with separate development state. |
 | `npm run pack` | Build an unpacked desktop app in `dist/`. |
 | `npm run dist:win` | Build a Windows NSIS installer. |
@@ -104,9 +104,13 @@ CI runs the Node suite on Linux for code changes. Manual builds and version tags
 
 ## Avatar artwork
 
-The optional desktop avatars are unofficial fan art based on character designs by **ZipZipPipe (胖次狐)**. The chibi style draws on [AI Moe Atlas](https://github.com/SelinLee/ai-moe-atlas) and the character references in [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets).
+Packaged builds give each desktop avatar a built-in picture: a simple face drawn in code ([teammate-pfp.js](Convoke/public/teammate-pfp.js)) whose ring shows when its agent is working, needs you, or has finished. This artwork is part of the MIT-licensed code.
 
-The [pose sheets](Convoke/pet-art/sheets/) and [app sprites](Convoke/public/pet/) are for **non-commercial use only**. Credit ZipZipPipe and the reference projects, and share adaptations under the same terms. Replace the artwork before distributing Convoke commercially. These terms apply to the avatar artwork. [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+When you run Convoke from source, agents that have a character sprite use it instead. To build a non-commercial installer with the characters, set `CONVOKE_AVATAR_ART=characters` before running the `dist` or `pack` command. To turn the characters off in a copy that has them, start Convoke with `CONVOKE_AVATAR_ART=builtin`.
+
+The character avatars are unofficial fan art based on character designs by **ZipZipPipe (胖次狐)**. The chibi style draws on [AI Moe Atlas](https://github.com/SelinLee/ai-moe-atlas) and the character references in [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets).
+
+The [pose sheets](Convoke/pet-art/sheets/) and [app sprites](Convoke/public/pet/) are for **non-commercial use only**. Credit ZipZipPipe and the reference projects, and share adaptations under the same terms. Default packaged builds leave them out. Don't set `CONVOKE_AVATAR_ART=characters` for a build you distribute commercially. These terms apply to the avatar artwork. [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 
 ## License
 

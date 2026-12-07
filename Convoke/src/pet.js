@@ -7,6 +7,14 @@ import { ACTIONABLE_ATTENTION_KINDS, deriveTaskAttention, taskAttentionAgent } f
 export const PET_SIZES = { small: 110, medium: 150, large: 200 };
 export const PET_ASPECT = 315 / 400;
 export const DEFAULT_PET_SETTINGS = { enabled: true, size: 'medium', interactions: true, expressions: true };
+
+// Avatar artwork. The built-in profile pictures (public/teammate-pfp.js) are first-party and in every build.
+// The character sprites in public/pet/ are CC BY-NC-SA fan art: only non-commercial builds include them
+// (CONVOKE_AVATAR_ART=characters when packaging; see electron-builder.js). Where they are present,
+// CONVOKE_AVATAR_ART=builtin still turns them off.
+export function characterArtIds(spriteIds, env = process.env) {
+  return new Set(env.CONVOKE_AVATAR_ART === 'builtin' ? [] : spriteIds);
+}
 // Room above the sprite for the speech bubble.
 const BUBBLE_HEIGHT = 40;
 const EDGE_MARGIN = 16;

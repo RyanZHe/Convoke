@@ -40,6 +40,12 @@ body[data-pose="failed"] .strip { transform: translateX(-62.5%); }
 body[data-pose="petted"] .strip { transform: translateX(-75%); }
 body[data-pose="sleeping"] .strip { transform: translateX(-87.5%); }
 
+/* The built-in picture stands where the character's feet would be, under the same pose motions. */
+body[data-art="builtin"] .sprite { display: flex; align-items: flex-end; justify-content: center; }
+body[data-art="builtin"] .tm-pfp { width: 94%; --pfp-surface: rgb(0 0 0 / .3); }
+body[data-art="builtin"] .effect { top: 17%; }
+body[data-art="builtin"] .badge { top: 21%; }
+
 body[data-pose="idle"] .sprite { animation: breathe 3.4s ease-in-out infinite; }
 body[data-pose="greeting"] .sprite { animation: sway .9s ease-in-out infinite; }
 body[data-pose="working"] .sprite { animation: bob 1s ease-in-out infinite; }

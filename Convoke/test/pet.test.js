@@ -109,3 +109,30 @@ test('avatar API saves settings, lists enabled agents and reports how each reply
     assert.ok(second.seq > first.seq);
   } finally { await new Promise(resolve => app.close(resolve)); }
 });
+
+test('built-in avatar art serves no character sprites and gives every enabled agent a picture', async () => {
+  const enabled = ['claude', 'opencode-go'];
+  const detectRuntimesImpl = async () => ({ runtimes: RUNTIMES.map(runtime => ({ ...runtime, enabled: enabled.includes(runtime.id), installed: true, executablePath: process.execPath })) });
+  const start = async (env, extra = {}) => {
+    const app = createApp({ store: { data: seededData(), save() {} }, env, desktopAvatars: true, detectRuntimesImpl, ...extra });
+    await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
+    return { app, base: `http://127.0.0.1:${app.address().port}` };
+  };
+  const builtin = await start({ CONVOKE_AVATAR_ART: 'builtin' }, { backgroundRuntime: { stop() {} } });
+  const characters = await start({});
+  try {
+    for (const asset of ['/teammate-pfp.js', '/teammate-pfp.css']) assert.equal((await fetch(builtin.base + asset)).status, 200, asset);
+    for (const id of ['codex', 'claude', 'cursor-agent', 'antigravity']) assert.equal((await fetch(`${builtin.base}/pet/${id}.webp`)).status, 404, id);
+    assert.deepEqual(await builtin.app.avatars.agents(), [{ id: 'claude', name: 'Claude', art: 'builtin' }, { id: 'opencode-go', name: 'OpenCode Go', art: 'builtin' }]);
+    // Where the sprites ship, agents with a character use it and the rest get the built-in picture.
+    assert.deepEqual((await characters.app.avatars.agents()).map(agent => [agent.id, agent.art]), [['claude', 'character'], ['opencode-go', 'builtin']]);
+    assert.equal((await fetch(`${characters.base}/pet/opencode-go.webp`)).status, 404);
+    assert.equal((await fetch(`${characters.base}/pet/..%2Fpet.js.webp`)).status, 404);
+    const json = { 'Content-Type': 'application/json' };
+    const place = body => fetch(builtin.base + '/api/runtime/avatar-position', { method: 'PUT', headers: json, body: JSON.stringify(body) });
+    assert.equal((await place({ id: 'opencode-go', x: 1, y: 2 })).status, 200, 'any chat agent can be placed');
+    assert.equal((await place({ id: 'gemini-cli', x: 1, y: 2 })).status, 400);
+  } finally {
+    await Promise.all([builtin, characters].map(({ app }) => new Promise(resolve => app.close(resolve))));
+  }
+});

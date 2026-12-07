@@ -1,0 +1,67 @@
+/* Built-in teammate profile pictures (teammate-pfp.js). Size one with --pfp-size or a width. */
+.tm-pfp {
+  --pfp-hue: 214;
+  --pfp-sat: 70%;
+  --pfp-fill: hsl(var(--pfp-hue) var(--pfp-sat) 63%);
+  --pfp-ink: hsl(var(--pfp-hue) 38% 13%);
+  --pfp-track: var(--theme-border-strong, #49453e);
+  --pfp-surface: var(--theme-surface, #22211e);
+  --pfp-info: var(--theme-info-text, #93b5e6);
+  --pfp-warning: var(--theme-warning-text, #e2b870);
+  --pfp-success: var(--theme-success-text, #7ec7a6);
+  --pfp-ring: transparent;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--pfp-size, 40px);
+  aspect-ratio: 1;
+  line-height: 0;
+  vertical-align: middle;
+}
+:root[data-theme="light"] .tm-pfp {
+  --pfp-fill: hsl(var(--pfp-hue) var(--pfp-sat) 58%);
+  --pfp-track: var(--theme-border-strong, #cfc7b8);
+  --pfp-surface: var(--theme-surface, #fbf8f2);
+  --pfp-info: var(--theme-info-text, #2f62b3);
+  --pfp-warning: var(--theme-warning-text, #a76a0f);
+  --pfp-success: var(--theme-success-text, #23805a);
+}
+/* Pages without the app theme, such as the desktop avatar windows, follow the system. */
+:root[data-pfp-scheme="system"] .tm-pfp { --pfp-track: #4a5262; --pfp-surface: #1b2029; --pfp-info: #8fb4ee; --pfp-warning: #f0bd5e; --pfp-success: #7fd1a8; }
+@media (prefers-color-scheme: light) {
+  :root[data-pfp-scheme="system"] .tm-pfp { --pfp-fill: hsl(var(--pfp-hue) var(--pfp-sat) 58%); --pfp-track: #c3c9d4; --pfp-surface: #ffffff; --pfp-info: #2f62b3; --pfp-warning: #b8760f; --pfp-success: #23805a; }
+}
+
+.tm-pfp-svg { display: block; width: 100%; height: 100%; overflow: visible; }
+.tm-pfp-track { fill: none; stroke: var(--pfp-track); stroke-width: 3; }
+.tm-pfp-arc {
+  fill: none; stroke: var(--pfp-ring); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 100 0;
+  transform: rotate(-90deg); transform-origin: 32px 32px;
+  transition: stroke .3s ease, stroke-dasharray .4s ease, opacity .3s ease;
+}
+.tm-pfp[data-state="working"] { --pfp-ring: var(--pfp-info); }
+.tm-pfp[data-state="working"] .tm-pfp-arc { stroke-dasharray: 28 72; animation: tm-pfp-turn 1.1s linear infinite; }
+.tm-pfp[data-state="needs"] { --pfp-ring: var(--pfp-warning); }
+.tm-pfp[data-state="needs"] .tm-pfp-arc { animation: tm-pfp-pulse 1.6s ease-in-out infinite; }
+.tm-pfp[data-state="done"] { --pfp-ring: var(--pfp-success); }
+@keyframes tm-pfp-turn { to { transform: rotate(270deg); } }
+@keyframes tm-pfp-pulse { 50% { opacity: .35; } }
+
+.tm-pfp-face-bg { fill: var(--pfp-fill); }
+.tm-pfp-shine { fill: #ffffff; opacity: .2; }
+.tm-pfp-ink { fill: var(--pfp-ink); }
+.tm-pfp-stroke { fill: none; stroke: var(--pfp-ink); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.tm-pfp-catch { fill: #ffffff; opacity: .85; }
+.tm-pfp-cheek { fill: hsl(350 85% 72%); opacity: .45; }
+
+.tm-pfp-photo { position: absolute; inset: 12.5%; width: 75%; height: 75%; border-radius: 50%; object-fit: cover; }
+.tm-pfp-dot {
+  position: absolute; right: 1%; bottom: 1%; width: 26%; aspect-ratio: 1; border-radius: 50%;
+  background: var(--pfp-ring); box-shadow: 0 0 0 2px var(--pfp-surface);
+}
+.tm-pfp[data-state="idle"] .tm-pfp-dot { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-pfp-arc { animation: none !important; transition: none; }
+  .tm-pfp[data-state="working"] .tm-pfp-arc { stroke-dasharray: 72 28; }
+}

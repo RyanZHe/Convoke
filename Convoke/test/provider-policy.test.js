@@ -53,3 +53,25 @@ test('provider hub blocks unattended consumer OAuth SDK runs before invoking an 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+// Phase 0 boundary: no shipped module reads provider sign-ins, renews their tokens, or calls private account endpoints.
+test('no app module extracts provider credentials, renews tokens, or calls private usage endpoints', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const sources = [];
+  for (const dir of ['src', 'desktop', 'public', 'plugins']) {
+    for (const entry of await readdir(new URL(`../${dir}/`, import.meta.url), { recursive: true, withFileTypes: true })) {
+      if (entry.isFile() && /\.(?:c|m)?js$/.test(entry.name)) sources.push(path.join(entry.parentPath, entry.name));
+    }
+  }
+  assert.ok(sources.length > 100, 'the scan covers the app');
+  const forbidden = /state\.vscdb|cursorAuth\/|WorkosCursorSessionToken|refresh_token|grant_type|api\/oauth\/|oauth\/token|cursor\.com\/api\/usage|safeStorage|find-generic-password|refreshToken:\s*true/;
+  for (const file of sources) {
+    const source = await readFile(file, 'utf8');
+    assert.doesNotMatch(source, forbidden, file);
+    // A provider's own sign-in file may be stat()ed to notice an account change, never opened.
+    for (const line of source.split('\n').filter(text => /\.credentials\.json/.test(text))) {
+      assert.equal(path.basename(file), 'provider-hub.js', `${file} mentions Claude's credential file`);
+      assert.doesNotMatch(line, /readFile|createReadStream|open\(/, file);
+    }
+  }
+});

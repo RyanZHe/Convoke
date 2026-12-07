@@ -20,41 +20,6 @@
   "engines": {
     "node": ">=22.13"
   },
-  "build": {
-    "appId": "com.convoke.workspace",
-    "productName": "Convoke",
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "desktop/**",
-      "src/**",
-      "public/**",
-      "plugins/**",
-      "package.json"
-    ],
-    "win": {
-      "icon": "public/favicon.ico",
-      "target": "nsis"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true
-    },
-    "mac": {
-      "target": [
-        "dmg",
-        "zip"
-      ],
-      "category": "public.app-category.productivity"
-    },
-    "asarUnpack": [
-      "src/**",
-      "public/*.js",
-      "plugins/**",
-      "node_modules/**"
-    ]
-  },
   "devDependencies": {
     "electron": "^45.2.3",
     "electron-builder": "^26.18.0",

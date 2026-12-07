@@ -1,6 +1,8 @@
-import { avatarMood } from '/pet-mood.js';
+import { avatarMood, POSE_PFP } from '/pet-mood.js';
+import { agentPfpPreset, createPfp, updatePfp } from '/teammate-pfp.js';
 
-// The desktop shell opens this page once per agent: /pet?agent=<runtime id>&name=<display name>.
+// The desktop shell opens this page once per agent: /pet?agent=<runtime id>&name=<display name>&art=<character|builtin>.
+// Character art is non-commercial fan art that only some builds include; every build has the built-in picture.
 const params = new URLSearchParams(location.search);
 const agent = /^[\w-]{1,40}$/.test(params.get('agent') || '') ? params.get('agent') : 'claude';
 const agentName = (params.get('name') || 'Agent').slice(0, 40);
@@ -14,8 +16,21 @@ const DRAG_SLOP = 4;
 
 document.body.dataset.agent = agent;
 avatar.setAttribute('aria-label', `${agentName} avatar`);
-strip.addEventListener('load', () => { document.body.dataset.ready = 'true'; });
-strip.src = `/pet/${agent}.webp`;
+let pfp = null;
+function useBuiltinArt() {
+  if (pfp) return;
+  pfp = createPfp({ preset: agentPfpPreset(agent), label: agentName });
+  strip.remove();
+  document.getElementById('sprite').append(pfp);
+  document.body.dataset.art = 'builtin';
+  document.body.dataset.ready = 'true';
+}
+if (params.get('art') === 'character') {
+  document.body.dataset.art = 'character';
+  strip.addEventListener('load', () => { document.body.dataset.ready = 'true'; });
+  strip.addEventListener('error', useBuiltinArt, { once: true });
+  strip.src = `/pet/${agent}.webp`;
+} else useBuiltinArt();
 
 const state = { activity: undefined, reaction: null, pettedAt: 0, hovering: false, lastActiveAt: Date.now() };
 let seenOutcome = null;
@@ -34,6 +49,7 @@ function render() {
   const mood = avatarMood(state, now);
   if (mood.pose !== 'idle' && mood.pose !== 'sleeping') state.lastActiveAt = now;
   document.body.dataset.pose = mood.pose;
+  if (pfp) { const [state, expression] = POSE_PFP[mood.pose] || POSE_PFP.idle; updatePfp(pfp, { state, expression }); }
   document.body.dataset.scene = mood.motion || '';
   document.body.style.setProperty('--peer-direction', mood.direction || 1);
   mark.textContent = mood.mark || '';

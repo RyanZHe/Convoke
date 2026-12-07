@@ -322,6 +322,8 @@
               </div>
               <p id="teamTransport" class="settings-help"></p>
               <label id="teamPlaintextOption" class="avatar-toggle" hidden><input id="teamAllowPlaintext" type="checkbox"> I trust this network. Share without encryption.</label>
+              <label class="avatar-toggle"><input id="teamSharedAgentUse" type="checkbox" aria-describedby="teamSharedAgentUseHelp"> Members may ask agents in conversations that allow it</label>
+              <p id="teamSharedAgentUseHelp" class="settings-help">Turn this on only if the provider accounts you use here allow requests from other people, such as an organization plan or separate credentials and billing for each person. A personal subscription is for you alone, and an API key does not by itself make shared use allowed.</p>
               <h4 class="team-subtitle">People</h4>
               <div id="teamMembers" class="team-list"></div>
               <form id="teamInviteForm" class="team-row team-invite">
@@ -767,7 +769,7 @@
         <label><input type="radio" name="teamRoomAccess" value=""> Not shared</label>
         <label><input type="radio" name="teamRoomAccess" value="read"> Team can read</label>
         <label><input type="radio" name="teamRoomAccess" value="chat"> Members can post messages</label>
-        <label><input type="radio" name="teamRoomAccess" value="agents"> Members can post and ask agents</label>
+        <label id="teamRoomAgentsOption"><input type="radio" name="teamRoomAccess" value="agents"> Members can post and ask agents</label>
       </fieldset>
       <p id="teamRoomWarning" class="dialog-help team-warning" hidden></p>
       <p id="teamRoomError" role="alert" hidden></p>

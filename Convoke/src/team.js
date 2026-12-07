@@ -83,6 +83,21 @@ export function roomAccess(value) {
   return value;
 }
 
+// A personal provider plan is for its owner. Members may direct the host's agents only after the host
+// confirms that the provider accounts in use allow other people's requests (an organization arrangement,
+// or separate credentials and billing). Convoke cannot infer that: an API key alone does not prove it.
+export const SHARED_AGENT_USE_REQUIRED = 'Members can ask agents only after you confirm, in Settings → Team, that your provider accounts allow requests from other people.';
+export function sharedAgentUse(data) {
+  return typeof data?.team?.sharedAgentUse?.confirmedAt === 'string';
+}
+export function setSharedAgentUse(data, allowed, now = Date.now()) {
+  if (typeof allowed !== 'boolean') throw new Error('Choose whether members may ask agents.');
+  const team = teamData(data);
+  if (allowed) team.sharedAgentUse = { confirmedAt: new Date(now).toISOString() };
+  else delete team.sharedAgentUse;
+  return allowed;
+}
+
 function pruneInvites(team, now = Date.now()) {
   team.invites = team.invites.filter(invite => Date.parse(invite.expiresAt) > now);
 }
@@ -185,11 +200,16 @@ export function teamRoomSnapshot(data, room, { operation, busy = false, hostName
     status: agent.approvals?.length ? 'Waiting for the host to approve' : agent.status || 'Working',
     live: (agent.activity?.entries || []).filter(entry => entry.kind === 'text' && typeof entry.text === 'string').map(entry => entry.text).join('\n\n').slice(-16_000),
   }));
+  // Agents can read files on the host, so members direct them only over HTTPS, and only once the host
+  // has confirmed that its provider accounts allow other people's requests.
+  const askBlocked = room.team.access !== 'agents' ? null
+    : !sharedAgentUse(data) ? 'The host has not allowed team members to ask agents.'
+      : !tls ? 'Asking agents needs HTTPS team sharing.' : null;
   return {
     id: room.id, title: room.title, access: room.team.access, busy,
     project: room.project?.path ? path.basename(room.project.path) : room.remote?.path ? path.posix.basename(room.remote.path) : null,
-    // Agents can read files on the host, so members direct them only over HTTPS.
-    canAsk: room.team.access === 'agents' && tls,
+    canAsk: room.team.access === 'agents' && !askBlocked,
+    ...(askBlocked ? { askBlocked } : {}),
     agents, messages: messages.reverse(),
   };
 }
@@ -370,6 +390,7 @@ export function createTeamServer({ getData, save, roomState, post, onChange = ()
       if (!room) fail(404);
       if (member.role !== 'member' || room.team.access === 'read') fail(403, 'You can read this room but not post in it.');
       if (ask && room.team.access !== 'agents') fail(403, 'Only the host can ask agents in this room.');
+      if (ask && !sharedAgentUse(getData())) fail(403, 'The host has not allowed team members to ask agents.');
       if (ask && !run.tls) fail(403, 'Asking agents needs HTTPS team sharing.');
       const recent = (run.posts.get(member.id) || []).filter(time => now() - time < 60_000);
       if (recent.length >= POSTS_PER_MINUTE) fail(429);

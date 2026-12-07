@@ -65,9 +65,13 @@ export function installTeamSharing({ request, child, toast, copyText, confirmAct
     el('teamInvite').disabled = busy || !active;
     el('teamInvite').title = active ? '' : 'Start sharing to create invite links.';
     if (document.activeElement !== el('teamHostName')) el('teamHostName').value = live?.hostName || data.hostName || 'Host';
+    el('teamSharedAgentUse').checked = sharedAgentUse();
+    el('teamSharedAgentUse').disabled = busy;
     renderMembers(live?.members || data.members);
     renderInvites(data.invites);
   }
+
+  const sharedAgentUse = () => Boolean(getState()?.team?.sharedAgentUse ?? data?.sharedAgentUse);
 
   function renderMembers(members) {
     const list = el('teamMembers');
@@ -136,6 +140,17 @@ export function installTeamSharing({ request, child, toast, copyText, confirmAct
   }
 
   el('teamAllowPlaintext').onchange = sync;
+  // A personal provider plan is for its owner, so members ask agents only after the host says the accounts allow it.
+  async function setSharedAgentUse(allowed) {
+    try { await call('/api/team/agent-use', { method: 'PUT', body: JSON.stringify({ allowed }) }); toast(allowed ? 'Members may ask agents where a conversation allows it' : 'Only you can ask agents now'); }
+    catch (error) { toast(error.message, { tone: 'error' }); }
+    onChange();
+  }
+  el('teamSharedAgentUse').onchange = event => {
+    if (!event.target.checked) return void setSharedAgentUse(false);
+    event.target.checked = false;
+    confirmAction('Let members ask agents?', 'Confirm that every provider account your agents use here allows requests from other people, for example an organization plan or separate credentials and billing for each person. A personal subscription is for you alone. Replies run on this computer with your agents’ access.', false, () => setSharedAgentUse(true), { confirmLabel: 'Allow' });
+  };
   el('startTeam').onclick = async () => {
     try { await call('/api/team/start', { method: 'POST', body: JSON.stringify({ address: el('teamAddress').value, allowPlaintext: el('teamAllowPlaintext').checked }) }); toast('Team sharing started'); }
     catch (error) { toast(error.message, { tone: 'error' }); }
@@ -170,6 +185,11 @@ export function installTeamSharing({ request, child, toast, copyText, confirmAct
     const access = choice();
     const folder = room.project?.path;
     const warnings = [];
+    const allowed = sharedAgentUse();
+    el('teamRoomAgentsOption').querySelector('input').disabled = !allowed;
+    el('teamRoomAgentsOption').title = allowed ? '' : 'Allow members to ask agents in Settings → Team first.';
+    if (!allowed && access !== 'agents') warnings.push('To let members ask agents, first confirm in Settings → Team that your provider accounts allow other people’s requests.');
+    if (!allowed && access === 'agents') warnings.push('Members cannot ask agents until you confirm in Settings → Team that your provider accounts allow other people’s requests.');
     if (access === 'agents' && folder) warnings.push(`Members will be able to ask this conversation’s agents to read and change files in ${folder} and run commands there.`);
     else if (access === 'agents') warnings.push('Members will be able to start agent replies here, using the agents you last asked. Some agents can read files on this computer while answering.');
     if (access === 'agents') warnings.push('Grant this only to people you trust with the host agent’s access. Replies run on this computer, and an agent may be able to read files outside the project. Asking agents requires HTTPS.');

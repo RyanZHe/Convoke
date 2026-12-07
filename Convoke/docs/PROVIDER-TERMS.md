@@ -38,6 +38,8 @@ Native Claude refreshes use the official SDK control API. The API is currently m
 
 Personal subscriptions should remain owner-only. Team sharing, phone access, webhooks, channels, and a headless host do not make one person's subscription eligible for other people's requests. Before allowing another person to trigger provider work, use an organization/team arrangement that explicitly permits it or separate credentials and billing for each user. Convoke cannot infer that eligibility from the presence of an API key.
 
+Team mode enforces this. Invited members can read and post, but they cannot ask the host's agents until the host turns on **Settings → Team → Members may ask agents** and confirms that the provider accounts in use allow other people's requests. Until then, a conversation cannot be set to let members ask agents, and member requests are refused even in conversations that allowed it before. Turning the setting off blocks member requests immediately. Phone access remains owner-only because it pairs the host's own device. Future Spaces, two-way channels, and headless hosts must use the same check (`sharedAgentUse` in `src/team.js`).
+
 ## Verification
 
 The Node suite includes regression checks that:
@@ -48,4 +50,6 @@ The Node suite includes regression checks that:
 - unattended consumer-OAuth SDK runs are rejected before reaching a provider adapter;
 - official CLI, interactive SDK, and API-billed unattended paths remain available;
 - delegated work preserves the parent run's unattended policy;
-- old account measurements are not exposed after a configuration identity change.
+- old account measurements are not exposed after a configuration identity change;
+- no module in `src/`, `desktop/`, `public/`, or `plugins/` reads provider sign-in stores, renews tokens, or calls private usage endpoints, and Claude's credential file is only checked for its modification time;
+- Team members cannot start agent replies until the host confirms shared-use eligibility, and lose that ability as soon as the host withdraws it.

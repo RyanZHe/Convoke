@@ -51,7 +51,7 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
     // Setting the size with the position keeps Windows from resizing a transparent window on scaled displays.
     window.setBounds({ ...placePetWindow(size, { x, y }, workAreas()), ...size });
   }
-  function open(id, name, index) {
+  function open(id, name, art, index) {
     const window = new BrowserWindow({
       ...bounds(id, index), title: `${name} avatar`, show: false,
       frame: false, transparent: true, backgroundColor: '#00000000', hasShadow: false,
@@ -70,8 +70,8 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
     window.webContents.on('will-navigate', event => event.preventDefault());
     window.once('ready-to-show', () => { if (show && !window.isDestroyed()) window.showInactive(); });
     window.on('closed', () => { if (avatars.get(id)?.window === window) avatars.delete(id); });
-    avatars.set(id, { window, name });
-    window.loadURL(`${baseUrl}/pet?agent=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}`).catch(() => {});
+    avatars.set(id, { window, name, art });
+    window.loadURL(`${baseUrl}/pet?agent=${encodeURIComponent(id)}&name=${encodeURIComponent(name)}&art=${art === 'character' ? 'character' : 'builtin'}`).catch(() => {});
   }
   function close(id) {
     const avatar = avatars.get(id);
@@ -87,10 +87,11 @@ export function createDesktopAvatars({ server, baseUrl, openMain, show = true })
       if (!window.isDestroyed()) window.webContents.send('avatar:scene', null);
     }
     const agents = current.enabled ? await server.avatars.agents() : [];
-    for (const id of [...avatars.keys()]) if (!agents.some(agent => agent.id === id)) close(id);
+    // A window whose artwork changed (a runtime restarted with other art) opens again with the new art.
+    for (const id of [...avatars.keys()]) if (!agents.some(agent => agent.id === id && agent.art === avatars.get(id).art)) close(id);
     agents.forEach((agent, index) => {
       const avatar = avatars.get(agent.id);
-      if (!avatar) return open(agent.id, agent.name, index);
+      if (!avatar) return open(agent.id, agent.name, agent.art, index);
       const next = bounds(agent.id, index);
       const now = avatar.window.getBounds();
       if (current.positions[agent.id] && now.height !== next.height) {

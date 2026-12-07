@@ -4,6 +4,12 @@ export const POSES = ['idle', 'greeting', 'working', 'alert', 'done', 'failed', 
 export const REACTION_MS = 6000;
 export const PETTED_MS = 1600;
 export const SLEEP_AFTER_MS = 5 * 60000;
+// Without the character art, an avatar is a built-in profile picture (teammate-pfp.js): each pose
+// becomes a status ring and a face.
+export const POSE_PFP = Object.freeze({
+  idle: ['idle', 'calm'], greeting: ['idle', 'happy'], working: ['working', 'active'], alert: ['needs', 'attentive'],
+  done: ['done', 'happy'], failed: ['needs', 'sad'], petted: ['idle', 'happy'], sleeping: ['idle', 'sleepy'],
+});
 
 function quote(title) {
   const text = String(title || 'Chat').trim() || 'Chat';

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { Store, addMessage, newConversation } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import { transcriptLine } from '../src/attachments.js';
-import { cleanName, createInvite, memberForToken, redeemInvite, teamRoomSnapshot } from '../src/team.js';
+import { cleanName, createInvite, memberForToken, redeemInvite, setSharedAgentUse, sharedAgentUse, teamRoomSnapshot } from '../src/team.js';
 import { deriveAttentionItems } from '../public/attention-inbox.js';
 
 const address = '127.0.0.1';
@@ -52,7 +52,13 @@ test('room snapshots attribute people and agents, and agents with tools need HTT
     ['host', 'Sam', 'Host here'], ['member', 'Ada', 'Ada here'], ['agent', 'Codex', 'Agent answer'], ['agent', 'codex', 'The reply could not be completed.'],
   ], 'members see current names, and error details stay on the host');
   assert.equal(snapshot.canAsk, false, 'agents can read host files, so asking needs HTTPS');
+  const unconfirmed = teamRoomSnapshot(data, room, { tls: true });
+  assert.equal(unconfirmed.canAsk, false, 'a personal plan stays owner-only until the host confirms shared use');
+  assert.match(unconfirmed.askBlocked, /host has not allowed/);
+  setSharedAgentUse(data, true);
+  assert.match(teamRoomSnapshot(data, room).askBlocked, /needs HTTPS/);
   assert.equal(teamRoomSnapshot(data, room, { tls: true }).canAsk, true);
+  assert.equal(teamRoomSnapshot(data, room, { tls: true }).askBlocked, undefined);
   room.team.access = 'chat';
   assert.equal(teamRoomSnapshot(data, room, { tls: true }).canAsk, false);
   room.project = { path: '/work/app', access: 'edit' };
@@ -178,7 +184,8 @@ test('members join with an invite, see only shared rooms, post under their name,
   await waitFor(() => frames.join('').includes('Can we ship Friday?'), 'the live snapshot');
 
   // Over plain HTTP, members never start agents, even in a room that allows it.
-  await desktop(`/api/conversations/${room.id}/team`, 'PUT', { access: 'agents' });
+  await desktop('/api/team/agent-use', 'PUT', { allowed: true });
+  assert.equal((await desktop(`/api/conversations/${room.id}/team`, 'PUT', { access: 'agents' })).status, 200);
   const refused = await ada.post('/team/messages', { roomId: room.id, body: 'Summarize the plan', ask: true });
   assert.equal(refused.status, 403);
   assert.match((await refused.json()).error, /needs HTTPS/);
@@ -198,6 +205,40 @@ test('members join with an invite, see only shared rooms, post under their name,
   await desktop('/api/team/stop', 'POST');
   assert.equal(store.data.team.sharing, undefined);
   await assert.rejects(fetch(origin + '/team'));
+});
+
+test('members cannot ask agents until the host confirms its provider accounts allow shared use', async t => {
+  const { store, room, runs, desktop } = await fixture(t);
+  assert.equal((await desktop('/api/team')).body.sharedAgentUse, false, 'personal plans are owner-only by default');
+  const refusedRoom = await desktop(`/api/conversations/${room.id}/team`, 'PUT', { access: 'agents' });
+  assert.equal(refusedRoom.status, 409);
+  assert.match(refusedRoom.body.error, /provider accounts allow requests from other people/);
+  assert.equal(room.team, undefined);
+  assert.equal((await desktop('/api/team/agent-use', 'PUT', { allowed: 'yes' })).status, 400);
+  assert.equal(sharedAgentUse(store.data), false);
+
+  const confirmed = await desktop('/api/team/agent-use', 'PUT', { allowed: true });
+  assert.equal(confirmed.body.sharedAgentUse, true);
+  assert.ok(Date.parse(store.data.team.sharedAgentUse.confirmedAt));
+  assert.equal((await desktop(`/api/conversations/${room.id}/team`, 'PUT', { access: 'agents' })).status, 200);
+
+  // Withdrawing the confirmation blocks members at once, even in a room that still allows agents.
+  assert.equal((await desktop('/api/team/agent-use', 'PUT', { allowed: false })).body.sharedAgentUse, false);
+  assert.equal(room.team.access, 'agents');
+  const started = await desktop('/api/team/start', 'POST', { address, allowPlaintext: true });
+  const origin = new URL(started.body.url).origin;
+  const invite = await desktop('/api/team/invites', 'POST', { name: 'Ada', role: 'member' });
+  const code = new URLSearchParams(new URL(invite.body.link).hash.slice(1)).get('invite');
+  const joined = await (await member(origin).post('/team/join', { code })).json();
+  const ada = member(origin, joined.token);
+  const refused = await ada.post('/team/messages', { roomId: room.id, body: 'Summarize the plan', ask: true });
+  assert.equal(refused.status, 403);
+  assert.match((await refused.json()).error, /host has not allowed team members to ask agents/);
+  const snapshot = (await (await ada.get(`/team/state?room=${room.id}`)).json()).room;
+  assert.equal(snapshot.canAsk, false);
+  assert.match(snapshot.askBlocked, /host has not allowed/);
+  assert.equal(runs.length, 0);
+  await desktop('/api/team/stop', 'POST');
 });
 
 // A throwaway self-signed certificate for 127.0.0.1, when OpenSSL is installed.
@@ -243,6 +284,7 @@ test('over HTTPS, members ask the room\'s agents, who see who asked', { skip: !c
   const { body: joined } = await httpsJson(`${origin}/team/join`, { method: 'POST', body: { code }, origin, ca });
   const as = (route, body) => httpsJson(origin + route, { method: body ? 'POST' : 'GET', body, token: joined.token, origin, ca });
 
+  await desktop('/api/team/agent-use', 'PUT', { allowed: true });
   await desktop(`/api/conversations/${room.id}/team`, 'PUT', { access: 'agents' });
   assert.equal((await as(`/team/state?room=${room.id}`)).body.room.canAsk, true);
   assert.equal((await as('/team/messages', { roomId: room.id, body: 'Context for everyone' })).status, 202);

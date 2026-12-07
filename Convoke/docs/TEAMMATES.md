@@ -45,7 +45,7 @@ None of Grok Bot, Claude Duet, Meta Muse, or OpenAI Dot lets **one persistent te
 
 | Feature / Capability | Orca (v1.4.x) | Grok Bot / Duet / Muse / Dot | Convoke today | Priority | Target Phase |
 | --- | --- | --- | --- | --- | --- |
-| **TOS-clean auth & commercial-safe default avatars** | Official CLI/PTY plus managed account homes, token-based usage polling, hot-swap, and optional limit-triggered account switching | Managed cloud auth & first-party art | Native provider adapters plus official CLI replies; conservative unattended auth and CC-BY-NC avatar cleanup still required | **P0** | Phase 0 |
+| **TOS-clean auth & commercial-safe default avatars** | Official CLI/PTY plus managed account homes, token-based usage polling, hot-swap, and optional limit-triggered account switching | Managed cloud auth & first-party art | Official adapters only; unattended Claude SDK runs need API/cloud billing; Team agent requests are owner-only until the host confirms shared-use eligibility; packaged builds ship first-party SVG avatars and leave out the CC BY-NC-SA sprites | **P0** | Phase 0 (baseline done) |
 | **Persistent Teammate entity (`SOUL.md` / `RULES.md` / `MEMORY.md`)** | Markdown bot souls & memory | Named persistent coworkers with editable memory | Goals/schedules/memory are tied to conversations, not durable agents | **P0** | Phase 1 |
 | **Today’s Brief (proactive landing view)** | Fleet dashboard | Duet Morning Brief + Dot nudges | Attention Inbox + Proposal Inbox are separate secondary surfaces | **P0** | Phase 1 |
 | **3-Tier Sentinel Approval Gates (`Observe` / `Prepare` / `External Act`)** | CLI flags / manual diff review | Duet checkpoints + Muse Sentinel | Per-tool Ask/Auto/Approve-all; no exact-payload draft approval or rule-capture loop | **P0** | Phase 1 |
@@ -263,19 +263,28 @@ Follows the same migration & revision-check conventions established in [src/core
   - Native Claude plan reads use the official Agent SDK `get_usage` control request with `skipBehaviors: true` (no model turn). CLI/fallback usage comes from the latest official `rate_limit_event`; no custom status-line shell hook is needed for headless `claude -p` sessions.
   - Cursor retains official per-run token/cost reporting through `agent.getUsage()`. Whole-plan percentages use the SDK key against an unofficial endpoint (default on, can be turned off); sign-in sessions are never extracted. See `PROVIDER-TERMS.md`.
   - Added [PROVIDER-TERMS.md](PROVIDER-TERMS.md) documenting invocation and credential boundaries, and linked it from [README.md](../../README.md).
+  - **Owner-only Team agents:** invited members can ask the host's agents only after the host confirms, in **Settings → Team**, that the provider accounts in use allow other people's requests (`team.sharedAgentUse`, `PUT /api/team/agent-use`). Without it, `PUT /api/conversations/:id/team { access: "agents" }` returns 409, member asks return 403 even in rooms that already allow agents, and snapshots report `canAsk: false` with an `askBlocked` reason. The server checks again before starting a member's turn. `sharedAgentUse(data)` in [src/team.js](../src/team.js) is the gate Spaces and two-way channels must reuse.
+  - A repository-wide source scan (`test/provider-policy.test.js`) covers every module in `src/`, `desktop/`, `public/`, and `plugins/` for credential extraction, token renewal, Cursor session access, and private usage endpoints. Claude's own credential file may only be `stat()`ed for change detection.
+  - SDK check (2026-12-07): the bundled `@anthropic-ai/claude-agent-sdk` 0.3.322 still marks `get_usage` experimental; the same-configuration official-report fallback and its tests remain in place.
 - **Remaining work:**
-  - Keep personal subscriptions owner-only in Team/Spaces/channels. The current Team mode can let invited members ask host agents, so shared use requires an eligible organization arrangement or separate per-user credentials; API-key presence alone does not prove eligibility.
-  - Revalidate provider terms and SDK stability before Phase 1. Claude's `get_usage` control method is currently marked experimental, so same-configuration official-report fallback must remain intact.
+  - Revalidate each provider's current terms before Phase 1 ships unattended teammates. This is a human review; the code records boundaries, not eligibility.
+  - Apply the `sharedAgentUse` gate to Spaces (3.1), two-way channels (3.2), and any headless host (3.3) as they are built.
 - **Acceptance criteria:**
   - Automated source/unit tests verify no credential extraction, token renewal, Cursor database/session access, or private Claude/Cursor usage calls.
   - Attempting an unattended Claude Agent SDK run without API-key/supported-cloud billing returns a clear setup prompt; interactive SDK and official CLI paths remain functional.
   - Native refreshes, CLI fallback, account-identity changes, unattended subagent propagation, and Cursor's supported no-quota response all have regression coverage.
+  - Members cannot start provider work from Team mode until the host confirms shared-use eligibility, and withdrawing the confirmation blocks them at once.
 
 #### Milestone 0.2 — Commercial-Safe Default Pfp Assets
-- **Scope:**
+- **Implemented baseline:**
+  - [public/teammate-pfp.js](../public/teammate-pfp.js) and [public/teammate-pfp.css](../public/teammate-pfp.css): eight first-party SVG presets (round, square, and blob faces in theme-aware colours), the four states (`idle`, `working`, `needs`, `done`) as a status ring, dot, and expression, two extra faces (`sleepy`, `sad`), reduced-motion handling, and a custom photo that keeps the same ring. Photos load only from a same-origin path, a blob, or inline PNG/JPEG/WebP data. Hover glance, click bounce, and the status bubble remain for Milestone 1.4.
+  - Desktop avatars use the built-in picture whenever character art is unavailable, mapping each of the eight poses to a state and face (`POSE_PFP` in [public/pet-mood.js](../public/pet-mood.js)). Every enabled chat agent now gets an avatar.
+  - Build configuration moved to [electron-builder.js](../electron-builder.js). Packaged builds exclude `public/pet/**` unless `CONVOKE_AVATAR_ART=characters`; at runtime, `CONVOKE_AVATAR_ART=builtin` turns the sprites off where they exist, and the server returns 404 for them.
+  - `npm run test:desktop` runs the avatar checks with built-in art by default and fails if an avatar window requests a character sprite. `CONVOKE_AVATAR_ART=characters npm run test:desktop` checks the sprite path.
+- **Original scope:**
   - Create a commercial-safe, theme-aware built-in SVG Pfp library (`public/teammate-pfp.js`) supporting 4 states (`idle`, `working`, `needs`, `done`) and custom user image upload.
   - Gate the non-commercial CC-BY-NC-SA sprite sheets in `Convoke/public/pet/` behind a non-commercial build flag (or replace them with first-party commercial art) so packaged commercial builds contain zero NC-licensed assets.
-- **Touchpoints:** [src/pet.js](../src/pet.js), [desktop/avatars.js](../desktop/avatars.js), `public/teammate-pfp.js`, [package.json](../package.json).
+- **Touchpoints:** [src/pet.js](../src/pet.js), [desktop/avatars.js](../desktop/avatars.js), `public/teammate-pfp.js`, [electron-builder.js](../electron-builder.js) (formerly the `build` key in [package.json](../package.json)).
 - **Acceptance criteria:**
   - `npm run test:desktop` passes with the new SVG Pfp defaults enabled and zero references to NC artwork in commercial build mode.
 

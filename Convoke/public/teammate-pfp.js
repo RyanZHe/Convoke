@@ -1,0 +1,149 @@
+// Built-in teammate profile pictures: simple faces drawn in code, inside a ring that shows what the
+// teammate is doing. They are first-party artwork under the project's MIT licence, so every build may
+// ship them. Styles live in teammate-pfp.css; colours follow the app theme (or the system, on pages
+// that set data-pfp-scheme="system" on the root element).
+//
+// States: idle (muted ring, resting eyes), working (turning arc), needs (pulsing warning ring),
+// done (success ring, happy face). A custom photo gets the same ring in place of the face.
+
+export const PFP_STATES = Object.freeze(['idle', 'working', 'needs', 'done']);
+export const PFP_EXPRESSIONS = Object.freeze(['calm', 'active', 'attentive', 'happy', 'sleepy', 'sad']);
+const STATE_EXPRESSIONS = { idle: 'calm', working: 'active', needs: 'attentive', done: 'happy' };
+
+// A preset is a face shape and a colour. Hue and saturation feed the theme-aware colours in the CSS.
+export const PFP_PRESETS = Object.freeze({
+  'circle-blue': { shape: 'round', hue: 214, saturation: 70 },
+  'circle-green': { shape: 'round', hue: 152, saturation: 46 },
+  'circle-amber': { shape: 'round', hue: 38, saturation: 80 },
+  'circle-rose': { shape: 'round', hue: 344, saturation: 62 },
+  'square-violet': { shape: 'square', hue: 262, saturation: 52 },
+  'square-teal': { shape: 'square', hue: 178, saturation: 48 },
+  'blob-coral': { shape: 'blob', hue: 14, saturation: 68 },
+  'blob-slate': { shape: 'blob', hue: 218, saturation: 16 },
+});
+export const DEFAULT_PFP_PRESET = 'circle-blue';
+const AGENT_PRESETS = {
+  codex: 'square-teal', claude: 'blob-coral', 'cursor-agent': 'blob-slate', antigravity: 'circle-blue',
+  'opencode-go': 'square-violet', 'opencode-zen': 'circle-amber', openrouter: 'circle-rose',
+};
+
+export const pfpPreset = id => Object.hasOwn(PFP_PRESETS, id) ? id : DEFAULT_PFP_PRESET;
+export const pfpState = value => PFP_STATES.includes(value) ? value : 'idle';
+export const pfpExpression = (state, expression) => PFP_EXPRESSIONS.includes(expression) ? expression : STATE_EXPRESSIONS[pfpState(state)];
+
+// A stable default for an agent or teammate id, so the same one always gets the same face.
+export function agentPfpPreset(id) {
+  if (Object.hasOwn(AGENT_PRESETS, id)) return AGENT_PRESETS[id];
+  const names = Object.keys(PFP_PRESETS);
+  let hash = 0;
+  for (const char of String(id || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return names[hash % names.length];
+}
+
+// Custom photos come from this app (a same-origin path), a local blob, or an inline PNG/JPEG/WebP.
+// Anything else, such as a remote URL that would leak a request, is refused.
+export function safePfpImage(src) {
+  if (typeof src !== 'string' || src.length > 4_000_000) return null;
+  if (/^\/(?![/\\])[^\s]*$/.test(src)) return src;
+  if (/^blob:/.test(src)) return src;
+  if (/^data:image\/(?:png|jpeg|webp);base64,[a-z0-9+/]+=*$/i.test(src)) return src;
+  return null;
+}
+
+// The drawing as plain data, [tag, attributes, children], so it can be checked without a DOM.
+// The face sits inside a 64-unit square; the ring has radius 30.
+const SHAPES = {
+  round: ['circle', { cx: 32, cy: 32, r: 24.5 }],
+  square: ['rect', { x: 10, y: 10, width: 44, height: 44, rx: 14 }],
+  blob: ['path', { d: 'M33 7.6c12.6.6 23 10.1 23.4 22.9.4 14-9.4 25.6-23.4 26.1C19 57.1 7.6 47.4 7.5 33.4 7.4 19.3 19.4 7 33 7.6Z' }],
+};
+const eye = (cx, rx, ry, catchlight) => [
+  ['ellipse', { class: 'tm-pfp-ink', cx, cy: 31, rx, ry }],
+  ...(catchlight ? [['circle', { class: 'tm-pfp-catch', cx: cx + 1, cy: 29.6, r: 1 }]] : []),
+];
+const stroke = d => ['path', { class: 'tm-pfp-stroke', d }];
+const EXPRESSIONS = {
+  calm: () => [...eye(25, 2.5, 3.1), ...eye(39, 2.5, 3.1)],
+  active: () => [...eye(25, 2.9, 3.7, true), ...eye(39, 2.9, 3.7, true)],
+  attentive: () => [...eye(25, 3.2, 4.2, true), ...eye(39, 3.2, 4.2, true), stroke('M21.5 23.6l6-1.4'), stroke('M42.5 23.6l-6-1.4')],
+  happy: () => [stroke('M22 32.5q3-4.2 6 0'), stroke('M36 32.5q3-4.2 6 0'), stroke('M28.5 39.5q3.5 3.2 7 0'),
+    ['ellipse', { class: 'tm-pfp-cheek', cx: 19.5, cy: 37, rx: 3, ry: 1.8 }], ['ellipse', { class: 'tm-pfp-cheek', cx: 44.5, cy: 37, rx: 3, ry: 1.8 }]],
+  sleepy: () => [stroke('M22 31.5q3 2.4 6 0'), stroke('M36 31.5q3 2.4 6 0')],
+  sad: () => [...eye(25, 2.4, 2.9), ...eye(39, 2.4, 2.9), stroke('M21.5 26.4l6-1.8'), stroke('M42.5 26.4l-6-1.8'), stroke('M29 41.5q3-2.6 6 0')],
+};
+
+export function pfpFace(preset, expression) {
+  const { shape } = PFP_PRESETS[pfpPreset(preset)];
+  const [tag, attrs] = SHAPES[shape];
+  return ['g', { class: 'tm-pfp-face' }, [
+    [tag, { ...attrs, class: 'tm-pfp-face-bg' }],
+    ['ellipse', { class: 'tm-pfp-shine', cx: 24, cy: 18, rx: 9, ry: 5, transform: 'rotate(-24 24 18)' }],
+    ['g', { class: 'tm-pfp-expression' }, EXPRESSIONS[pfpExpression('idle', expression)]()],
+  ]];
+}
+
+export function pfpDrawing({ preset, expression, photo = false } = {}) {
+  return ['svg', { class: 'tm-pfp-svg', viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' }, [
+    ['circle', { class: 'tm-pfp-track', cx: 32, cy: 32, r: 30, pathLength: 100 }],
+    ['circle', { class: 'tm-pfp-arc', cx: 32, cy: 32, r: 30, pathLength: 100 }],
+    ...(photo ? [] : [pfpFace(preset, expression)]),
+  ]];
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+function build(doc, [tag, attrs, children = []]) {
+  const node = doc.createElementNS(SVG, tag);
+  for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+  for (const item of children) node.append(build(doc, item));
+  return node;
+}
+
+const STATE_WORDS = { idle: 'Idle', working: 'Working', needs: 'Needs you', done: 'Done' };
+
+// One profile picture. `image` replaces the face with a custom photo; `label` names it for screen readers.
+export function createPfp({ preset, image, state, expression, label = 'Teammate' } = {}, doc = globalThis.document) {
+  const photo = safePfpImage(image);
+  const chosen = pfpPreset(preset);
+  const root = doc.createElement('span');
+  root.className = 'tm-pfp';
+  root.setAttribute('role', 'img');
+  root.dataset.preset = chosen;
+  root.dataset.label = String(label).slice(0, 80);
+  const { hue, saturation } = PFP_PRESETS[chosen];
+  // CSSOM custom properties, which the app's style-src policy allows (style attributes are not).
+  root.style.setProperty('--pfp-hue', String(hue));
+  root.style.setProperty('--pfp-sat', `${saturation}%`);
+  root.append(build(doc, pfpDrawing({ preset: chosen, expression: pfpExpression(state, expression), photo: Boolean(photo) })));
+  if (photo) {
+    const img = doc.createElement('img');
+    img.className = 'tm-pfp-photo';
+    img.alt = '';
+    img.draggable = false;
+    img.decoding = 'async';
+    img.src = photo;
+    root.dataset.photo = 'true';
+    root.append(img);
+  }
+  const dot = doc.createElement('span');
+  dot.className = 'tm-pfp-dot';
+  dot.setAttribute('aria-hidden', 'true');
+  root.append(dot);
+  updatePfp(root, { state, expression });
+  return root;
+}
+
+// Moves a picture to a new state or face. Unchanged values touch nothing, so it is cheap to call often.
+export function updatePfp(root, { state, expression, label } = {}) {
+  const nextState = pfpState(state ?? root.dataset.state);
+  const nextExpression = pfpExpression(nextState, expression);
+  if (label !== undefined) root.dataset.label = String(label).slice(0, 80);
+  if (root.dataset.state !== nextState) root.dataset.state = nextState;
+  if (root.dataset.expression !== nextExpression) {
+    root.dataset.expression = nextExpression;
+    const holder = root.querySelector('.tm-pfp-expression');
+    if (holder) holder.replaceWith(build(root.ownerDocument, pfpFace(root.dataset.preset, nextExpression)[2][2]));
+  }
+  const spoken = `${root.dataset.label}: ${STATE_WORDS[nextState]}`;
+  if (root.getAttribute('aria-label') !== spoken) root.setAttribute('aria-label', spoken);
+  return root;
+}

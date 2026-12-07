@@ -26,6 +26,8 @@ for (const stream of [process.stdout, process.stderr]) {
 
 app.setName('Convoke');
 const smokeTest = process.argv.includes('--smoke-test');
+// The smoke test checks the commercial-safe built-in avatars unless CONVOKE_AVATAR_ART=characters asks for the sprites.
+const smokeAvatarArt = process.env.CONVOKE_AVATAR_ART === 'characters' ? 'characters' : 'builtin';
 app.setPath('userData', smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-profile-${process.pid}`) : desktopProfilePath(app.getPath('appData')));
 let server;
 let window;
@@ -133,19 +135,30 @@ async function openWindow() {
       const avatar = await avatarWindow.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 5000;
         while (!document.body.dataset.ready) {
-          if (Date.now() > deadline) return { error: 'sprite did not load' };
+          if (Date.now() > deadline) return { error: 'avatar art did not load' };
           await new Promise(resolve => setTimeout(resolve, 30));
         }
         const strip = document.getElementById('strip'), box = document.getElementById('avatar').getBoundingClientRect();
+        const pfp = document.querySelector('.tm-pfp'), ring = pfp?.getBoundingClientRect();
         return {
-          agent: document.body.dataset.agent, pose: document.body.dataset.pose,
-          cells: strip.naturalWidth / strip.naturalHeight / (box.width / box.height),
+          agent: document.body.dataset.agent, pose: document.body.dataset.pose, art: document.body.dataset.art,
+          cells: strip ? strip.naturalWidth / strip.naturalHeight / (box.width / box.height) : null,
+          pfp: pfp ? { state: pfp.dataset.state, expression: pfp.dataset.expression, label: pfp.getAttribute('aria-label'), face: Boolean(pfp.querySelector('.tm-pfp-face-bg')),
+            round: Math.abs(ring.width - ring.height) < 3, inside: ring.left >= box.left - 1 && ring.right <= box.right + 1 && Math.abs(ring.bottom - box.bottom) < 1.5,
+            hue: getComputedStyle(pfp).getPropertyValue('--pfp-hue').trim(), fill: getComputedStyle(pfp.querySelector('.tm-pfp-face-bg')).fill } : null,
+          // Built-in art must never touch the non-commercial sprites, not even with a failed request.
+          spriteRequests: performance.getEntriesByType('resource').filter(entry => /\\/pet\\/[^/]+\\.webp/.test(entry.name)).length,
+          spriteServed: (await fetch('/pet/' + document.body.dataset.agent + '.webp')).status,
           fits: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && Math.abs(box.bottom - innerHeight) < 1,
           bridge: typeof convokeAvatar?.dragStart === 'function',
           nodeAvailable: typeof process !== 'undefined' || typeof require !== 'undefined',
         };
       })()`);
-      if (avatar.error || avatar.agent !== id || avatar.pose !== 'idle' || Math.abs(avatar.cells - 8) > .05 || !avatar.fits || !avatar.bridge || avatar.nodeAvailable) throw new Error(`Desktop avatar ${id} failed: ${JSON.stringify(avatar)}`);
+      const artOk = smokeAvatarArt === 'characters'
+        ? avatar.art === 'character' && Math.abs(avatar.cells - 8) < .05 && avatar.spriteServed === 200
+        : avatar.art === 'builtin' && avatar.cells === null && avatar.spriteRequests === 0 && avatar.spriteServed === 404 && avatar.pfp?.state === 'idle' && avatar.pfp.expression === 'calm'
+          && avatar.pfp.face && avatar.pfp.round && avatar.pfp.inside && /: Idle$/.test(avatar.pfp.label) && avatar.pfp.hue && /^rgb/.test(avatar.pfp.fill);
+      if (avatar.error || avatar.agent !== id || avatar.pose !== 'idle' || !artOk || !avatar.fits || !avatar.bridge || avatar.nodeAvailable) throw new Error(`Desktop avatar ${id} failed: ${JSON.stringify(avatar)}`);
     }
     // Dragging reports no coordinates from the page: the window follows the cursor and its place is saved.
     const dragged = avatarWindows.get('codex');
@@ -159,6 +172,11 @@ async function openWindow() {
     dragged.webContents.send('avatar:scene', { pose: 'done', motion: 'wiggle', mark: '🎉', priority: true, until: Date.now() + 3500, bubble: null, direction: 1 });
     const answered = await dragged.webContents.executeJavaScript(`new Promise(resolve => setTimeout(() => resolve({ pose: document.body.dataset.pose, scene: document.body.dataset.scene, mark: document.getElementById('mark').textContent, shown: getComputedStyle(document.getElementById('mark')).display, dots: getComputedStyle(document.querySelector('.dots')).display }), 100))`);
     if (answered.pose !== 'done' || answered.scene !== 'wiggle' || answered.mark !== '🎉' || answered.shown !== 'flex' || answered.dots !== 'none') throw new Error('An agent-chosen avatar expression did not show: ' + JSON.stringify(answered));
+    if (smokeAvatarArt === 'builtin') {
+      // Each pose shows as a status ring and a face on the built-in picture.
+      const ring = await dragged.webContents.executeJavaScript(`({ state: document.querySelector('.tm-pfp').dataset.state, expression: document.querySelector('.tm-pfp').dataset.expression, happy: Boolean(document.querySelector('.tm-pfp-cheek')), dot: getComputedStyle(document.querySelector('.tm-pfp-dot')).display })`);
+      if (ring.state !== 'done' || ring.expression !== 'happy' || !ring.happy || ring.dot === 'none') throw new Error('The built-in avatar did not show the done state: ' + JSON.stringify(ring));
+    }
     server.avatars.update({ interactions: false });
     await desktopAvatars.sync();
     const stopped = await dragged.webContents.executeJavaScript(`document.body.dataset.scene`);
@@ -194,7 +212,7 @@ async function openWindow() {
     await desktopAvatars.sync();
     if (desktopAvatars.windows().size) throw new Error('Turning avatars off again left their windows open');
     await window.webContents.executeJavaScript(`location.hash = '#chat'`);
-    console.log('Desktop avatar windows, sprites, dragging, sizes and on/off setting passed');
+    console.log(`Desktop avatar windows (${smokeAvatarArt} art), dragging, sizes and on/off setting passed`);
     if (process.platform !== 'darwin' && window.isMenuBarVisible()) throw new Error('Menu bar is still visible');
     if (integratedTitleBar) {
       const [contentWidth, contentHeight] = window.getContentSize();
@@ -535,6 +553,20 @@ Also \(x_i^2\) and \[y = x + 1\].
       };
       if (document.getElementById('teamSettings').hidden) throw new Error('Team settings are hidden on the desktop');
       if (!document.getElementById('contextTeamRoom')) throw new Error('Team access menu item missing');
+      // Members may ask agents only after the host confirms its provider accounts allow other people's requests.
+      const sharedUse = document.getElementById('teamSharedAgentUse');
+      if (sharedUse.checked) throw new Error('Shared agent use should start off');
+      const early = await fetch('/api/conversations/smoke-room/team', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ access: 'agents' }) });
+      if (early.status !== 409) throw new Error('A room let members ask agents before the host confirmed shared use: ' + early.status);
+      sharedUse.click();
+      if (sharedUse.checked || !document.getElementById('reviewDialog').open) throw new Error('Allowing members to ask agents did not ask for confirmation');
+      document.getElementById('reviewConfirm').click();
+      const allowDeadline = Date.now() + 5000;
+      while (!sharedUse.checked && Date.now() < allowDeadline) await frame();
+      if (!sharedUse.checked || !(await json('/api/team')).sharedAgentUse) throw new Error('Confirming shared agent use was not saved');
+      sharedUse.click();
+      while (sharedUse.checked && Date.now() < allowDeadline + 5000) await frame();
+      if ((await json('/api/team')).sharedAgentUse) throw new Error('Turning shared agent use off was not saved');
       await json('/api/conversations/smoke-room/team', { method: 'PUT', body: JSON.stringify({ access: 'chat' }) });
       const deadline = Date.now() + 5000;
       while (!document.querySelector('[data-room-id="smoke-room"] .nav-team') && Date.now() < deadline) await frame();
@@ -1564,7 +1596,7 @@ if (!app.requestSingleInstanceLock()) {
       runtimeAvatars = await runtimeAvatarClient(runtime);
     } else {
       accessToken = randomBytes(32).toString('hex');
-      server = createApp({ desktopAvatars: true, env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity') } : {}) }, accessToken,
+      server = createApp({ desktopAvatars: true, env: { ...process.env, DATA_FILE: dataFile, ...(smokeTest ? { CONVOKE_ANTIGRAVITY_HOME: path.join(dataDir, 'antigravity'), CONVOKE_AVATAR_ART: smokeAvatarArt } : {}) }, accessToken,
       // The renderer is sandboxed and has no file access, so the native folder dialog is opened from here.
       pickFolderImpl: async () => {
         const options = { title: 'Choose a project folder', buttonLabel: 'Use this folder', properties: ['openDirectory'] };

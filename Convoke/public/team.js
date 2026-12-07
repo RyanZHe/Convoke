@@ -157,7 +157,7 @@ function syncComposer() {
   const ask = element('ask');
   ask.hidden = !room || room.access !== 'agents';
   ask.disabled = !connected || sending || empty || !room?.canAsk || room.busy;
-  ask.title = room && room.access === 'agents' && !room.canAsk ? 'Asking agents needs HTTPS team sharing.' : room?.busy ? 'Agents are already working in this room.' : "Post and ask the room's agents to reply";
+  ask.title = room && room.access === 'agents' && !room.canAsk ? room.askBlocked || 'Asking agents needs HTTPS team sharing.' : room?.busy ? 'Agents are already working in this room.' : "Post and ask the room's agents to reply";
 }
 
 function render(data) {
