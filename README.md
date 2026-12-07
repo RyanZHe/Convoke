@@ -46,6 +46,8 @@ One provider is enough for **Ask**. Models, usage limits, and billing depend on 
 
 Codex, Claude, Cursor, and OpenCode also offer **CLI compatibility** under **Settings → Connection**. This uses your existing CLI login and starts a fresh session for each turn. If a locally installed runtime is missing from the list, select **Rescan** in Settings.
 
+Account selection is manual: Convoke does not rotate accounts to work around a quota. For unattended or scheduled work, the native Claude SDK requires `ANTHROPIC_API_KEY` or supported Bedrock, Vertex, or Foundry billing; a personal Claude subscription uses the official CLI connection instead. Claude limits come from the official SDK or its latest reported rate-limit event. Cursor's supported SDK provides per-run token usage and cost, not whole-plan percentages. See [Provider invocation and credential boundaries](Convoke/docs/PROVIDER-TERMS.md).
+
 ## Work on a repository
 
 Attach a local folder to a conversation, or clone a repository from inside Convoke using your existing Git credentials. In **Ask**, choose the project's permission level. **Ask** prompts before edits. **Auto** allows ordinary edits and asks before shell commands or deletions. **Approve all** allows project operations without prompting. Approved Claude shell commands run with your operating-system account's access. Convoke refuses folders that are too broad or too sensitive to hand to an agent: drive roots, your whole home folder, operating system folders, and credential stores such as `~/.ssh` or `~/.aws`.
@@ -80,6 +82,8 @@ Existing installations may keep using a profile named `Teammates`. To move saved
 Pair a phone through **Settings → Phone access** on the same private network. Read-only project monitoring supports local HTTP with explicit consent. Project replies and approvals require HTTPS, configured with `CONVOKE_MOBILE_TLS_CERT` and `CONVOKE_MOBILE_TLS_KEY` for a certificate the phone trusts. Keep the development server bound to loopback.
 
 To work with other people, start sharing in **Settings → Team** and send each person a one-time invite link. They join from a browser on the same network and keep their name across visits. Choose **Team access** in a conversation's menu to let the team read it, let members post, or let members also ask its agents. Asking agents requires HTTPS, configured with `CONVOKE_TEAM_TLS_CERT` and `CONVOKE_TEAM_TLS_KEY`. Grant agent access only to people you trust with the host agent’s permissions, which can include reading files outside the project. You manage approvals, settings, and member removal. After switching between HTTP and HTTPS, issue a new sign-in link for each member.
+
+Team sharing does not make a personal provider subscription eligible for other people's requests. Keep personal plans owner-only; for shared agent access, use an organization arrangement that permits it or separate credentials and billing for each user.
 
 ## Development
 

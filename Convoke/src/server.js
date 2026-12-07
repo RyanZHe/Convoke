@@ -326,7 +326,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       // Opus and Fable (Claude), Sol and Astra (Codex) may delegate to Gemini and Grok subagents in Ask.
       if (openSubagents && mode === 'ask' && phase === 'answer' && runtime.transport !== 'cli') {
         const leadModel = runtime.model || (runtime.id === 'claude' ? (await readClaudeDefaultModel({ env }))?.id : '');
-        if (canLeadSubagents(runtime.id, leadModel)) subagents = openSubagents({ runtimes, leadRuntimeId: runtime.id, turnId, operation, signal, webSearch: Boolean(runtime.webSearch), onOperationsChange,
+        if (canLeadSubagents(runtime.id, leadModel)) subagents = openSubagents({ runtimes, leadRuntimeId: runtime.id, turnId, operation, signal, webSearch: Boolean(runtime.webSearch), unattended: Boolean(promptTurn.scheduled || promptTurn.goalId || promptTurn.researchId || promptTurn.featureRun), onOperationsChange,
           ...(approvals ? { approvals: { request: (subagent, request) => approvals.request(subagent, roomId, request, signal), cancel: subagent => approvals.cancel(subagent) } } : {}) });
       }
       const folder = room.folderId ? (store.data.folders || []).find(item => item.id === room.folderId) : null;
@@ -361,7 +361,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
       // The runner grows this timeline in place, so every state poll sees the work so far.
       const persistent = !regeneration && (discussion ? providerCapabilities(runtime).persistentSessions : phase === 'answer' && mode === 'ask' && !promptTurn.requestOptions?.reviewTree);
       const history = discussion?.history ?? historyForTurn();
-      const raw = await runLocalAgent({ runtime, messages: prompt, env, signal, conversationId: roomId, turnId: replyToId, persistent, history,
+      const raw = await runLocalAgent({ runtime, messages: prompt, env, signal, conversationId: roomId, turnId: replyToId, persistent, history, unattended: Boolean(promptTurn.scheduled || promptTurn.goalId || promptTurn.researchId || promptTurn.featureRun),
         ...(discussion ? { discussion: { promptAfter: discussion.promptAfter, participantIds: discussion.participantIds, startIndex: discussion.startIndex } } : {}),
         ...(project ? { project } : {}),
         ...(subagents ? { subagents: { url: subagents.url, timeoutMs: SUBAGENT_TOOL_TIMEOUT_MS }, timeoutMs: SUBAGENT_LEAD_TIMEOUT_MS } : {}),
@@ -746,7 +746,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, decryptCursorTokenImpl, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl } = {}) {
   const pullRequests = createPullRequestReader(ghImpl);
   const recallMemory = createMemoryRetriever({ env, fetchImpl });
   const publishProjectRelays = createProjectRelays({ env, fetchImpl });
@@ -1360,36 +1360,40 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   async function getSubscriptionUsage(runtime, id, refresh) {
     const antigravityCli = id === ANTIGRAVITY_CLI_USAGE_ID;
     const name = { [ANTIGRAVITY_CLI_USAGE_ID]: 'Antigravity', claude: 'Claude', 'cursor-agent': 'Cursor', opencode: 'OpenCode', openrouter: 'OpenRouter' }[id];
-    const nativeCursor = id === 'cursor-agent' && runtime?.transport === 'native';
+    const nativeClaude = id === 'claude' && runtime?.transport !== 'cli' && readClaudePlanUsageImpl === readClaudePlanUsage && typeof providers.claudeAccount === 'function';
     if (antigravityCli && !runtime?.executablePath) {
       subscriptionUsage.delete(id);
       return unavailableUsage(id, 'Install the Antigravity CLI in Settings to check its quota.');
     }
     if (!runtime?.enabled) { subscriptionUsage.delete(id); return unavailableUsage(id, `Enable ${name} in Settings to check its plan.`); }
-    if (nativeCursor && accountSetups.cursor.task) { subscriptionUsage.delete(id); return unavailableUsage(id, 'Finish Cursor sign-in in Settings to see its quota.'); }
     if (antigravityCli && blockedAntigravityUsage.has(runtime.executablePath)) return blockedAntigravityUsage.get(runtime.executablePath);
-    const identity = async () => JSON.stringify([runtime.transport, antigravityCli || id === 'opencode' || id === 'openrouter' ? runtime.executablePath : nativeCursor ? await providers.cursorUsageIdentity?.() : null]);
+    const identity = async () => JSON.stringify([runtime.transport, antigravityCli || id === 'opencode' || id === 'openrouter' ? runtime.executablePath : nativeClaude ? await providers.claudeUsageIdentity(runtime) : null]);
     const source = await identity();
     const previous = subscriptionUsage.get(id);
     const cached = previous?.source === source ? previous : { checkedAt: 0, source };
     subscriptionUsage.set(id, cached);
     if (!cached.task && (!cached.value || refresh || Date.now() - cached.checkedAt > 60000)) {
-      const reader = nativeCursor ? () => providers.cursorAccount('usage') : {
+      const reader = nativeClaude ? () => providers.claudeAccount('usage', runtime) : {
         [ANTIGRAVITY_CLI_USAGE_ID]: readAntigravityCliUsageImpl,
         claude: readClaudePlanUsageImpl,
         'cursor-agent': readCursorPlanUsageImpl,
         opencode: readOpenCodePlanUsageImpl,
         openrouter: readOpenRouterUsageImpl,
       }[id];
-      cached.task = Promise.resolve().then(() => reader({ runtime, env, fetchImpl, decryptTokenImpl: decryptCursorTokenImpl })).then(result => {
+      cached.task = Promise.resolve().then(() => reader({ runtime, env, fetchImpl, ...(id === 'claude' ? { previous: storage.data.planUsage?.claude || null } : {}) })).then(result => {
         cached.value = result;
+        if (id === 'claude' && !result.stale && result.windows?.length) {
+          const { accountKey, ...official } = result;
+          storage.data.planUsage = { ...storage.data.planUsage, claude: official };
+          storage.save();
+        }
       }).catch(cause => {
         if (antigravityCli && cause.code === 'model_turn') {
           cached.value = unavailableUsage(id, cause.message);
           blockedAntigravityUsage.set(runtime.executablePath, cached.value);
           return;
         }
-        // Retain measurements only for a temporary failure of the same credential/account.
+        // Retain measurements only for a temporary failure of the same configuration/account.
         const retain = ['network', 'rate_limit', 'response'].includes(cause.code) && cause.accountKey && cause.accountKey === cached.value?.accountKey && cached.value?.windows?.length;
         const reason = ['credentials', 'auth', 'network', 'rate_limit', 'response'].includes(cause.code) ? cause.message : 'Could not check subscription usage. Try Refresh.';
         cached.value = retain ? { ...cached.value, stale: true, reason: `${reason} Showing last reported usage.` } : unavailableUsage(id, reason);

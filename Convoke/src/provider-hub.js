@@ -3,16 +3,27 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { providerCapabilities } from './provider-capabilities.js';
+import { providerCapabilities, autonomousProviderProblem } from './provider-capabilities.js';
 import { OPENCODE_PROVIDERS, isOpenCodeRuntime } from './opencode.js';
 import { createCodexProvider } from './native-codex.js';
 import { createOpenCodeProvider } from './native-opencode.js';
 import { createSdkProvider } from './native-sdk.js';
-import { quotaCredentialIdentity } from './native-quota.js';
+import { normalizeClaudePlanUsage } from './subscription-usage.js';
 import { nativeFilename, SIGN_IN_MARKER, antigravitySignInVersion } from './antigravity-install.js';
 import { MAX_IMAGES_PER_TURN, transcriptLine } from './attachments.js';
 
 const providerDataRoot = (env = process.env, filename) => path.resolve(env.CONVOKE_PROVIDER_HOME || path.join(path.dirname(filename || env.DATA_FILE || path.join(os.homedir(), '.convoke', 'state.json')), 'providers'));
+
+// Quota-cache identity uses configuration metadata only. Credential contents never leave the SDK.
+async function claudeUsageIdentity(runtime, env) {
+  const home = os.homedir();
+  const configDir = path.resolve(env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'));
+  const versions = await Promise.all([path.join(configDir, '.credentials.json'), path.join(home, '.claude.json')].map(async file => (await stat(file).catch(() => null))?.mtimeMs || null));
+  return createHash('sha256').update(JSON.stringify({
+    executable: runtime.executablePath || '', configDir, versions,
+    authMode: env.ANTHROPIC_API_KEY ? 'api-key' : env.CLAUDE_CODE_USE_BEDROCK === '1' ? 'bedrock' : env.CLAUDE_CODE_USE_VERTEX === '1' ? 'vertex' : env.CLAUDE_CODE_USE_FOUNDRY === '1' ? 'foundry' : 'cli-managed',
+  })).digest('hex');
+}
 
 async function providerIdentity(runtime, env, root, project, discussion, { workspaceMcp, workspaceSkillInstructions }) {
   const home = os.homedir();
@@ -110,6 +121,10 @@ export function createProviderHub({ store, env = process.env, root = providerDat
     capabilities: providerCapabilities,
     async run(options) {
       const { runtime, conversationId, turnId, project = null, history, discussion } = options;
+      if (options.unattended) {
+        const problem = autonomousProviderProblem(runtime, env);
+        if (problem) throw Object.assign(new Error(problem), { code: 'provider_auth' });
+      }
       const caps = providerCapabilities(runtime);
       if (!caps) throw new Error('Unsupported provider.');
       if (project && !(canEditProject(project) ? caps.projectEdit : caps.projectRead)) throw new Error('This provider does not support the selected project access.');
@@ -227,12 +242,25 @@ export function createProviderHub({ store, env = process.env, root = providerDat
       store.save();
       for (const record of records) await removeDirectory(record.directory);
     },
+    async claudeAccount(action, runtime, signal) {
+      if (action !== 'usage') throw new Error('Unsupported Claude account action.');
+      const accountKey = await claudeUsageIdentity(runtime, env);
+      const cwd = await mkdtemp(path.join(os.tmpdir(), 'convoke-claude-usage-'));
+      try {
+        const result = await sdk.execute({ action, runtime, cwd }, { env, signal, timeoutMs: 30000 });
+        return { ...normalizeClaudePlanUsage(result.usage || result), accountKey };
+      } catch (cause) {
+        const error = new Error('Claude Code could not refresh plan limits. Run Claude once, update the CLI if needed, or use its last official report.');
+        error.code = 'response'; error.accountKey = accountKey;
+        throw error;
+      } finally { await rm(cwd, { recursive: true, force: true }).catch(() => {}); }
+    },
+    claudeUsageIdentity(runtime) { return claudeUsageIdentity(runtime, env); },
     async cursorAccount(action, onLoginUrl, signal) {
       if (['login', 'logout'].includes(action) && (active || waitQueue.length)) throw new Error('Wait for running replies before changing provider sign-in.');
       await mkdir(root, { recursive: true, mode: 0o700 });
       return sdk.execute({ action, runtime: { id: 'cursor-agent' }, cwd: root, authPath: path.join(root, 'cursor-auth.json') }, { env, onLoginUrl, signal, timeoutMs: action === 'login' ? 5 * 60000 : 30000 });
     },
-    cursorUsageIdentity() { return quotaCredentialIdentity(env.CURSOR_API_KEY ? [] : [path.join(root, 'cursor-auth.json')], JSON.stringify([env.CURSOR_API_KEY || 'stored-sdk-key', env.CURSOR_BACKEND_URL || ''])); },
     async codexAccount(action, runtime, onLoginUrl, signal) {
       if (['login', 'logout'].includes(action) && (active || waitQueue.length)) throw new Error('Wait for running replies before changing provider sign-in.');
       await mkdir(root, { recursive: true, mode: 0o700 });

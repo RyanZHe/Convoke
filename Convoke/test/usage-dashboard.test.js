@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { claudeTurnUsage } from '../src/usage-snapshots.js';
 import { recordTokenUsage, tokenAnalytics, normalizeTokenUsage, migrateTokenUsage } from '../src/token-usage.js';
 import { chartDays } from '../public/usage-chart.js';
+import { costText, chartCostText, unpricedPercent, costEstimateNote, tokenText, chartTokenText, unknownTokensPercent, tokenCoverageNote, cacheSavingsNote } from '../public/token-usage.js';
 
 test('mixed-model Claude usage is split and resumed costs count only new increments', () => {
   const first = { 'claude-sonnet-5-5': { inputTokens: 100, outputTokens: 20, cacheReadInputTokens: 200, cacheCreationInputTokens: 0, costUSD: 0.1 }, 'claude-haiku-5-5': { inputTokens: 20, outputTokens: 10, costUSD: 0.01 } };
@@ -68,4 +69,57 @@ test('average Cursor estimates count toward usage totals and only unresolved rec
   const auto = total.models.find(row => row.model === 'auto');
   assert.equal(auto.unknownCosts, 0);
   assert.deepEqual(auto.unpricedReasons, []);
+});
+
+test('unpriced spending formats cleanly with percentage tooltip copy instead of inline suffixes', () => {
+  assert.equal(unpricedPercent({ calls: 10, records: 10, unknownCosts: 0 }), null);
+  assert.equal(unpricedPercent({ calls: 1000, records: 1000, unknownCosts: 1 }), '0.1%');
+  assert.equal(unpricedPercent({ calls: 2000, records: 2000, unknownCosts: 1 }), '<0.1%');
+  assert.equal(unpricedPercent({ calls: 3, records: 3, unknownCosts: 1 }), '33.3%');
+  assert.equal(unpricedPercent({ calls: 2, records: 2, unknownCosts: 1 }), '50%');
+  assert.equal(unpricedPercent({ calls: 2000, records: 2000, unknownCosts: 1999 }), '99.9%');
+  assert.equal(unpricedPercent({ calls: 5, records: 5, unknownCosts: 5 }), '100%');
+
+  const partial = { calls: 1000, records: 1000, costUsd: 67.9, estimatedCosts: 400, unknownCosts: 1 };
+  assert.equal(costText(partial), '$67.90');
+  assert.equal(costEstimateNote(partial), 'API estimate excludes 0.1% unpriced records.');
+  assert.equal(chartCostText(partial), '$67.90 (excludes 0.1% unpriced)');
+
+  const full = { calls: 11, records: 11, costUsd: 12.5, estimatedCosts: 11, unknownCosts: 0 };
+  assert.equal(costText(full), '$12.50');
+  assert.equal(costEstimateNote(full), 'API-equivalent estimate, not your subscription bill.');
+  assert.equal(chartCostText(full), '$12.50');
+
+  const allUnpriced = { calls: 4, records: 4, costUsd: 0, estimatedCosts: 0, unknownCosts: 4 };
+  assert.equal(costText(allUnpriced), 'Unpriced');
+  assert.equal(costEstimateNote(allUnpriced), 'All recorded usage in this selection is unpriced.');
+  assert.equal(chartCostText(allUnpriced), 'Unpriced');
+
+  assert.equal(costText({ calls: 0 }), '\u2014');
+  assert.equal(costEstimateNote({ calls: 0 }), '');
+
+  assert.equal(unknownTokensPercent({ calls: 10, records: 10, unknownTokens: 0 }), null);
+  assert.equal(unknownTokensPercent({ calls: 1000, records: 1000, unknownTokens: 1 }), '0.1%');
+  assert.equal(unknownTokensPercent({ calls: 2000, records: 2000, unknownTokens: 1 }), '<0.1%');
+  assert.equal(unknownTokensPercent({ calls: 5, records: 5, unknownTokens: 5 }), '100%');
+
+  const partialTokens = { calls: 1000, records: 1000, totalTokens: 12400000, unknownTokens: 1, unknownSavings: 2 };
+  assert.equal(tokenText(partialTokens), '12.4M');
+  assert.equal(tokenCoverageNote(partialTokens), 'Recorded tokens exclude 0.1% untracked records.');
+  assert.equal(chartTokenText(partialTokens), '12,400,000 tokens (excludes 0.1% untracked)');
+  assert.equal(cacheSavingsNote(partialTokens), 'Cache savings exclude 0.2% records without cache-read pricing.');
+
+  const fullTokens = { calls: 11, records: 11, totalTokens: 540000, unknownTokens: 0, unknownSavings: 0 };
+  assert.equal(tokenText(fullTokens), '540K');
+  assert.equal(tokenCoverageNote(fullTokens), 'Total recorded input, cache, and output tokens across 11 calls.');
+  assert.equal(chartTokenText(fullTokens), '540,000 tokens');
+  assert.equal(cacheSavingsNote(fullTokens), '');
+
+  const allUnknownTokens = { calls: 4, records: 4, totalTokens: 0, unknownTokens: 4 };
+  assert.equal(tokenText(allUnknownTokens), 'Unavailable');
+  assert.equal(tokenCoverageNote(allUnknownTokens), 'No token counts were recorded in this selection.');
+  assert.equal(chartTokenText(allUnknownTokens), 'tokens unavailable');
+
+  assert.equal(tokenText({ calls: 0 }), '0');
+  assert.equal(tokenCoverageNote({ calls: 0 }), '');
 });

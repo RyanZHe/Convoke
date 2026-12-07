@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -1572,7 +1572,6 @@ if (!app.requestSingleInstanceLock()) {
         const picked = await (window ? dialog.showOpenDialog(window, options) : dialog.showOpenDialog(options));
         return picked.canceled ? null : picked.filePaths[0] || null;
       },
-      decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
       ...(smokeTest ? {
         // Team sharing listens on loopback in the smoke test, so no firewall prompt appears.
         teamInterfacesImpl: () => [{ address: '127.0.0.1', netmask: '255.255.255.255' }],

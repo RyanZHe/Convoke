@@ -42,6 +42,27 @@ test('Claude SDK resumes sessions with explicit tools, permissions and isolated 
   assert.equal(claudeSdkOptions({ ...packet, persistent: false, sessionId: undefined }).persistSession, false);
 });
 
+test('Claude SDK reads plan usage through the official control API without a model turn', async () => {
+  let received, closed = false, iterated = false;
+  const usage = { subscription_type: 'max', rate_limits_available: true, rate_limits: { five_hour: { utilization: 31, resets_at: '2026-12-07T00:00:00Z' } }, behaviors: null };
+  const query = input => {
+    received = input;
+    return {
+      async *[Symbol.asyncIterator]() { iterated = true; },
+      async usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(options) {
+        assert.deepEqual(options, { skipBehaviors: true });
+        return usage;
+      },
+      close() { closed = true; },
+    };
+  };
+  const result = await runClaudeSdk({ ...packet, action: 'usage' }, () => assert.fail('no turn events expected'), { query });
+  assert.equal(result.usage, usage);
+  assert.equal(iterated, false);
+  assert.equal(received.options.tools.length, 0);
+  assert.ok(closed);
+});
+
 test('Claude SDK rejects partial and failed turns and always closes the query', async () => {
   for (const event of [null, { type: 'result', subtype: 'error_during_execution', errors: ['Authentication required'] }]) {
     let closed = false;

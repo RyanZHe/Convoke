@@ -6,7 +6,7 @@ export function chartDays(period, now, selectedPeriod) {
   for (let time = start; time <= end.getTime(); time += 86400000) result.push(new Date(time).toISOString().slice(0, 10));
   return result;
 }
-export function drawUsageChart({ period, series, now = new Date().toISOString(), selectedPeriod, metric, providerInfo, compact, money, count, costText, shortDate }) {
+export function drawUsageChart({ period, series, now = new Date().toISOString(), selectedPeriod, metric, providerInfo, compact, money, count, costText, tokenText = row => `${count(row.totalTokens)} tokens`, shortDate }) {
   const $ = id => document.getElementById(id);
   const target = $('usageChart'); target.replaceChildren();
   $('usageChartTitle').textContent = metric === 'tokens' ? 'Daily processed tokens' : 'Daily cost (USD)';
@@ -42,7 +42,7 @@ export function drawUsageChart({ period, series, now = new Date().toISOString(),
     }
     dates.forEach((date, index) => {
       const row = provider.points.get(date); if (!row?.calls || missing(row)) return;
-      const label = `${shortDate(date)} UTC - ${providerInfo(provider.runtimeId).name}: ${count(row.totalTokens)} tokens, ${costText(row)}`;
+      const label = `${shortDate(date)} UTC - ${providerInfo(provider.runtimeId).name}: ${tokenText(row)}, ${costText(row)}`;
       const point = svgNode(svg, 'circle', { cx: x(index), cy: y(row[field] || 0), r: 5, fill: color, class: 'usage-chart-point', tabindex: '0', focusable: 'true', 'aria-label': label });
       svgNode(point, 'title', {}, label);
       point.addEventListener('pointerenter', () => { $('usageChartHint').textContent = label; }); point.addEventListener('focus', () => { $('usageChartHint').textContent = label; });

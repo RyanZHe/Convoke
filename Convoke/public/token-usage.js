@@ -6,22 +6,187 @@ const count = value => new Intl.NumberFormat().format(value || 0);
 const compact = value => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 }).format(value || 0);
 const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: Math.abs(value || 0) < 0.01 ? 5 : 2 }).format(value || 0);
 const providerInfo = id => ({ codex: { name: 'Codex', color: 'var(--usage-codex-color, #e4e0d8)', icon: 'openai' }, claude: { name: 'Claude Code', color: '#df805c', icon: 'claude' }, 'cursor-agent': { name: 'Cursor', color: '#72b3bc', icon: 'cursor' }, antigravity: { name: 'Antigravity', color: '#9c85d7', icon: 'gemini' }, 'antigravity-cli': { name: 'Antigravity CLI', color: '#9c85d7', icon: 'gemini' }, 'opencode-go': { name: 'OpenCode Go', color: '#7ab99c', icon: 'opencode' }, 'opencode-zen': { name: 'OpenCode Zen', color: '#c48fb0', icon: 'opencode' }, openrouter: { name: 'OpenRouter', color: '#d0a85e', icon: 'openrouter' } })[id] || { name: id || 'Unknown provider', color: '#8a847a' };
-const tokenText = total => total?.records && total.unknownTokens === total.records ? 'Unavailable' : compact(total?.totalTokens) + (total?.unknownTokens ? ' + unknown' : '');
 const shortDate = date => new Date(date + 'T00:00:00Z').toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 function node(parent, tag, text, className = '') {
   const element = document.createElement(tag); element.textContent = text; element.className = className; parent.append(element); return element;
 }
-function costText(total) {
+function missingPercent(unknown, records) {
+  if (!records || !unknown) return null;
+  if (unknown >= records) return '100%';
+  const pct = (unknown / records) * 100;
+  if (pct < 0.1) return '<0.1%';
+  if (pct >= 99.95) return '99.9%';
+  return `${Number(pct.toFixed(1))}%`;
+}
+export function unpricedPercent(total) {
+  return missingPercent(total?.unknownCosts || 0, total?.records ?? total?.calls ?? 0);
+}
+export function unknownTokensPercent(total) {
+  return missingPercent(total?.unknownTokens || 0, total?.records ?? total?.calls ?? 0);
+}
+export function costEstimateNote(total) {
+  if (!total?.calls) return '';
+  const records = total.records ?? total.calls;
+  const unknown = total.unknownCosts || 0;
+  if (unknown > 0) {
+    if (unknown >= records) return 'All recorded usage in this selection is unpriced.';
+    return `API estimate excludes ${unpricedPercent(total)} unpriced records.`;
+  }
+  return 'API-equivalent estimate, not your subscription bill.';
+}
+export function tokenCoverageNote(total) {
+  if (!total?.calls) return '';
+  const records = total.records ?? total.calls;
+  const unknown = total.unknownTokens || 0;
+  if (unknown > 0) {
+    if (unknown >= records) return 'No token counts were recorded in this selection.';
+    return `Recorded tokens exclude ${unknownTokensPercent(total)} untracked records.`;
+  }
+  return `Total recorded input, cache, and output tokens across ${count(total.calls)} ${total.calls === 1 ? 'call' : 'calls'}.`;
+}
+export function cacheSavingsNote(total) {
+  const records = total?.records ?? total?.calls ?? 0;
+  const unknown = total?.unknownSavings || 0;
+  if (!records || !unknown) return '';
+  return `Cache savings exclude ${missingPercent(unknown, records)} records without cache-read pricing.`;
+}
+export function tokenText(total) {
+  const records = total?.records ?? total?.calls ?? 0;
+  if (records && total.unknownTokens === records) return 'Unavailable';
+  return compact(total?.totalTokens);
+}
+export function costText(total) {
   if (!total?.calls) return '\u2014';
   if (total.unknownCosts === (total.records ?? total.calls)) return 'Unpriced';
-  return `${money(total.costUsd)}${total.estimatedCosts ? ' est.' : ''}${total.unknownCosts ? ' + unpriced' : ''}`;
+  return money(total.costUsd);
+}
+export function chartTokenText(total) {
+  const records = total?.records ?? total?.calls ?? 0;
+  if (records && total.unknownTokens === records) return 'tokens unavailable';
+  const base = `${count(total?.totalTokens)} tokens`;
+  const pct = unknownTokensPercent(total);
+  return pct && total.unknownTokens < records ? `${base} (excludes ${pct} untracked)` : base;
+}
+export function chartCostText(total) {
+  const base = costText(total);
+  const pct = unpricedPercent(total);
+  return pct && total.unknownCosts < (total.records ?? total.calls) ? `${base} (excludes ${pct} unpriced)` : base;
 }
 const cursorEstimateBasis = 'Assumes Composer 2.5 and Grok 4.7 at Standard and Fast speeds, with all four equally weighted.';
-function stat(parent, label, value) { const item = node(parent, 'div', '', 'token-stat'); node(item, 'span', label); node(item, 'strong', value); }
+let tooltipEl, activeTrigger = null, pinnedTrigger = null, tooltipListenersInstalled = false;
+function ensureTooltip() {
+  if (!tooltipEl) {
+    tooltipEl = document.createElement('div');
+    tooltipEl.id = 'usageInfoTooltip';
+    tooltipEl.className = 'usage-info-tooltip';
+    tooltipEl.setAttribute('role', 'tooltip');
+    tooltipEl.hidden = true;
+    document.body.append(tooltipEl);
+  }
+  if (!tooltipListenersInstalled) {
+    tooltipListenersInstalled = true;
+    document.addEventListener('pointerdown', event => { if (pinnedTrigger && !pinnedTrigger.contains(event.target)) hideTooltip(true); });
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && activeTrigger) hideTooltip(true); });
+    window.addEventListener('resize', () => { if (activeTrigger) positionTooltip(activeTrigger); });
+    window.addEventListener('scroll', () => { if (activeTrigger) hideTooltip(true); }, true);
+  }
+  return tooltipEl;
+}
+function positionTooltip(trigger) {
+  const tip = ensureTooltip();
+  const rect = trigger.getBoundingClientRect();
+  tip.classList.remove('wrapped');
+  if (tip.scrollWidth > tip.clientWidth) tip.classList.add('wrapped');
+  const width = tip.offsetWidth, height = tip.offsetHeight;
+  const left = Math.max(12, Math.min(rect.left + rect.width / 2 - width / 2, window.innerWidth - width - 12));
+  let top = rect.top - height - 8;
+  if (top < 12) top = Math.min(window.innerHeight - height - 12, rect.bottom + 8);
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+function showTooltip(trigger, text, { pin = false } = {}) {
+  if (!text) return;
+  const tip = ensureTooltip();
+  if (activeTrigger && activeTrigger !== trigger) {
+    activeTrigger.removeAttribute('aria-describedby');
+    if (activeTrigger.tagName === 'BUTTON') activeTrigger.setAttribute('aria-expanded', 'false');
+  }
+  activeTrigger = trigger;
+  if (pin) pinnedTrigger = trigger;
+  tip.textContent = text;
+  tip.hidden = false;
+  tip.classList.remove('visible');
+  positionTooltip(trigger);
+  trigger.setAttribute('aria-describedby', tip.id);
+  if (trigger.tagName === 'BUTTON') trigger.setAttribute('aria-expanded', String(pinnedTrigger === trigger));
+  requestAnimationFrame(() => { if (activeTrigger === trigger) tip.classList.add('visible'); });
+}
+function hideTooltip(force = false) {
+  if (!force && pinnedTrigger) return;
+  if (activeTrigger) {
+    activeTrigger.removeAttribute('aria-describedby');
+    if (activeTrigger.tagName === 'BUTTON') activeTrigger.setAttribute('aria-expanded', 'false');
+  }
+  activeTrigger = null;
+  if (force) pinnedTrigger = null;
+  if (tooltipEl) { tooltipEl.classList.remove('visible'); tooltipEl.hidden = true; }
+}
+function infoIcon(parent, text, { interactive = true, label = 'API estimate details' } = {}) {
+  if (!text) return null;
+  const trigger = document.createElement(interactive ? 'button' : 'span');
+  trigger.className = interactive ? 'usage-info-trigger' : 'usage-info-icon';
+  if (interactive) { trigger.type = 'button'; trigger.setAttribute('aria-label', label); trigger.setAttribute('aria-expanded', 'false'); }
+  else trigger.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of [['viewBox', '0 0 24 24'], ['width', '14'], ['height', '14'], ['fill', 'none'], ['stroke', 'currentColor'], ['stroke-width', '1.8'], ['stroke-linecap', 'round'], ['stroke-linejoin', 'round'], ['aria-hidden', 'true']]) svg.setAttribute(k, v);
+  const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+  circle.setAttribute('cx', '12'); circle.setAttribute('cy', '12'); circle.setAttribute('r', '9.5');
+  const stem = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  stem.setAttribute('d', 'M12 16v-4');
+  const dot = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  dot.setAttribute('d', 'M12 8h.01');
+  svg.append(circle, stem, dot);
+  trigger.append(svg);
+  trigger.addEventListener('pointerenter', event => { if (event.pointerType !== 'touch') showTooltip(trigger, text); });
+  trigger.addEventListener('pointerleave', () => { if (activeTrigger === trigger && pinnedTrigger !== trigger) hideTooltip(); });
+  if (interactive) {
+    trigger.addEventListener('focus', () => showTooltip(trigger, text));
+    trigger.addEventListener('blur', () => { if (activeTrigger === trigger) hideTooltip(true); });
+    trigger.addEventListener('click', event => { event.stopPropagation(); if (pinnedTrigger === trigger) hideTooltip(true); else showTooltip(trigger, text, { pin: true }); });
+  }
+  parent.append(trigger);
+  return trigger;
+}
+function appendCostValue(parent, row, { interactive = true } = {}) {
+  const text = costText(row);
+  const partialUnpriced = row?.calls && row.unknownCosts > 0 && row.unknownCosts < (row.records ?? row.calls);
+  if (!partialUnpriced) { parent.textContent = text; return; }
+  const wrap = node(parent, 'span', '', 'usage-cost-cell');
+  node(wrap, 'span', text);
+  infoIcon(wrap, costEstimateNote(row), { interactive, label: 'API estimate details' });
+}
+function appendTokenValue(parent, row, { interactive = true } = {}) {
+  const text = tokenText(row);
+  const partialUnknown = row?.calls && row.unknownTokens > 0 && row.unknownTokens < (row.records ?? row.calls);
+  if (!partialUnknown) { parent.textContent = text; return; }
+  const wrap = node(parent, 'span', '', 'usage-cost-cell');
+  node(wrap, 'span', text);
+  infoIcon(wrap, tokenCoverageNote(row), { interactive, label: 'Token coverage details' });
+}
+function stat(parent, label, value, { tooltip = '', tooltipLabel = 'Usage details' } = {}) {
+  const item = node(parent, 'div', '', 'token-stat');
+  const heading = node(item, 'span', '', tooltip ? 'usage-stat-label' : '');
+  if (tooltip) { node(heading, 'span', label); infoIcon(heading, tooltip, { label: tooltipLabel }); }
+  else heading.textContent = label;
+  node(item, 'strong', value);
+}
 function summary(parent, total) {
   parent.replaceChildren();
-  for (const [label, value] of [['Total tokens', total?.records && total.unknownTokens === total.records ? 'Unavailable' : count(total?.totalTokens)], ['Input / output', `${count(total?.inputTokens)} / ${count(total?.outputTokens)}`], ['Cost (USD)', costText(total)], ['Agent calls', count(total?.calls)]]) stat(parent, label, value);
-  if (total?.unknownTokens || total?.unknownCosts) node(parent, 'p', `${count(total.unknownTokens)} records without token counts / ${count(total.unknownCosts)} without cost.`, 'settings-help token-coverage');
+  if (activeTrigger && !activeTrigger.isConnected) hideTooltip(true);
+  stat(parent, 'Total tokens', total?.records && total.unknownTokens === total.records ? 'Unavailable' : count(total?.totalTokens), { tooltip: total?.calls && total.unknownTokens > 0 ? tokenCoverageNote(total) : '', tooltipLabel: 'Token coverage details' });
+  stat(parent, 'Input / output', `${count(total?.inputTokens)} / ${count(total?.outputTokens)}`);
+  stat(parent, 'API estimate', costText(total), { tooltip: total?.calls && total.unknownCosts > 0 ? costEstimateNote(total) : '', tooltipLabel: 'API estimate details' });
+  stat(parent, 'Agent calls', count(total?.calls));
 }
 let latest, onOpen, request, refreshPending;
 let metric = 'tokens', breakdown = 'model', pricingLoaded = false;
@@ -174,7 +339,46 @@ function setProviderOptions(available) {
   }
   syncProviderPicker();
 }
+function coverageText(period) {
+  const hasUnknownCosts = period.unknownCosts > 0;
+  const hasUnknownTokens = period.unknownTokens > 0;
+  if (!hasUnknownCosts && !hasUnknownTokens) return 'All recorded usage in this selection has token counts and cost coverage.';
+  const records = period.records ?? period.calls;
+  const parts = [];
+  if (hasUnknownCosts) {
+    parts.push(period.unknownCosts >= records
+      ? `All ${count(records)} usage records are unpriced.`
+      : `API estimate excludes ${unpricedPercent(period)} unpriced records (${count(period.unknownCosts)} of ${count(records)}).`);
+  }
+  if (hasUnknownTokens) {
+    parts.push(period.unknownTokens >= records
+      ? `All ${count(records)} usage records are missing token counts.`
+      : `Recorded tokens exclude ${unknownTokensPercent(period)} untracked records (${count(period.unknownTokens)} of ${count(records)}).`);
+  }
+  if (hasUnknownCosts) parts.push('Missing prices are not treated as free usage.');
+  return parts.join(' ');
+}
+function renderHeadline(period) {
+  const headline = $('usageHeadline'); headline.replaceChildren();
+  node(headline, 'strong', metric === 'tokens' ? tokenText(period) : costText(period), 'usage-headline-number');
+  const meta = node(headline, 'p', '', 'usage-headline-meta');
+  const conversations = `${count(period.sessions)} ${period.sessions === 1 ? 'conversation' : 'conversations'}`;
+  if (period.calls) {
+    node(meta, 'span', `${conversations} \u00b7`);
+    const qualifier = node(meta, 'span', '', 'usage-estimate-label');
+    if (metric === 'cost') {
+      node(qualifier, 'span', 'API estimate');
+      infoIcon(qualifier, costEstimateNote(period), { label: 'API estimate details' });
+    } else {
+      node(qualifier, 'span', 'Recorded tokens');
+      infoIcon(qualifier, tokenCoverageNote(period), { label: 'Token coverage details' });
+    }
+  } else {
+    meta.textContent = `${conversations} \u00b7 0 calls`;
+  }
+}
 function renderDashboard() {
+  hideTooltip(true);
   if (showView()) return renderLimits();
   const analytics = latest?.tokenAnalytics;
   setProviderOptions(analytics?.periods.all?.providers || []);
@@ -186,26 +390,41 @@ function renderDashboard() {
   selectButtons('usagePeriodTabs', 'period', $('tokenPeriod').value); selectButtons('usageMetricTabs', 'metric', metric); selectButtons('usageBreakdownTabs', 'breakdown', breakdown);
   const automatic = analytics.automaticPricing;
   if (automatic) $('automaticPricingStatus').textContent = `${automatic.models} automatic model prices - ${automatic.status === 'current' ? 'Updated' : automatic.status === 'stale' ? 'Refresh failed; using saved prices from' : 'Bundled snapshot from'} ${new Date(automatic.fetchedAt || automatic.bundledAt).toLocaleDateString()}.`;
-  const headline = $('usageHeadline'); headline.replaceChildren(); node(headline, 'strong', metric === 'tokens' ? tokenText(period) : costText(period), 'usage-headline-number'); node(headline, 'p', `${count(period.sessions)} conversations / ${count(period.calls)} calls`);
+  renderHeadline(period);
   const providerList = $('usageProviders'); providerList.replaceChildren();
   const metricTotal = metric === 'tokens' ? period.totalTokens : period.costUsd;
   for (const provider of [...series].sort((a, b) => metric === 'tokens' ? b.totalTokens - a.totalTokens : b.costUsd - a.costUsd)) {
     const row = node(providerList, 'button', '', 'usage-provider-row'); row.type = 'button'; row.onclick = () => { $('usageProvider').value = filtered ? 'all' : provider.runtimeId; renderDashboard(); };
-    const heading = node(row, 'span', '', 'usage-provider-heading'); providerName(heading, provider.runtimeId); node(heading, 'strong', metric === 'tokens' ? tokenText(provider) : costText(provider));
-    node(row, 'small', `${metricTotal ? ((metric === 'tokens' ? provider.totalTokens : provider.costUsd) / metricTotal * 100).toFixed(1) : '0.0'}% of ${metric === 'tokens' ? 'tokens' : 'known cost'} / ${count(provider.sessions)} conversations / ${metric === 'tokens' ? costText(provider) : compact(provider.totalTokens) + ' tokens'}`);
+    const heading = node(row, 'span', '', 'usage-provider-heading'); providerName(heading, provider.runtimeId);
+    const valueWrap = node(heading, 'span', '', 'usage-provider-value');
+    node(valueWrap, 'strong', metric === 'tokens' ? tokenText(provider) : costText(provider));
+    const providerRecords = provider.records ?? provider.calls;
+    if (metric === 'cost' && provider.unknownCosts > 0 && provider.unknownCosts < providerRecords) infoIcon(valueWrap, costEstimateNote(provider), { interactive: false, label: 'API estimate details' });
+    else if (metric === 'tokens' && provider.unknownTokens > 0 && provider.unknownTokens < providerRecords) infoIcon(valueWrap, tokenCoverageNote(provider), { interactive: false, label: 'Token coverage details' });
+    const convLabel = `${count(provider.sessions)} ${provider.sessions === 1 ? 'conversation' : 'conversations'}`;
+    const secondary = metric === 'tokens' ? costText(provider) : (provider.unknownTokens === providerRecords ? 'Tokens unavailable' : `${compact(provider.totalTokens)} tokens`);
+    node(row, 'small', `${metricTotal ? ((metric === 'tokens' ? provider.totalTokens : provider.costUsd) / metricTotal * 100).toFixed(1) : '0.0'}% of ${metric === 'tokens' ? 'tokens' : 'cost'} \u00b7 ${convLabel} \u00b7 ${secondary}`);
   }
-  drawUsageChart({ period, series, now: analytics.generatedAt, selectedPeriod: $('tokenPeriod').value, metric, providerInfo, compact, money, count, costText, shortDate });
+  drawUsageChart({ period, series, now: analytics.generatedAt, selectedPeriod: $('tokenPeriod').value, metric, providerInfo, compact, money, count, costText: chartCostText, tokenText: chartTokenText, shortDate });
   const totals = $('tokenTotals'); totals.replaceChildren();
-  stat(totals, metric === 'tokens' ? 'Processed tokens' : 'Cost (USD)', metric === 'tokens' ? tokenText(period) : costText(period));
-  stat(totals, 'Cached input', compact(period.cachedInputTokens)); stat(totals, 'Uncached input', compact(period.uncachedInputTokens)); stat(totals, 'Output', compact(period.outputTokens)); stat(totals, 'Cache savings (est.)', money(period.cacheSavingsUsd) + (period.unknownSavings ? ' + unknown' : ''));
+  stat(totals, metric === 'tokens' ? 'Processed tokens' : 'API estimate', metric === 'tokens' ? tokenText(period) : costText(period), {
+    tooltip: period.calls ? (metric === 'cost' ? costEstimateNote(period) : tokenCoverageNote(period)) : '',
+    tooltipLabel: metric === 'cost' ? 'API estimate details' : 'Token coverage details',
+  });
+  stat(totals, 'Cached input', compact(period.cachedInputTokens)); stat(totals, 'Uncached input', compact(period.uncachedInputTokens)); stat(totals, 'Output', compact(period.outputTokens));
+  stat(totals, 'Cache savings (est.)', money(period.cacheSavingsUsd), { tooltip: cacheSavingsNote(period), tooltipLabel: 'Cache savings details' });
   renderTokenTypes(period); renderBreakdown(period, metricTotal);
-  $('usageCoverage').textContent = period.unknownCosts || period.unknownTokens ? `${count(period.unknownCosts)} usage records unpriced / ${count(period.unknownTokens)} without token counts. Totals include available reports and estimates; missing data is not treated as free usage.` : 'All recorded usage in this selection has token counts and cost coverage.';
+  $('usageCoverage').textContent = coverageText(period);
   const conversations = $('tokenConversationRows'); conversations.replaceChildren();
   for (const room of latest.conversations) {
     const total = analytics.conversations[room.id]; if (!total?.calls) continue;
     const tr = node(conversations, 'tr', ''); const name = node(tr, 'td', '');
     const button = node(name, 'button', room.title + (room.archivedAt ? ' (archived)' : ''), 'usage-text-button'); button.onclick = () => onOpen(room.id);
-    for (const value of [count(total.calls), compact(total.totalTokens), costText(total)]) node(tr, 'td', value);
+    node(tr, 'td', count(total.calls));
+    const tokens = node(tr, 'td', '', total.unknownTokens === (total.records ?? total.calls) ? 'usage-muted' : '');
+    appendTokenValue(tokens, total);
+    const cost = node(tr, 'td', '', total.unknownCosts === (total.records ?? total.calls) ? 'usage-muted' : '');
+    appendCostValue(cost, total);
   }
 }
 function renderTokenTypes(period) {
@@ -232,9 +451,12 @@ function renderBreakdown(period, metricTotal) {
       const detail = node(name, 'details', '', 'usage-unpriced-detail'); node(detail, 'summary', 'Why unpriced?');
       for (const reason of row.unpricedReasons) node(detail, 'p', reason);
     }
-    const cost = node(tr, 'td', costText(row), row.unknownCosts === row.records ? 'usage-muted' : '');
+    const cost = node(tr, 'td', '', row.unknownCosts === row.records ? 'usage-muted' : '');
+    appendCostValue(cost, row);
     cost.title = (row.priceSources || []).map(source => source === 'conditional estimate' ? cursorEstimateBasis : source).join(', ');
-    node(tr, 'td', `${share.toFixed(1)}%`, 'usage-muted'); node(tr, 'td', tokenText(row), 'usage-muted');
+    node(tr, 'td', `${share.toFixed(1)}%`, 'usage-muted');
+    const tokens = node(tr, 'td', '', 'usage-muted');
+    appendTokenValue(tokens, row);
     const action = node(tr, 'td', '', 'usage-row-action');
     if (breakdown === 'model' && row.model?.trim() && !['auto', 'default'].includes(row.model.trim().toLowerCase())) {
       const edit = node(action, 'button', 'Set price', 'usage-text-button');

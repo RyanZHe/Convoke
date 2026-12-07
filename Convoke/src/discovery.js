@@ -646,6 +646,7 @@ export function createDiscoveryRunner({ store, run, detectRuntimes, env = proces
           env,
           signal,
           persistent: false,
+          unattended: record.trigger === 'schedule',
           timeoutMs: DISCOVERY_SESSION_TIMEOUT_MS,
           turnId: `discovery:${record.id}:${entry.lens}`,
         });

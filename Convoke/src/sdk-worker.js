@@ -88,7 +88,7 @@ export async function runClaudeSdk(packet, emit, { query }, requestApproval) {
     // Keep the SDK control channel open for permission callbacks until the result.
     if (needsProjectApproval(packet.project)) await new Promise(resolve => { release = resolve; });
   }
-  const request = query({ prompt: packet.action === 'models' ? noPrompt() : (images.length || needsProjectApproval(packet.project)) ? withImages() : packet.prompt, options });
+  const request = query({ prompt: packet.action === 'models' || packet.action === 'usage' ? noPrompt() : (images.length || needsProjectApproval(packet.project)) ? withImages() : packet.prompt, options });
   try {
     if (packet.action === 'models') {
       const models = await request.supportedModels();
@@ -96,6 +96,11 @@ export async function runClaudeSdk(packet, emit, { query }, requestApproval) {
         id: model.value, label: model.displayName || model.value,
         ...(model.supportsEffort === false ? { effortLevels: [] } : Array.isArray(model.supportedEffortLevels) ? { effortLevels: model.supportedEffortLevels } : {}),
       })) };
+    }
+    if (packet.action === 'usage') {
+      // Official read-only control request: no model turn, transcript scan, or credential handling.
+      const usage = await request.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true });
+      return { usage };
     }
     let result, sessionId, latest = null;
     const modelUsage = new Set();

@@ -165,7 +165,7 @@ export function createSubagentBroker({ run, catalog, env = process.env, retryDel
     session.operation?.agents.push(agent);
     session.onOperationsChange?.(true);
     try {
-      return await run({ runtime, conversationId: session.operation?.conversationId, turnId: session.turnId, messages: [{ role: 'system', content: SUBAGENT_SYSTEM }, { role: 'user', content: task }], env, signal: session.signal, persistent: false, timeoutMs: attemptTimeoutMs,
+      return await run({ runtime, conversationId: session.operation?.conversationId, turnId: session.turnId, messages: [{ role: 'system', content: SUBAGENT_SYSTEM }, { role: 'user', content: task }], env, signal: session.signal, persistent: false, unattended: session.unattended === true, timeoutMs: attemptTimeoutMs,
         ...(session.approvals ? { onApproval: request => session.approvals.request(agent, request) } : {}),
         onActivity: timeline => { agent.activity = timeline; session.onOperationsChange?.(false); }, onMetadata: metadata => { if (metadata.model) { agent.model = metadata.model; session.onOperationsChange?.(false); } } });
     } finally { session.approvals?.cancel(agent); if (session.operation) session.operation.agents = session.operation.agents.filter(item => item !== agent); session.onOperationsChange?.(true); }
@@ -184,12 +184,12 @@ export function createSubagentBroker({ run, catalog, env = process.env, retryDel
   }
   return {
     // Returns null when no subagent provider is enabled, so the lead runs without the tool.
-    open({ baseUrl, runtimes, leadRuntimeId, turnId, operation, signal, webSearch, approvals = null, onOperationsChange = null }) {
+    open({ baseUrl, runtimes, leadRuntimeId, turnId, operation, signal, webSearch, unattended = false, approvals = null, onOperationsChange = null }) {
       const available = Object.entries(SUBAGENT_PROVIDERS).filter(([, spec]) => runtimes.some(runtime => runtime.id === spec.runtimeId && runtime.enabled)).map(([id]) => id);
       if (!available.length || !baseUrl) return null;
       const token = randomBytes(24).toString('hex');
       const controller = new AbortController();
-      const session = { available, runtimes, leadRuntimeId, turnId, operation, webSearch, approvals, onOperationsChange, calls: 0, exhausted: new Set(), exhaustedModels: new Set(), signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal };
+      const session = { available, runtimes, leadRuntimeId, turnId, operation, webSearch, unattended, approvals, onOperationsChange, calls: 0, exhausted: new Set(), exhaustedModels: new Set(), signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal };
       session.stop = () => { sessions.delete(token); controller.abort(); };
       sessions.set(token, session);
       return { url: `${baseUrl}/mcp/subagents/${token}`, available, names: available.map(id => SUBAGENT_PROVIDERS[id].name), close: session.stop };

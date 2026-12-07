@@ -373,6 +373,7 @@ test('each lens runs in its own tool-less session with a time budget, and schedu
   assert.equal(discoveryRunSummary(run), 'No new opportunities found.');
   const [call] = calls;
   assert.equal(call.persistent, false);
+  assert.equal(call.unattended, false);
   assert.equal(call.timeoutMs, DISCOVERY_SESSION_TIMEOUT_MS);
   assert.equal(call.runtime.webSearch, false);
   for (const key of ['project', 'featureMcp', 'todoMcp', 'subagents', 'workspaceMcp', 'conversationId']) assert.equal(call[key], undefined, `${key} is not given to a discovery session`);

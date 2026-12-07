@@ -237,6 +237,13 @@ test('a long subagent call streams keepalives so the lead does not time out wait
   });
 });
 
+test('unattended parent runs preserve their provider-auth boundary in delegated work', async () => {
+  await withBroker(['done'], async ({ spawn, seen }) => {
+    await spawn({ provider: 'grok', task: 'Work' });
+    assert.equal(seen[0].unattended, true);
+  }, undefined, { open: { unattended: true } });
+});
+
 test('each subagent attempt gets the long subagent timeout and routes permission requests to the user', async () => {
   const requested = [], cancelled = [];
   const approvals = { request: async (agent, request) => { requested.push({ agent: { ...agent }, request }); return 'allow'; }, cancel: agent => cancelled.push(agent.phase) };

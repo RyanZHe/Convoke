@@ -1,4 +1,4 @@
-import { app, safeStorage } from 'electron';
+import { app } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { createServer, request } from 'node:http';
 import { mkdir, mkdtemp, rename, rm, rmdir, writeFile } from 'node:fs/promises';
@@ -48,7 +48,6 @@ else app.whenReady().then(async () => {
     env: { ...process.env, DATA_FILE: path.join(dataDir, 'state.json') },
     accessToken: token,
     backgroundRuntime: { stop },
-    decryptCursorTokenImpl: process.platform === 'win32' ? bytes => safeStorage.decryptString(bytes) : undefined,
   });
   await listen(server, 0, '127.0.0.1');
   const port = server.address().port;
