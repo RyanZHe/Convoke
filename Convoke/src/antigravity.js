@@ -107,7 +107,7 @@ export function runtimeEnvironment(auth, env = process.env) {
   return { ...childEnv, PYTHONUNBUFFERED: '1', NO_COLOR: '1' };
 }
 
-export function createAntigravity({ root = antigravityRoot(), settingsFile = cliSettingsFile(), env = process.env, fetchImpl = fetch, openAcpImpl = openAcp, installImpl = installAntigravity, timeoutMs = 180000 } = {}) {
+export function createAntigravity({ root = antigravityRoot(), settingsFile = cliSettingsFile(), env = process.env, fetchImpl = fetch, openAcpImpl = openAcp, installImpl = installAntigravity, timeoutMs = 10 * 60000 } = {}) {
   let status = { phase: 'idle', message: 'Install Antigravity ACP, then sign in with your Google account.', models: [], currentModel: null, authorizationUrl: null };
   let operation, authorization;
   let auth = { method: 'oauth-personal', project: '', location: '', apiKey: '' };

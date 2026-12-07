@@ -63,6 +63,11 @@ export function openAcp({ executablePath, args = [], cwd, env, spawnImpl = spawn
     if (!message || typeof message !== 'object') return;
     if (message.method) {
       if (message.method === 'session/update') {
+        // Streaming progress shows the agent is alive, so the deadline only counts time without any activity.
+        if (!closed) {
+          if (waiting === 0) { clearTimeout(deadline); deadlineAt = Date.now() + timeoutMs; deadline = setTimeout(timedOut, timeoutMs); }
+          else remaining = timeoutMs;
+        }
         try { onUpdate?.(message.params); } catch (error) { fail(error); }
       }
       if (message.id !== undefined) {
