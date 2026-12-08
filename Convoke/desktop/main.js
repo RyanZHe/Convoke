@@ -15,6 +15,7 @@ import { createDesktopAvatars } from './avatars.js';
 import { installProjectPreview } from './project-preview.js';
 import { installTeammateBrowser, registerTeammateBrowserIpc } from './teammate-browser.js';
 import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
+import { probeRemoteHost, readHostConfig, validHostConfig, writeHostConfig } from './host.js';
 import { runtimeRequest } from '../src/runtime-connection.js';
 import { verifyBackgroundRuntime } from './runtime-smoke.js';
 
@@ -37,6 +38,10 @@ let desktopAvatars;
 let closing = false;
 let runtimeAvatars;
 let runtimeConnection;
+// The runtime this window uses: this computer's, or a remote `convoke serve` host.
+let runtimeHost = { kind: 'local' };
+let runtimeHostError = null;
+let profileDir = null;
 const integratedTitleBar = process.platform === 'win32';
 
 function isWorkspacePage(value) {
@@ -62,8 +67,25 @@ async function pickProjectFolder() {
   return picked.canceled ? null : picked.filePaths[0] || null;
 }
 ipcMain.handle('desktop:pick-folder', event => desktopWindow(event) ? pickProjectFolder() : null);
+ipcMain.handle('desktop:runtime-host', event => desktopWindow(event) ? {
+  kind: runtimeHost.kind, ...(runtimeHost.kind === 'remote' ? { url: runtimeHost.url, label: runtimeHost.label } : {}), error: runtimeHostError,
+} : null);
+// Attaching to another host restarts the window against it; the token is checked before anything is saved.
+ipcMain.handle('desktop:set-runtime-host', async (event, input) => {
+  if (!desktopWindow(event) || smokeTest || !profileDir) return { ok: false, error: 'Unavailable.' };
+  const config = input === null ? null : validHostConfig(input);
+  if (input !== null && !config) return { ok: false, error: 'Use an https:// address, an SSH tunnel on 127.0.0.1, or a Tailscale address, with the 64-character token from `convoke token`.' };
+  if (config) {
+    try { await probeRemoteHost(config); }
+    catch (error) { return { ok: false, error: `Could not reach that host: ${error.message}` }; }
+  }
+  await writeHostConfig(profileDir, config);
+  setTimeout(() => { app.relaunch(); app.quit(); }, 150);
+  return { ok: true };
+});
 ipcMain.handle('desktop:stop-runtime', async event => {
-  if (!runtimeConnection || !desktopWindow(event)) return false;
+  // A remote host keeps running for other devices; only this computer's runtime is stopped here.
+  if (!runtimeConnection || runtimeConnection.remote || !desktopWindow(event)) return false;
   await runtimeRequest(runtimeConnection, '/api/runtime/stop', { method: 'POST', body: {} });
   app.quit();
   return true;
@@ -693,6 +715,60 @@ Also \(x_i^2\) and \[y = x + 1\].
     if (!teammateSmoke.interactive || !teammateSmoke.hasBubble || !teammateSmoke.rulesSaved) {
       throw new Error('Teammate / Brief / Interactive Pfp smoke check failed: ' + JSON.stringify(teammateSmoke));
     }
+    // Phase 3: a Space renders its teammate, posts from the composer, and saves SPACE.md; the project
+    // dialog offers WSL on Windows; Settings names the host that runs teammates.
+    const spaceSmoke = await window.webContents.executeJavaScript(`(async () => {
+      const wait = async (test, label) => {
+        const deadline = Date.now() + 5000;
+        while (!test()) { if (Date.now() > deadline) throw new Error('Timed out waiting for ' + label); await new Promise(resolve => setTimeout(resolve, 40)); }
+      };
+      const json = async (url, options = {}) => {
+        const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await response.json();
+        if (!response.ok) throw new Error(url + ': ' + body.error);
+        return body;
+      };
+      const { teammate } = await json('/api/teammates', { method: 'POST', body: JSON.stringify({ name: 'Space Scout', instruction: 'Answer in the Space.', trigger: { kind: 'manual' }, routing: { defaultRuntimeId: 'codex' } }) });
+      const { space } = await json('/api/spaces', { method: 'POST', body: JSON.stringify({ name: 'Smoke Space', teammateIds: [teammate.id] }) });
+      location.hash = '#space/' + space.id;
+      await wait(() => !document.getElementById('spacePage').hidden && document.querySelector('#spacePage .space-teammate-name')?.textContent === 'Space Scout', 'Space page with its teammate');
+      const sidebar = [...document.querySelectorAll('#spaceList .item-name')].some(node => node.textContent === '# Smoke Space');
+      const mention = document.querySelector('#spacePage .space-mention-chip')?.textContent;
+      const input = document.querySelector('#spacePage .space-input');
+      input.value = 'Smoke note for the Space';
+      input.closest('form').requestSubmit();
+      await wait(() => [...document.querySelectorAll('#spacePage .space-msg .teammate-chat-text')].some(node => node.textContent === 'Smoke note for the Space'), 'Space message in the feed');
+      const notes = document.querySelector('#spacePage .space-notes textarea');
+      await wait(() => !notes.disabled, 'SPACE.md editor');
+      notes.value = '# Smoke Space\\nShip on Fridays.';
+      notes.dispatchEvent(new Event('input'));
+      document.querySelector('#spacePage .space-notes .secondary-button').click();
+      let saved = '';
+      for (let attempt = 0; attempt < 50 && !saved.includes('Ship on Fridays'); attempt += 1) {
+        saved = (await json('/api/spaces/' + space.id + '/notes')).notes || '';
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      await json('/api/spaces/' + space.id, { method: 'DELETE' });
+      // A Space with messages leaves its conversation behind as an ordinary chat; later steps expect none.
+      const kept = (await json('/api/state')).conversations.some(item => item.id === space.conversationId);
+      if (kept) await json('/api/conversations/' + space.conversationId, { method: 'DELETE' });
+      await json('/api/teammates/' + teammate.id, { method: 'DELETE' });
+      await wait(() => !document.querySelector('#spaceList .space-nav-item'), 'Space removed from the sidebar');
+      location.hash = '#chat';
+      await wait(() => !document.getElementById('chatPage').hidden, 'return to chat');
+      document.querySelector('[data-room-id="smoke-room"]').click();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      document.getElementById('projectChip').click();
+      await wait(() => document.getElementById('projectDialog').open, 'project dialog');
+      const wslTab = !document.getElementById('projectSourceWsl').hidden;
+      document.getElementById('projectDialog').close();
+      const state = await json('/api/state');
+      return { sidebar, mention, saved: saved.includes('Ship on Fridays'), wslTab, wslCapable: state.capabilities.wsl, host: state.runtimeHost, hostCard: !document.getElementById('runtimeHostSettings').hidden };
+    })()`);
+    if (!spaceSmoke.sidebar || spaceSmoke.mention !== '@Space Scout' || !spaceSmoke.saved || spaceSmoke.wslTab !== (process.platform === 'win32') || spaceSmoke.wslCapable !== (process.platform === 'win32') || spaceSmoke.host?.mode !== 'local' || !spaceSmoke.hostCard) {
+      throw new Error('Spaces / WSL / runtime host smoke check failed: ' + JSON.stringify(spaceSmoke));
+    }
+    console.log('Spaces, the WSL folder option, and the runtime host card passed');
     // Phase 2 isolation check: two teammates (A and B) on the same local test site must never share cookies or localStorage.
     const isoServer = createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
@@ -1690,7 +1766,19 @@ if (!app.requestSingleInstanceLock()) {
     }
     let accessToken;
     if (!smokeTest) {
-      const runtime = await attachRuntime(app, dataDir);
+      profileDir = dataDir;
+      const hostConfig = await readHostConfig(dataDir);
+      let runtime = null;
+      if (hostConfig.kind === 'remote') {
+        try {
+          await probeRemoteHost(hostConfig);
+          runtime = { url: hostConfig.url, token: hostConfig.token, remote: true };
+          runtimeHost = { kind: 'remote', url: hostConfig.url, label: hostConfig.label };
+        } catch (error) {
+          runtimeHostError = `${hostConfig.label} is unreachable (${error.message}). Convoke is using this computer until it is back.`;
+        }
+      }
+      runtime ||= await attachRuntime(app, dataDir);
       runtimeConnection = runtime;
       accessToken = runtime.token;
       baseUrl = runtime.url;

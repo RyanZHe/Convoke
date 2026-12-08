@@ -205,8 +205,9 @@ function updateTeammateStatusAfterDecision(data, teammate, fallbackStatus, fallb
 }
 
 export async function resolveDecision(data, root, decisionId, input = {}, { actor = null, executeAction = null, onRevise = null, now = Date.now() } = {}) {
-  // Security boundary: agents, team members, and plugins can never resolve decisions.
-  if (!actor || !['host', 'mobile-host'].includes(actor.kind)) {
+  // Security boundary: agents, team members, and plugins can never resolve decisions. A channel owner
+  // is the host reached through a bot that answers only the owner's verified user ID (src/channels.js).
+  if (!actor || !['host', 'mobile-host', 'channel-owner'].includes(actor.kind)) {
     throw failure('Only the host session may resolve teammate decisions.', 403);
   }
   const decision = findDecision(data, decisionId);

@@ -1,10 +1,14 @@
+#!/usr/bin/env node
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { desktopProfilePath } from './desktop-profile.js';
+import { SERVE_HELP, headlessDataDir, loadOrCreateToken, parseServeArgs, startHeadless } from './headless.js';
 import { browserPassword, readRuntime, runtimeRequest } from './runtime-connection.js';
 
 const help = `Convoke local runtime
+  serve [options]   run Convoke without the desktop app (see serve --help)
+  token [--data DIR]
   list
   inspect CONVERSATION
   launch CONVERSATION '{"mode":"compare","body":"Review the implementation"}'
@@ -13,7 +17,8 @@ const help = `Convoke local runtime
   browser
   stop
 
-Use CONVOKE_PROFILE to select a different desktop profile.`;
+Use CONVOKE_PROFILE to select a different desktop profile. Without a desktop runtime, commands use a
+running \`convoke serve\` from $CONVOKE_HOME or ~/.convoke.`;
 const segment = value => {
   if (!value || !/^[\w-]+$/.test(value)) throw new Error('Supply a valid conversation or turn ID.');
   return encodeURIComponent(value);
@@ -38,8 +43,9 @@ async function cli([command, target, argument]) {
   const appData = process.platform === 'win32' ? process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming')
     : process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
       : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  const runtime = await readRuntime(process.env.CONVOKE_PROFILE || desktopProfilePath(appData));
-  if (!runtime) throw new Error('Open Convoke to start the local runtime.');
+  const runtime = await readRuntime(process.env.CONVOKE_PROFILE || desktopProfilePath(appData))
+    || (process.env.CONVOKE_PROFILE ? null : await readRuntime(headlessDataDir(process.env)));
+  if (!runtime) throw new Error('Open Convoke or run `convoke serve` to start a runtime.');
   const call = (route, body) => runtimeRequest(runtime, route, { method: body === undefined ? 'GET' : 'POST', body, useSocket: true, timeout: 30000 });
 
   if (command === 'stop') return call('/api/runtime/stop', {});
@@ -78,5 +84,19 @@ async function cli([command, target, argument]) {
   throw new Error('Unknown command. Run with --help for available commands.');
 }
 
-try { console.log(JSON.stringify(await cli(process.argv.slice(2)))); }
+// `serve` keeps running; it reports where it listens and stops on SIGINT or SIGTERM.
+async function serve(argv) {
+  if (argv.includes('--help')) return { help: SERVE_HELP };
+  const options = parseServeArgs(argv);
+  const host = await startHeadless({ ...options, handleSignals: true });
+  return { serving: host.url, ...(host.remoteUrl ? { tailnet: host.remoteUrl } : {}), label: host.label, data: host.dataDir, token: 'convoke token' + (argv.includes('--data') ? ` --data ${JSON.stringify(host.dataDir)}` : '') };
+}
+
+async function token(argv) {
+  const options = parseServeArgs(argv.filter((_, index) => argv[index] === '--data' || argv[index - 1] === '--data'));
+  return { token: await loadOrCreateToken(options.dataDir), data: options.dataDir };
+}
+
+const argv = process.argv.slice(2);
+try { console.log(JSON.stringify(argv[0] === 'serve' ? await serve(argv.slice(1)) : argv[0] === 'token' ? await token(argv.slice(1)) : await cli(argv))); }
 catch (error) { console.error(JSON.stringify({ error: error.message })); process.exitCode = 1; }

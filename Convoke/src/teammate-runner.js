@@ -128,7 +128,24 @@ export function resolveRuntimeForStep(runtimes, teammate, stepName, env = proces
   throw new Error(lastProblem || 'No eligible enabled provider is configured for this unattended teammate run.');
 }
 
-function buildStepMessages({ teammate, assignment, soul, rules, memory, observation, revisionFeedback, step }) {
+function spacePrompt(space, teammate) {
+  if (!space) return { system: [], user: [] };
+  const others = space.teammates.filter(item => item.id !== teammate.id).map(item => `@${item.name}`);
+  return {
+    system: ['', `=== SPACE.md (shared notes for the "${space.name}" Space) ===`, space.notes || '(empty)'],
+    user: [
+      `You were asked by ${space.from} in the shared Space "${space.name}". Your \`message\` is posted there for everyone to read.`,
+      space.transcript ? `Recent Space conversation:\n${space.transcript}` : '',
+      !others.length ? ''
+        : space.canHandOff
+          ? `Other teammates in this Space: ${others.join(', ')}. To hand part of the work to one of them, mention them by @Name in your \`message\` and say exactly what they should do. Only hand off when they must act; handoffs are limited.`
+          : 'This request has reached the handoff limit. Do not mention other teammates; finish the work yourself or ask the person to continue.',
+    ],
+  };
+}
+
+function buildStepMessages({ teammate, assignment, soul, rules, memory, observation, revisionFeedback, step, space = null }) {
+  const shared = spacePrompt(space, teammate);
   const systemParts = [
     `You are "${teammate.name}", a persistent AI teammate running inside Convoke.`,
     'Follow the SOUL, standing RULES, and MEMORY below carefully. Standing RULES are explicit user preferences and MUST be obeyed.',
@@ -142,6 +159,7 @@ function buildStepMessages({ teammate, assignment, soul, rules, memory, observat
     '',
     '=== MEMORY.md ===',
     memory || '(no checkpoints yet)',
+    ...shared.system,
   ];
 
   const userParts = [];
@@ -154,6 +172,7 @@ function buildStepMessages({ teammate, assignment, soul, rules, memory, observat
     );
   } else {
     userParts.push(
+      ...shared.user,
       `Assignment: ${assignment?.title || 'Teammate task'}`,
       `Instruction: ${assignment?.instruction || teammate.summary || 'Complete your assigned responsibility.'}`,
       observation ? `Observed context:\n${observation}` : '',
@@ -177,6 +196,7 @@ export function createTeammateRunner({
   runGitImpl = defaultRunGit,
   onEvent = () => {},
   onStateChange = () => {},
+  spaces = null,
 } = {}) {
   const queues = new Map();
   const active = new Map();
@@ -225,14 +245,16 @@ export function createTeammateRunner({
     instruction = null,
     revisionFeedback = null,
     previousDecisionId = null,
+    space = null,
   } = {}) {
     if (closed) throw new Error('Teammate runner is closed.');
     const teammate = findTeammate(store.data, teammateId);
     if (!teammate) throw Object.assign(new Error('Teammate not found.'), { status: 404 });
 
+    // A Space request is its own task, not a run of the teammate's routine.
     const assignment = assignmentId
       ? (store.data.teammateAssignments || []).find(item => item.id === assignmentId && item.teammateId === teammateId) || null
-      : (store.data.teammateAssignments || []).find(item => item.teammateId === teammateId && item.enabled) || null;
+      : space ? null : (store.data.teammateAssignments || []).find(item => item.teammateId === teammateId && item.enabled) || null;
 
     const nowIso = new Date().toISOString();
     const runRecord = {
@@ -252,6 +274,7 @@ export function createTeammateRunner({
       lineageCount: 0,
       totalTokens: 0,
       ...(previousDecisionId ? { previousDecisionId } : {}),
+      ...(space ? { space: { id: space.id, chainId: space.chainId, hop: space.hop || 0, from: String(space.from || '').slice(0, 80), messageId: space.messageId || null } } : {}),
     };
 
     store.data.teammateRuns ||= [];
@@ -327,9 +350,23 @@ export function createTeammateRunner({
     const assignment = job.assignmentId
       ? (store.data.teammateAssignments || []).find(item => item.id === job.assignmentId) || null
       : null;
-    const effectiveAssignment = job.instruction
-      ? { title: assignment?.title || 'Manual run', instruction: job.instruction, quietIfNoChange: assignment?.quietIfNoChange ?? false }
-      : assignment;
+    const space = runRecord.space ? spaces?.context?.(runRecord.space) || null : null;
+    if (runRecord.space && !space) {
+      runRecord.status = 'failed';
+      runRecord.summary = 'The Space was removed before this request ran.';
+      runRecord.finishedAt = new Date().toISOString();
+      store.save();
+      emit('teammate:run', { run: runRecord });
+      onStateChange();
+      return runRecord;
+    }
+    // People asked for this in a Space, so it always gets an answer there.
+    const effectiveAssignment = space
+      ? { title: `Space · ${space.name}`, instruction: space.request || job.instruction || 'Respond to the latest Space message.', quietIfNoChange: false }
+      : job.instruction
+        ? { title: assignment?.title || 'Manual run', instruction: job.instruction, quietIfNoChange: assignment?.quietIfNoChange ?? false }
+        : assignment;
+    const runConversationId = space?.conversationId || teammate.conversationId;
 
     const budget = teammate.budget || { maxTokensPerRun: 80000, maxStepsPerRun: 25 };
     let stepIndex = 0;
@@ -421,7 +458,7 @@ export function createTeammateRunner({
         });
         const obsResult = await run({
           runtime: observeRuntime,
-          conversationId: teammate.conversationId,
+          conversationId: runConversationId,
           turnId: `teammate:${runRecord.id}:observe`,
           persistent: false,
           unattended: true,
@@ -478,10 +515,11 @@ export function createTeammateRunner({
         observation: observationText,
         revisionFeedback: job.revisionFeedback,
         step: 'draft',
+        space,
       });
       const result = await run({
         runtime: draftRuntime,
-        conversationId: teammate.conversationId,
+        conversationId: runConversationId,
         turnId: `teammate:${runRecord.id}:draft`,
         persistent: false,
         unattended: true,
@@ -563,15 +601,30 @@ export function createTeammateRunner({
         runRecord.checkpoint = { ...runRecord.checkpoint, stepIndex };
       }
 
-      // Post update into teammate's dedicated 1:1 conversation.
-      if (teammate.conversationId && parsed.body && (store.data.conversations || []).some(c => c.id === teammate.conversationId)) {
-        addMessage(store.data, teammate.conversationId, `local:${draftRuntime.id}`, parsed.body, 'message', {
+      // Post the update into the Space that asked, or the teammate's dedicated 1:1 conversation.
+      let posted = null;
+      if (runConversationId && parsed.body && (store.data.conversations || []).some(c => c.id === runConversationId)) {
+        posted = addMessage(store.data, runConversationId, `local:${draftRuntime.id}`, parsed.body, 'message', {
           runtimeId: draftRuntime.id,
           runtimeName: teammate.name,
           model: result.model || draftRuntime.model || null,
           teammateId: teammate.id,
           teammateRunId: runRecord.id,
+          ...(space ? { spaceId: space.id } : {}),
         });
+      }
+      if (space && posted) {
+        const handoff = spaces?.afterReply?.({ runRecord, teammate, body: parsed.body, messageId: posted.id });
+        if (handoff?.runIds?.length) {
+          recordLineage(teammateId, runRecord, {
+            stepIndex: ++stepIndex,
+            tier: SENTINEL_TIERS.PREPARE,
+            toolName: 'space.handoff',
+            inputSummary: space.name,
+            outputExcerpt: `Handed off to ${handoff.runIds.length} teammate${handoff.runIds.length === 1 ? '' : 's'} (hop ${(runRecord.space.hop || 0) + 1})`,
+            status: 'ok',
+          });
+        }
       }
 
       // Tier 3 Sentinel Gate: if teammate proposes an external write, create a pending Decision Card & pause!

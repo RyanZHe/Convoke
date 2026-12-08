@@ -56,6 +56,10 @@ To compare implementations, attach a Git repository root and select **Use worktr
 
 To work on a dev box or server, add it in **Settings → Remote machines**, then choose **Remote (SSH)** in a conversation's project folder dialog. Convoke uses your OpenSSH client, SSH config, keys, and agent. It shows the remote branch and changed files, opens SSH terminals in the folder, and can start Claude Code, Codex, OpenCode, Gemini CLI, or Aider there with your message as the task. Chat replies, worktrees, and **Compare** stay on your computer.
 
+On Windows, choose **WSL** in the same dialog to attach a folder inside a WSL distribution. Terminals open a Linux shell there and can start the agent CLIs installed in the distribution.
+
+A folder that holds several repositories, such as `web/` and `api/`, lists each one under **Project folder** with its branch, commits to push or pull, uncommitted changes, and open pull request. **New worktree set** creates the same branch in each selected repository, side by side, and **Open chat** starts a conversation in them.
+
 ## Keep work moving
 
 - **Goals** keep one objective active across Ask turns. Try `/goal --budget 20000 Fix the failing parser test and run the parser suite`. Use `/goal` to check progress or `/goal pause` to pause. Token budgets are checked between turns.
@@ -64,6 +68,8 @@ To work on a dev box or server, add it in **Settings → Remote machines**, then
 - **Terminal agents** such as Claude Code or Codex, started in a Convoke terminal (`Ctrl+J`), show whether they are working, waiting for an answer, or done. Waiting and finished agents also appear in the Attention inbox.
 - **React previews** run `jsx` and `tsx` code blocks as interactive components in the sandboxed **Preview** tab.
 - **Plugins** add your own panels to the right side, such as the bundled Kanban board and test runner. Panels run sandboxed with the permissions you grant. [Plugin guide](Convoke/docs/PLUGINS.md)
+- **Spaces** put several teammates and people in one room with shared `SPACE.md` notes. Mention a teammate with `@Name`; teammates can hand work to each other for up to three hops.
+- **Always-on host and phone approvals.** `convoke serve` runs teammates on a server while your laptop sleeps, and Telegram, Slack, or Discord can deliver Decision Cards you approve from your phone. [Headless host and channels](Convoke/docs/HEADLESS.md)
 - **Usage** shows reported tokens, provider limits, and costs where available. Parallel modes forecast quota impact before you send. API-equivalent cost estimates can differ from your subscription bill.
 
 ![Sample usage dashboard showing 30 days of processed tokens broken down by Codex, Claude Code, and Antigravity.](docs/readme/usage.png)

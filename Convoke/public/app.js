@@ -38,6 +38,8 @@ import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, 
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
 import { installBrief } from './brief.js';
 import { installTeammates, parseTeammateHash } from './teammates.js';
+import { installMultiRepo } from './multi-repo.js';
+import { installSpaces, parseSpaceHash } from './spaces.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -155,6 +157,30 @@ const teammatesController = installTeammates({
   },
   onRefreshState: refreshWorkspaceState,
 });
+const openSpaceView = id => {
+  const target = `#space/${encodeURIComponent(id)}`;
+  if (location.hash === target) render();
+  else location.hash = target;
+};
+const spacesController = installSpaces({
+  sidebarList: $('spaceList'),
+  addBtn: $('addSpace'),
+  pageRoot: $('spacePageBody'),
+  dialog: $('spaceDialog'),
+  request,
+  child,
+  toast,
+  confirmAction,
+  getState: () => state,
+  onOpenSpace: openSpaceView,
+  onOpenTeammate: openTeammateView,
+  onOpenConversation: id => {
+    if (!id) return;
+    location.hash = '#chat';
+    setRoom(id);
+  },
+  onRefreshState: refreshWorkspaceState,
+});
 const briefController = installBrief({
   body: $('briefPageBody'),
   badge: $('briefBadge'),
@@ -185,6 +211,38 @@ if (globalThis.convokeBackground) {
       if (!await globalThis.convokeBackground.stop()) toast('The background runtime is unavailable.');
     } catch (error) { toast(error.message, { tone: 'error' }); }
   }, { confirmLabel: 'Stop and quit' });
+}
+// The desktop app can attach to an always-on `convoke serve` host instead of this computer's runtime.
+if (globalThis.convokeRuntimeHost) {
+  $('runtimeHostSettings').hidden = false;
+  void globalThis.convokeRuntimeHost.get().then(host => {
+    if (!host) return;
+    $('runtimeHostBadge').textContent = host.kind === 'remote' ? `Attached to ${host.label}` : 'This computer';
+    $('runtimeHostError').hidden = !host.error;
+    $('runtimeHostError').textContent = host.error || '';
+    $('runtimeHostLocal').hidden = host.kind !== 'remote' && !host.error;
+    if (host.kind === 'remote') {
+      $('runtimeHostUrl').value = host.url;
+      $('runtimeHostLabel').value = host.label;
+      // Stopping applies only to this computer's runtime; a server keeps running for other devices.
+      $('backgroundSettings').hidden = true;
+    }
+  }).catch(() => {});
+  $('runtimeHostForm').onsubmit = async event => {
+    event.preventDefault();
+    const button = $('runtimeHostAttach');
+    button.disabled = true;
+    try {
+      const result = await globalThis.convokeRuntimeHost.attach({ url: $('runtimeHostUrl').value, token: $('runtimeHostToken').value, label: $('runtimeHostLabel').value });
+      if (!result?.ok) toast(result?.error || 'Could not attach to that host.', { tone: 'error' });
+      else { $('runtimeHostToken').value = ''; toast('Attached. Convoke is restarting…'); }
+    } catch (error) { toast(error.message, { tone: 'error' }); }
+    finally { button.disabled = false; }
+  };
+  $('runtimeHostLocal').onclick = () => confirmAction('Use this computer?', 'Convoke restarts on this computer’s runtime. Teammates on the server keep running there.', false, async () => {
+    const result = await globalThis.convokeRuntimeHost.useLocal().catch(error => ({ ok: false, error: error.message }));
+    if (!result?.ok) toast(result?.error || 'Could not switch hosts.', { tone: 'error' });
+  }, { confirmLabel: 'Use this computer' });
 }
 let readingPrefs = { width: 'standard', fontSize: 'medium' };
 try {
@@ -2243,7 +2301,7 @@ function tasksFolderHash() {
 function isBriefHash(hash = location.hash) {
   return !hash || hash === '#brief';
 }
-function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(tasksFolderHash()); }
+function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(parseSpaceHash()) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -3535,7 +3593,14 @@ function renderProject() {
   }
   child(panel, 'p', 'project-empty', projectPermissions.find(([mode]) => mode === projectMode(project))?.[2] || 'Read-only until you choose a permission mode.');
   const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = isBusy; change.onclick = openProjectDialog;
+  multiRepo.render(panel, selected, { busy: isBusy });
 }
+// Child repositories of a multi-repo project folder, shown under the folder in the inspector.
+const multiRepo = installMultiRepo({
+  request, child, toast, confirmAction,
+  canEdit: () => projectMode(room()?.project) !== 'read',
+  createChat: project => { const selected = room(); if (selected) void createChatIn(selected.folderId, project); },
+});
 async function saveProject(project) {
   const selected = room(); if (!selected || roomBusy(selected.id)) return false;
   // The draft has no server record yet; its folder is attached when the chat is created.
@@ -3552,11 +3617,37 @@ async function saveProject(project) {
   } catch (error) { toast(error.message); return false; }
 }
 let projectSource = 'local';
+let wslDistros = null;
+// \\wsl.localhost\Ubuntu\home\me\repo → { distro, linuxPath } (mirrors src/wsl.js).
+function parseWslFolder(value) {
+  const match = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)((?:\\[^\\]*)*)$/i.exec(String(value || ''));
+  return match ? { distro: match[1], linuxPath: match[2].replace(/\\/g, '/').replace(/\/+$/, '') || '/' } : null;
+}
+async function loadWslDistros() {
+  const select = $('projectWslDistro');
+  const current = parseWslFolder(room()?.project?.path)?.distro || select.value;
+  if (!wslDistros) {
+    select.replaceChildren(elem('option', '', 'Looking for distributions…'));
+    try { wslDistros = await request('/api/wsl'); }
+    catch (error) { wslDistros = { available: false, distros: [], reason: error.message }; }
+  }
+  if (projectSource !== 'wsl') return;
+  const { distros = [], reason } = wslDistros;
+  select.replaceChildren(...(distros.length ? distros.map(name => { const option = elem('option', '', name); option.value = name; return option; }) : [elem('option', '', reason || 'No WSL distributions found.')]));
+  select.disabled = !distros.length;
+  if (distros.includes(current)) select.value = current;
+  $('saveProject').disabled = !distros.length;
+  // A failed lookup is retried the next time the tab opens, for example after `wsl --install`.
+  if (!distros.length) wslDistros = null;
+}
 function setProjectSource(source) {
-  projectSource = ['git', 'remote'].includes(source) ? source : 'local';
+  projectSource = ['git', 'remote', 'wsl'].includes(source) ? source : 'local';
   $('projectSourceLocal').setAttribute('aria-pressed', String(projectSource === 'local'));
   $('projectSourceGit').setAttribute('aria-pressed', String(projectSource === 'git'));
   $('projectSourceRemote').setAttribute('aria-pressed', String(projectSource === 'remote'));
+  $('projectSourceWsl').setAttribute('aria-pressed', String(projectSource === 'wsl'));
+  $('projectWslFields').hidden = projectSource !== 'wsl';
+  $('projectWslPath').required = projectSource === 'wsl';
   $('projectLocalFields').hidden = projectSource !== 'local';
   $('projectGitFields').hidden = projectSource !== 'git';
   $('projectRemoteFields').hidden = projectSource !== 'remote';
@@ -3579,6 +3670,7 @@ function setProjectSource(source) {
   $('saveProject').disabled = false;
   const project = room()?.project;
   $('saveProject').textContent = projectSource === 'git' ? 'Clone & use' : project ? 'Save' : 'Use folder';
+  if (projectSource === 'wsl') loadWslDistros();
 }
 function openProjectDialog() {
   const project = room()?.project; if (roomBusy() || !room()) return;
@@ -3587,6 +3679,9 @@ function openProjectDialog() {
   $('projectRemotePath').value = remote?.path || '';
   $('projectGitUrl').value = '';
   $('projectGitBranch').value = '';
+  const wslFolder = parseWslFolder(project?.path);
+  $('projectWslPath').value = wslFolder?.linuxPath || '';
+  $('projectSourceWsl').hidden = !state.capabilities?.wsl;
   const choices = $('projectPermissions');
   choices.replaceChildren();
   if (projectMode(project) === 'read') child(choices, 'small', '', 'Currently read-only. Choose a mode to enable changes.');
@@ -3600,9 +3695,9 @@ function openProjectDialog() {
   }
   $('browseProject').hidden = !globalThis.convokeFiles && !state.capabilities.folderPicker;
   $('detachProject').hidden = !project && !remote;
-  setProjectSource(remote ? 'remote' : 'local');
+  setProjectSource(remote ? 'remote' : wslFolder && state.capabilities?.wsl ? 'wsl' : 'local');
   $('projectDialog').showModal();
-  (remote ? $('projectRemotePath') : $('projectPath')).focus();
+  (remote ? $('projectRemotePath') : projectSource === 'wsl' ? $('projectWslPath') : $('projectPath')).focus();
 }
 $('projectChip').onclick = openProjectDialog;
 $('useWorktrees').onchange = () => {
@@ -3615,6 +3710,7 @@ $('closeProject').onclick = $('cancelProject').onclick = () => $('projectDialog'
 $('projectSourceLocal').onclick = () => { setProjectSource('local'); $('projectPath').focus(); };
 $('projectSourceGit').onclick = () => { setProjectSource('git'); $('projectGitUrl').focus(); };
 $('projectRemoteEmpty').querySelector('a').onclick = () => $('projectDialog').close();
+$('projectSourceWsl').onclick = () => { setProjectSource('wsl'); $('projectWslPath').focus(); };
 $('projectSourceRemote').onclick = () => { setProjectSource('remote'); (state?.machines?.length ? $('projectRemotePath') : $('projectSourceRemote')).focus(); };
 // Attaches a folder on a remote machine. On the new-chat screen this first creates the conversation.
 async function saveRemote(remote) {
@@ -3667,6 +3763,14 @@ $('projectForm').addEventListener('submit', async event => {
       if (await saveProject({ path: cloned.path, access })) $('projectDialog').close();
     } catch (error) { toast(error.message); }
     finally { $('saveProject').disabled = false; }
+    return;
+  }
+  if (projectSource === 'wsl') {
+    const distro = $('projectWslDistro').value;
+    const linuxPath = $('projectWslPath').value.trim().replace(/\/+$/, '');
+    if (!linuxPath.startsWith('/') || linuxPath.split('/').includes('..')) { toast('Enter an absolute Linux path, such as /home/me/project.'); $('projectWslPath').focus(); return; }
+    if (!wslDistros?.distros?.includes(distro)) { toast('Choose an installed WSL distribution.'); return; }
+    if (await saveProject({ path: `\\\\wsl.localhost\\${distro}${linuxPath.replace(/\//g, '\\')}`, access })) $('projectDialog').close();
     return;
   }
   if (await saveProject({ path: $('projectPath').value.trim(), access })) $('projectDialog').close();
@@ -4076,10 +4180,15 @@ function scheduleSseFrame(fullState = false) {
       renderNavigation();
       const tmRoute = parseTeammateHash();
       teammatesController.renderSidebar(tmRoute?.id || null);
+      const spaceRoute = parseSpaceHash();
+      spacesController.renderSidebar(spaceRoute?.id || null);
       briefController.updateBadge();
       if (isBriefHash()) briefController.render();
       else if (tmRoute) {
         if ((state.teammates || []).some(item => item.id === tmRoute.id)) teammatesController.renderPage(tmRoute.id, tmRoute.tab);
+        else location.hash = '#brief';
+      } else if (spaceRoute) {
+        if ((state.spaces || []).some(item => item.id === spaceRoute.id)) spacesController.renderPage(spaceRoute.id);
         else location.hash = '#brief';
       }
       renderMessages({ preserveScroll: true });
@@ -5926,6 +6035,13 @@ function renderPage() {
     location.hash = '#brief';
     return;
   }
+  const spaceRoute = parseSpaceHash();
+  const activeSpace = spaceRoute ? (state?.spaces || []).find(item => item.id === spaceRoute.id) : null;
+  if (spaceRoute && state && !activeSpace) {
+    $('spacePage').hidden = true;
+    location.hash = '#brief';
+    return;
+  }
   const tasksFolderId = tasksFolderHash();
   const tasksFolder = tasksFolderId ? (state?.folders || []).find(f => f.id === tasksFolderId) : null;
   if (tasksFolderId && !tasksFolder) {
@@ -5935,9 +6051,10 @@ function renderPage() {
   }
   $('briefPage').hidden = !brief;
   $('teammatePage').hidden = !activeTeammate;
+  $('spacePage').hidden = !activeSpace;
   $('usagePage').hidden = !usage;
   $('tasksPage').hidden = !tasksFolder;
-  const auxiliary = settings || status || usage || brief || Boolean(activeTeammate) || Boolean(tasksFolder);
+  const auxiliary = settings || status || usage || brief || Boolean(activeTeammate) || Boolean(activeSpace) || Boolean(tasksFolder);
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
@@ -5961,12 +6078,14 @@ function renderPage() {
     else node.removeAttribute('aria-current');
   }
   teammatesController.renderSidebar(activeTeammate?.id || null);
+  spacesController.renderSidebar(activeSpace?.id || null);
   briefController.updateBadge();
   if (brief) briefController.render();
   if (activeTeammate) {
     if ($('teammatePageTitle')) $('teammatePageTitle').textContent = activeTeammate.name;
     teammatesController.renderPage(activeTeammate.id, teammateRoute.tab);
   }
+  if (activeSpace) spacesController.renderPage(activeSpace.id);
   if (tasksFolder) renderTasksPage(tasksFolder);
   renderPanels();
 }

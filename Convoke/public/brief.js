@@ -28,6 +28,12 @@ function greetingText() {
   return 'Good evening';
 }
 
+// Where teammates run: this computer (only while it is awake) or an always-on `convoke serve` host.
+export function runtimeHostText(host) {
+  if (host?.mode === 'headless') return `${String(host.label || 'Server').slice(0, 40)} · always on`;
+  return 'Local · runs while awake';
+}
+
 export function renderDecisionCard(decision, { child, request, toast, onResolved, onOpenTeammate }) {
   const card = document.createElement('article');
   card.className = 'brief-card decision-card';
@@ -281,6 +287,8 @@ export function installBrief({
     const today = new Date().toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' });
     child(heroText, 'span', 'settings-eyebrow', today.toUpperCase());
     child(heroText, 'h2', '', greetingText());
+    const hostBadge = child(heroText, 'span', `teammate-host-badge brief-host-badge${state?.runtimeHost?.alwaysOn ? ' always-on' : ''}`, runtimeHostText(state?.runtimeHost));
+    hostBadge.title = state?.runtimeHost?.alwaysOn ? 'Teammates run on this always-on host, even while your computer sleeps.' : 'Teammates run on this computer and pause while it sleeps. Run `convoke serve` on a server to keep them going.';
     const actionableTotal = brief.pendingDecisions.length + brief.interruptedRuns.length + attention.length + brief.proposals.length;
     const subtitle = actionableTotal === 0
       ? (teammates.length

@@ -2,7 +2,7 @@
 // 1-click Teammate creation modal, and Teammate Home (Chat, Activity, Memory & Rules, Computer).
 
 import { PFP_PRESETS, agentPfpPreset, createPfp } from './teammate-pfp.js';
-import { renderDecisionCard } from './brief.js';
+import { renderDecisionCard, runtimeHostText } from './brief.js';
 import { renderTeammateComputer } from './teammate-computer.js';
 
 const SCHEDULE_PRESETS = Object.freeze({
@@ -289,7 +289,7 @@ export function installTeammates({
     const nameRow = child(titleWrap, 'div', 'teammate-home-name-row');
     child(nameRow, 'h1', '', tm.name);
     child(nameRow, 'span', `brief-pill brief-pill-tm-${tm.paused ? 'paused' : tm.status}`, tm.paused ? 'Paused' : tm.status);
-    child(nameRow, 'span', 'teammate-host-badge', tm.host?.kind === 'remote' ? 'Remote · always on' : 'Local · runs while awake');
+    child(nameRow, 'span', 'teammate-host-badge', runtimeHostText(state?.runtimeHost));
     child(titleWrap, 'p', 'teammate-home-summary', tm.summary || statusSummary(tm));
 
     const headerActions = child(header, 'div', 'teammate-home-actions');

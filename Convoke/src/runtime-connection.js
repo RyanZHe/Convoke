@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { createHmac, randomBytes } from 'node:crypto';
 import { request } from 'node:http';
+import { request as requestTls } from 'node:https';
 import path from 'node:path';
 
 export const runtimeFile = directory => path.join(directory, 'runtime.json');
@@ -26,8 +27,10 @@ export function runtimeRequest(runtime, route, { method = 'GET', body, timeout =
   return new Promise((resolve, reject) => {
     const url = new URL(runtime.url);
     const data = body === undefined ? undefined : JSON.stringify(body);
-    const transport = useSocket && runtime.socket ? { socketPath: runtime.socket } : { hostname: url.hostname, port: url.port };
-    const req = request({
+    // A remote host (`convoke serve` behind `tailscale serve`) is reached over HTTPS.
+    const tls = url.protocol === 'https:';
+    const transport = useSocket && runtime.socket ? { socketPath: runtime.socket } : { hostname: url.hostname.replace(/^\[|\]$/g, ''), port: url.port || (tls ? 443 : 80) };
+    const req = (tls && !transport.socketPath ? requestTls : request)({
       ...transport, path: route, method,
       headers: { Host: url.host, 'X-Convoke-Token': runtime.token, ...(data === undefined ? {} : { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) }) },
       signal: AbortSignal.timeout(timeout),

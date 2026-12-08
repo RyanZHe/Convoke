@@ -18,6 +18,12 @@ contextBridge.exposeInMainWorld('convokeFiles', {
   pickFolder() { return ipcRenderer.invoke('desktop:pick-folder'); },
 });
 
+contextBridge.exposeInMainWorld('convokeRuntimeHost', {
+  get() { return ipcRenderer.invoke('desktop:runtime-host'); },
+  attach(config) { return ipcRenderer.invoke('desktop:set-runtime-host', config); },
+  useLocal() { return ipcRenderer.invoke('desktop:set-runtime-host', null); },
+});
+
 contextBridge.exposeInMainWorld('convokeBackground', {
   stop() { return ipcRenderer.invoke('desktop:stop-runtime'); },
 });

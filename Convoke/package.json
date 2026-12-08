@@ -5,11 +5,15 @@
   "private": true,
   "license": "MIT",
   "main": "desktop/entry.js",
+  "bin": {
+    "convoke": "src/cli.js"
+  },
   "description": "Local workspace for agent chats, comparisons, and project work",
   "scripts": {
     "start": "electron .",
     "start:web": "node src/server.js",
     "convoke": "node src/cli.js",
+    "serve": "node src/cli.js serve",
     "test": "node --test test/*.test.js",
     "test:desktop": "electron . --smoke-test",
     "test:runtime": "electron . --smoke-runtime",

@@ -38,7 +38,9 @@ import { createPullRequestReader, rememberPullRequest } from './pull-requests.js
 import { nativeWorkspaceTools, projectToolSelection, validateWorkspaceTools, workspaceToolsFor } from './workspace-tools.js';
 import { stripVTControlCharacters } from 'node:util';
 import { createMemoryRetriever } from './conversation-memory.js';
-import { createProjectRelays } from './project-relays.js';
+import { createChannels } from './channels.js';
+import { listWslDistros, parseWslPath, wslGitRoot, wslTerminalLaunch } from './wsl.js';
+import { MAX_CHILD_REPOS, MAX_REPO_WORKTREE_SETS, createPullRequestBadges, createRepoWorktrees, multiRepoStatus, publicRepoWorktrees, removeRepoWorktrees } from './multi-repo.js';
 import { expandPromptTemplate, normalizePromptTemplate } from '../public/prompt-templates.js';
 import { canEditProject, validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
@@ -86,6 +88,7 @@ import { createTeammateRunner } from './teammate-runner.js';
 import { createTeammateTriggerBus, createTrigger, deleteTrigger, hasTriggerSecret, publicTriggersState, rotateTriggerSecret, verifyTriggerSecret } from './teammate-triggers.js';
 import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, teammateMcpServers } from './teammate-mcp.js';
 import { createTeammateBrowserController } from './teammate-browser.js';
+import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -144,6 +147,8 @@ allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=u
 allowedAssets.set('/brief.js', ['brief.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammates.js', ['teammates.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/multi-repo.js', ['multi-repo.js', 'text/javascript; charset=utf-8']);
 // Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
 // serves them only when its art mode allows.
 const CHARACTER_SPRITE_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(publicDir, 'pet', `${id}.webp`)));
@@ -209,7 +214,7 @@ async function readRawBody(req, limit) {
   }
   return Buffer.concat(chunks);
 }
-function responseState(store, env, { folderPicker = false, desktopAvatars = false } = {}) {
+function responseState(store, env, { folderPicker = false, desktopAvatars = false, wsl = false } = {}) {
   return {
     tokenAnalytics: tokenAnalytics(store.data),
     contextUsage: contextUsage(store.data),
@@ -224,10 +229,12 @@ function responseState(store, env, { folderPicker = false, desktopAvatars = fals
     featureExecution: store.data.featureExecution || {},
     ...publicTeammatesState(store.data),
     ...publicTriggersState(store.data),
+    spaces: publicSpacesState(store.data),
+    repoWorktrees: publicRepoWorktrees(store.data),
     taskAgentPolicy: normalizeTaskAgentPolicy(store.data.taskAgentPolicy),
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
     attentionInbox: normalizeAttentionInbox(store.data.attentionInbox),
-    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, providers: PROVIDER_CAPABILITIES, folderPicker, desktopAvatars },
+    capabilities: { chatProvider: 'local', chatRuntimeIds: CHAT_RUNTIME_IDS, projectRuntimeIds: PROJECT_RUNTIME_IDS, providers: PROVIDER_CAPABILITIES, folderPicker, desktopAvatars, wsl },
   };
 }
 function getRoom(store, roomId) {
@@ -765,11 +772,25 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl, runTeammateGitImpl, executeTeammateActionImpl, teammateBrowserDriverImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl, runTeammateGitImpl, executeTeammateActionImpl, teammateBrowserDriverImpl, webSocketImpl = globalThis.WebSocket, hostInfo = { mode: 'local', label: 'This computer', alwaysOn: false }, allowedHosts = [], wslImpl = { list: listWslDistros, gitRoot: wslGitRoot } } = {}) {
+  // Which machine runs this runtime (the desktop's own, or `convoke serve`), shown in the app.
+  const runtimeHost = { mode: hostInfo.mode === 'headless' ? 'headless' : 'local', label: String(hostInfo.label || 'This computer').slice(0, 40), alwaysOn: Boolean(hostInfo.alwaysOn) };
+  // Host names besides loopback that requests may use, such as a `tailscale serve` name. Requests still need the token.
+  const extraHosts = new Set(allowedHosts.map(name => String(name).toLowerCase()));
   const pullRequests = createPullRequestReader(ghImpl);
+  const pullRequestBadge = createPullRequestBadges(ghImpl);
   const recallMemory = createMemoryRetriever({ env, fetchImpl });
-  const publishProjectRelays = createProjectRelays({ env, fetchImpl });
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
+  // Two-way channels (Telegram, Slack, Discord) and the one-way project relays. Owner replies resolve
+  // decisions through the same path as the desktop Brief.
+  const channels = createChannels({
+    env, fetchImpl, WebSocketImpl: webSocketImpl,
+    getData: () => storage.data,
+    resolve: (decisionId, input, options) => resolveTeammateDecision(decisionId, input, options),
+    loadCursor: kind => storage.data.channelCursors?.[kind] || 0,
+    saveCursor: (kind, value) => { storage.data.channelCursors = { ...storage.data.channelCursors, [kind]: value }; storage.save(); },
+  });
+  const publishProjectRelays = channels.publishProjectRun;
   const terminals = terminalManager || createTerminalManager({ env });
   migrateTokenUsage(storage.data);
   migrateOpenCodeSettings(storage.data.runtimeSettings);
@@ -840,6 +861,9 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     onStateChange: () => pushState(),
   });
   const teammateRoot = teammatesRoot(env, storage.filename);
+  const spaceRoot = spacesRoot(env, storage.filename);
+  // The Space router and the runner call each other: the router queues runs, the runner reports replies.
+  let spaceRouter = null;
   const teammateRunner = createTeammateRunner({
     store: storage,
     root: teammateRoot,
@@ -847,6 +871,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     detectRuntimes: detectRuntimesImpl,
     env,
     ...(runTeammateGitImpl ? { runGitImpl: runTeammateGitImpl } : {}),
+    onEvent: (event, payload) => emitSse(event, payload),
+    onStateChange: () => pushState(),
+    spaces: { context: info => spaceRouter?.context(info) || null, afterReply: info => spaceRouter?.afterReply(info) },
+  });
+  spaceRouter = createSpaceRouter({
+    store: storage,
+    root: spaceRoot,
+    runner: teammateRunner,
     onEvent: (event, payload) => emitSse(event, payload),
     onStateChange: () => pushState(),
   });
@@ -982,6 +1014,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const refuse = (statusCode, message) => { throw Object.assign(new Error(message), { statusCode, public: true }); };
     if (closing) refuse(409, 'The host is closing Convoke.');
     const author = { member: { id: member.id, name: member.name } };
+    // In a Space, people talk to teammates by @Name rather than to the room's chat agents.
+    if (room.spaceId) {
+      try { spaceRouter.post(room.spaceId, { body, author: { kind: 'member', member }, ask }); }
+      catch (error) { refuse(error.status || 400, error.message); }
+      return;
+    }
     if (!ask) {
       addMessage(storage.data, room.id, 'you', body, 'message', { ...author, teamNote: true });
       storage.save();
@@ -1260,6 +1298,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   };
   let opsPushTimer = null;
   const emitSse = (event, payload) => {
+    channels.notify(event, payload);
     if (!sseClients.size) return;
     const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
     for (const client of [...sseClients]) {
@@ -1344,7 +1383,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       storage.save();
     })().catch(() => {});
   }
-  const publicState = () => responseState(storage, env, { folderPicker: Boolean(pickFolderImpl), desktopAvatars });
+  // WSL folders exist only for a runtime on Windows; a headless Linux host has none.
+  const publicState = () => responseState(storage, env, { folderPicker: Boolean(pickFolderImpl), desktopAvatars, wsl: process.platform === 'win32' });
   // Desktop avatars. The desktop shell listens for 'avatars-changed' to open, close and move their windows.
   const avatarOutcomes = {};
   let avatarOutcomeSeq = 0;
@@ -1397,7 +1437,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     permissions: PLUGIN_PERMISSIONS,
     examples: EXAMPLE_PLUGINS,
   });
-  const getState = () => ({ ...publicState(), operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam() });
+  const getState = () => ({ ...publicState(), operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
   // Each OpenCode provider agent always runs a model from its own provider.
   const openCodeDefaults = runtimes => Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
@@ -1768,16 +1808,17 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       const url = new URL(req.url || '/', 'http://localhost');
       const pathname = url.pathname;
       const hostname = new URL(`http://${req.headers.host}`).hostname;
-      if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) return respond(res, 403, { error: 'Only loopback hosts are allowed' });
+      if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && !extraHosts.has(hostname)) return respond(res, 403, { error: 'Only loopback hosts are allowed' });
       const origin = req.headers.origin;
       if (origin && req.method !== 'GET') {
         const host = req.headers.host;
-        if (new URL(origin).host !== host || !origin.startsWith('http://')) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
+        const scheme = origin.startsWith('http://') || (origin.startsWith('https://') && extraHosts.has(hostname));
+        if (new URL(origin).host !== host || !scheme) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
       }
       if (backgroundRuntime && pathname.startsWith('/api/runtime/')) {
         // Runtime management is only available to the desktop shell and local CLI.
         if (req.headers['x-convoke-token'] !== accessToken) return respond(res, 403, { error: 'Local runtime credentials required' });
-        if (req.method === 'GET' && pathname === '/api/runtime/health') return respond(res, 200, { pid: process.pid, protocol: 1 });
+        if (req.method === 'GET' && pathname === '/api/runtime/health') return respond(res, 200, { pid: process.pid, protocol: 1, host: runtimeHost });
         if (req.method === 'POST' && pathname === '/api/runtime/stop') {
           respond(res, 202, { stopping: true });
           // Let the acknowledgement drain through the local socket relay before closing it.
@@ -1931,6 +1972,24 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const project = conversation.project;
         if (!project?.path) throw new Error('Attach a Git project folder to open a terminal.');
         if (projectPath && projectPath !== project.path) throw new Error('The attached project changed. Reopen the terminal from the current project.');
+        // A folder inside WSL opens a Linux shell in its distro, optionally starting a Linux CLI agent there.
+        const wsl = parseWslPath(project.path);
+        if (wsl) {
+          let folder = wsl;
+          if (candidateId != null) {
+            const tree = conversation.worktrees?.find(item => item.id === candidateId && item.source === project.path);
+            folder = tree && parseWslPath(tree.path);
+            if (!folder || folder.distro !== wsl.distro) throw new Error('Candidate unavailable.');
+          }
+          if (agent !== undefined && !Object.hasOwn(REMOTE_AGENTS, agent)) throw new Error('Choose a supported agent.');
+          if (prompt !== undefined && (typeof prompt !== 'string' || prompt.length > 20000)) throw new Error('Agent tasks are limited to 20,000 characters.');
+          const linuxRoot = await wslImpl.gitRoot(folder);
+          if (!linuxRoot) throw new Error(`The folder is not a Git repository inside ${wsl.distro}, or Git is not installed there.`);
+          const launch = wslTerminalLaunch({ distro: wsl.distro, linuxPath: linuxRoot, agent, prompt });
+          const current = getRoom(storage, conversation.id);
+          if (current.archivedAt || current.project?.path !== project.path) throw new Error('The project conversation changed. Reopen the terminal from the current project.');
+          return respond(res, 200, { terminal: terminals.create({ conversationId: conversation.id, cwd: project.path, cols, rows, launch: { ...launch, cwd: os.homedir() }, machine: { id: `wsl-${wsl.distro.toLowerCase()}`, name: `WSL · ${wsl.distro}` } }) });
+        }
         let root;
         if (candidateId != null) {
           const tree = conversation.worktrees?.find(item => item.id === candidateId && item.source === project.path);
@@ -2133,6 +2192,58 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       if (pathname === '/api/teammates' && req.method === 'GET') {
         return respond(res, 200, publicTeammatesState(storage.data));
+      }
+      // Which two-way channels are configured and connected. Tokens and IDs never leave the server.
+      if (pathname === '/api/channels' && req.method === 'GET') {
+        return respond(res, 200, { channels: channels.status() });
+      }
+      if (pathname === '/api/spaces' && (req.method === 'GET' || req.method === 'POST')) {
+        if (req.method === 'GET') return respond(res, 200, { spaces: publicSpacesState(storage.data) });
+        try {
+          const created = createSpace(storage.data, spaceRoot, await readBody(req));
+          storage.save();
+          pushState();
+          return respond(res, 201, { space: publicSpacesState(storage.data).find(item => item.id === created.space.id), conversation: created.conversation, state: getState() });
+        } catch (error) {
+          return respond(res, [400, 404, 409, 413].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const spaceMatch = pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})(?:\/(notes|messages))?$/);
+      if (spaceMatch) {
+        const [, spaceId, sub] = spaceMatch;
+        try {
+          const space = findSpace(storage.data, spaceId);
+          if (!space) return respond(res, 404, { error: 'Space not found.' });
+          const view = () => publicSpacesState(storage.data).find(item => item.id === spaceId);
+          if (!sub && req.method === 'GET') return respond(res, 200, { space: view(), notes: readSpaceNotes(spaceRoot, spaceId) });
+          if (!sub && req.method === 'PATCH') {
+            const payload = await readBody(req);
+            updateSpace(storage.data, spaceRoot, spaceId, payload, { revision: payload.revision });
+            storage.save();
+            pushState();
+            return respond(res, 200, { space: view(), state: getState() });
+          }
+          if (!sub && req.method === 'DELETE') {
+            deleteSpace(storage.data, spaceRoot, spaceId);
+            storage.save();
+            pushState();
+            return respond(res, 200, { deleted: spaceId, state: getState() });
+          }
+          if (sub === 'notes' && req.method === 'GET') return respond(res, 200, { notes: readSpaceNotes(spaceRoot, spaceId) });
+          if (sub === 'notes' && req.method === 'PUT') {
+            const { notes } = await readBody(req);
+            writeSpaceNotes(spaceRoot, spaceId, notes);
+            return respond(res, 200, { notes });
+          }
+          if (sub === 'messages' && req.method === 'POST') {
+            const { body } = await readBody(req);
+            const result = spaceRouter.post(spaceId, { body, author: { kind: 'host' } });
+            return respond(res, 202, { message: result.message, runIds: result.runIds, blocked: result.blocked, state: getState() });
+          }
+          return respond(res, 405, { error: 'Method not allowed' });
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409, 413].includes(error.status) ? error.status : 400, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
       }
       if (pathname === '/api/teammates' && req.method === 'POST') {
         try {
@@ -2408,6 +2519,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             delete storage.data.teammateTriggerSeen?.[teammateId];
             teammateTriggers.syncFileWatchers();
             const removed = deleteTeammate(storage.data, teammateRoot, teammateId);
+            migrateSpaces(storage.data);
             storage.save();
             emitSse('brief:updated', { reason: 'teammate_deleted', teammateId: removed.id });
             pushState();
@@ -3521,6 +3633,56 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       // Remote machines and the remote folders conversations attach.
       if (pathname === '/api/machines' && req.method === 'GET') return respond(res, 200, { machines: publicMachines(), agents: REMOTE_AGENTS });
+      // Installed WSL distributions, for attaching a folder inside one (Windows only).
+      if (pathname === '/api/wsl' && req.method === 'GET') return respond(res, 200, { ...await wslImpl.list(), agents: REMOTE_AGENTS });
+      // Multi-repo folders: each child repository's branch, sync, changes, and pull request, plus
+      // coordinated worktrees (one branch in every selected repository, side by side).
+      const reposMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/repos(?:\/worktrees(?:\/(rwt_[a-z0-9]+))?)?$/);
+      if (reposMatch) {
+        const conversation = getRoom(storage, reposMatch[1]);
+        const project = conversation.project;
+        const worktreesPath = pathname.includes('/repos/worktrees');
+        try {
+          if (!project?.path) throw new Error('Attach a project folder first.');
+          if (!worktreesPath && req.method === 'GET') {
+            const status = await multiRepoStatus(project.path, { pullRequestBadge: url.searchParams.get('pr') === '0' ? null : pullRequestBadge });
+            const partOf = publicRepoWorktrees(storage.data).find(set => set.path === project.path) || null;
+            return respond(res, 200, { ...status, worktrees: publicRepoWorktrees(storage.data).filter(set => set.source === project.path), partOf });
+          }
+          if (!worktreesPath) return respond(res, 405, { error: 'Method not allowed.' });
+          if (conversation.archivedAt) throw new Error('Restore this conversation first.');
+          if (!canEditProject(project)) throw Object.assign(new Error('Give the project folder edit access to create or remove worktrees.'), { status: 403 });
+          if (reviewLocks.has(project.path)) throw Object.assign(new Error('Wait for the current project operation to finish.'), { status: 409 });
+          if (req.method === 'POST' && !reposMatch[2]) {
+            const { branch, repos } = await readBody(req);
+            if ((storage.data.repoWorktrees || []).length >= MAX_REPO_WORKTREE_SETS) throw Object.assign(new Error(`Remove an older worktree set first (limit ${MAX_REPO_WORKTREE_SETS}).`), { status: 409 });
+            reviewLocks.add(project.path);
+            let set;
+            try {
+              set = await createRepoWorktrees({ folder: project.path, root: path.join(projectsRoot(env, storage.filename), 'repo-worktrees'), branch, repos: Array.isArray(repos) ? repos.filter(name => typeof name === 'string').slice(0, MAX_CHILD_REPOS) : undefined });
+            } finally { reviewLocks.delete(project.path); }
+            storage.data.repoWorktrees = [...(storage.data.repoWorktrees || []), set];
+            storage.save();
+            pushState();
+            return respond(res, 200, { worktree: publicRepoWorktrees({ repoWorktrees: [set] })[0], state: publicState() });
+          }
+          if (req.method === 'DELETE' && reposMatch[2]) {
+            const set = (storage.data.repoWorktrees || []).find(item => item.id === reposMatch[2] && item.source === project.path);
+            if (!set) throw Object.assign(new Error('Worktree set not found.'), { status: 404 });
+            if (storage.data.conversations.some(item => runningRooms.has(item.id) && item.project?.path === set.path)) throw Object.assign(new Error('A chat is working in these worktrees. Wait for it to finish.'), { status: 409 });
+            reviewLocks.add(project.path);
+            try { await removeRepoWorktrees(set, { force: url.searchParams.get('force') === '1' }); }
+            finally { reviewLocks.delete(project.path); }
+            storage.data.repoWorktrees = storage.data.repoWorktrees.filter(item => item.id !== set.id);
+            storage.save();
+            pushState();
+            return respond(res, 200, { removed: set.id, state: publicState() });
+          }
+          return respond(res, 405, { error: 'Method not allowed.' });
+        } catch (error) {
+          return respond(res, [403, 404, 409].includes(error.status) ? error.status : 400, { error: error.message, ...(error.dirty ? { dirty: error.dirty } : {}) });
+        }
+      }
       if (pathname === '/api/settings/machines' && req.method === 'PUT') {
         const machines = validateMachines((await readBody(req)).machines);
         const kept = new Set(machines.map(machine => machine.id));
@@ -3580,6 +3742,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             data.members = data.members.filter(item => item !== member);
             data.invites = data.invites.filter(invite => invite.memberId !== member.id);
             team.disconnectMember(member.id);
+            migrateSpaces(storage.data);
           }
           storage.save();
         } else if (req.method !== 'GET' || pathname !== '/api/team') {
@@ -3595,7 +3758,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const access = roomAccess((await readBody(req)).access);
         if (access && conversation.archivedAt) throw new Error('Restore this conversation before sharing it.');
         if (access === 'agents' && !sharedAgentUse(storage.data)) return respond(res, 409, { error: SHARED_AGENT_USE_REQUIRED });
-        if (access) conversation.team = { access, sharedAt: conversation.team?.sharedAt || new Date().toISOString() };
+        // A Space shared with named members stays limited to them.
+        if (access) conversation.team = { access, sharedAt: conversation.team?.sharedAt || new Date().toISOString(), ...(Array.isArray(conversation.team?.memberIds) ? { memberIds: conversation.team.memberIds } : {}) };
         else delete conversation.team;
         storage.save();
         pushState();
@@ -3682,6 +3846,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         storage.save();
         pushState();
         return respond(res, 201, { room: child });
+      }
+      // A Space's chat sends each message to the teammates it @mentions instead of the chat agents.
+      const spaceMessageMatch = req.method === 'POST' && pathname.match(/^\/api\/conversations\/([\w-]+)\/messages(\/[\w-]+\/(?:retry|edit|retry-synthesis|synthesize-compare))?$/);
+      const spaceRoom = spaceMessageMatch && storage.data.conversations.find(item => item.id === spaceMessageMatch[1] && item.spaceId);
+      if (spaceRoom) {
+        if (spaceMessageMatch[2]) return respond(res, 409, { error: 'Messages in a Space go to teammates. Write a new message instead.' });
+        const payload = await readBody(req);
+        if (Array.isArray(payload.attachments) && payload.attachments.length) return respond(res, 400, { error: 'Spaces do not take attachments yet. Put the details in the message or in SPACE.md.' });
+        try {
+          const result = spaceRouter.post(spaceRoom.spaceId, { body: payload.body, author: { kind: 'host' } });
+          return respond(res, 202, { message: result.message, runIds: result.runIds, blocked: result.blocked, state: getState() });
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+        }
       }
       const promptAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/(retry|branch|edit)$/);
       let retryPrompt = null, promptPayload, synthesisRetry, synthesisPrompt, synthesizeCompare = false;
@@ -3929,6 +4107,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     void featureExecution.recover();
     teammateRunner.recover();
     teammateTriggers.syncFileWatchers();
+    channels.start();
     scheduleTimer = setInterval(() => {
       dispatchDueLoops(storage.data.conversations, {
         now: Date.now(), busy: room => !canRunScheduledTask(room),
@@ -3944,6 +4123,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   });
   const originalClose = server.close.bind(server);
   server.close = callback => {
+    channels.stop();
     teammateTriggers.close();
     teammateRunner.close();
     featureExecution.close();
@@ -3960,7 +4140,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.teammateRunner = teammateRunner;
   server.teammateTriggers = teammateTriggers;
   server.teammateBrowser = teammateBrowser;
-  server.cancelRuns = () => { teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.channels = channels;
+  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
   server.once('close', () => { teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }

@@ -53,11 +53,11 @@ None of Grok Bot, Claude Duet, Meta Muse, or OpenAI Dot lets **one persistent te
 | **Per-Teammate Isolated Browser + "Take Control"** | Embedded browser + Design Mode | Grok Bot / Muse / Dot live browser | Isolated Electron `persist:teammate-<id>` sessions (`desktop/teammate-browser.js`, `src/teammate-browser.js`, `public/teammate-computer.js`) with domain allowlists, Tier 3 submit gates, and instant Take control / Hand back | **P1** | Phase 2 (done) |
 | **Muse-style Expandable Activity Lineage** | Terminal scrollback | Muse step-by-step tool lineage | Structured JSONL lineage (`src/activity.js`, `teammates/<id>/runs/<runId>.jsonl`) + live streaming vertical timeline in Teammate Home Activity tab | **P1** | Phase 2 (done) |
 | **Event-Driven Triggers (PR, CI fail, push, webhook, cron)** | Repo schedules & webhook triggers | Proactive calendar/email/app monitoring | `src/teammate-triggers.js` supporting Git push, PR, CI failure, issue labels, debounced local file watch, and authenticated loopback webhook with `eventKey` deduplication | **P1** | Phase 2 (done) |
-| **Shared Spaces (multi-teammate + human channels)** | Coordinator DAGs | Duet Topic Channels + Dot/Muse Spaces | Discuss is provider-based; Team mode is per-chat; no Teammate Spaces | **P2** | Phase 3 |
-| **Two-Way Slack / Discord / Telegram Channels** | Slack/connector bots | Dot in Slack/Teams; Muse in WhatsApp | `project-relays.js` is one-way outbound webhooks only | **P2** | Phase 3 |
-| **Headless 24/7 Remote Runtime (`convoke serve`)** | `orcad` / `orca serve` + SSH relay | Always-on cloud VM | Detached local runtime runs while laptop is awake; SSH is terminal/git only | **P2** | Phase 3 |
-| **Multi-Repo Folders & WSL 2.0 Integration** | Shipped in v1.4.x | N/A | Single Git repo per project folder; WSL not scanned | **P2** | Phase 3 |
-| **Browser Design Mode & Chat Image Pin Annotations** | Shipped | N/A | HTML/React preview only; no DOM picker or screenshot pin annotations | **P3** | Phase 3 |
+| **Shared Spaces (multi-teammate + human channels)** | Coordinator DAGs | Duet Topic Channels + Dot/Muse Spaces | `src/spaces.js` + `public/spaces.js`: Spaces with Teammates, Team members (per-Space room access), pinned folders, shared `SPACE.md`, `@Name` routing, and Teammate handoffs capped at 3 hops and 8 runs per chain | **P2** | Phase 3 (done) |
+| **Two-Way Slack / Discord / Telegram Channels** | Slack/connector bots | Dot in Slack/Teams; Muse in WhatsApp | `src/channels.js`: Telegram long polling, Slack Socket Mode, and Discord gateway deliver Decision Cards and `brief`; owner-ID allowlist, one-time hash-bound **Confirm approve** tokens, and Revise / Remember replies. Outbound project relays still work | **P2** | Phase 3 (done) |
+| **Headless 24/7 Remote Runtime (`convoke serve`)** | `orcad` / `orca serve` + SSH relay | Always-on cloud VM | `convoke serve` (`src/headless.js`) on loopback or a Tailscale address with a persistent token; the desktop attaches to it (Settings → Runtime host) and labels it *VPS · always on* vs. *Local · runs while awake* | **P2** | Phase 3 (done) |
+| **Multi-Repo Folders & WSL 2.0 Integration** | Shipped in v1.4.x | N/A | `src/multi-repo.js`: per-repo branch, sync, change, and PR badges plus coordinated worktrees for folders of repositories. `src/wsl.js`: `wsl.exe -l -q` discovery, `\\wsl.localhost` folders, and Linux shells and agent CLIs inside the distro | **P2** | Phase 3 (done) |
+| **Browser Design Mode & Chat Image Pin Annotations** | Shipped | N/A | HTML/React preview only; no DOM picker or screenshot pin annotations | **P3** | Phase 3 (deferred) |
 | **OS-Level Computer Use & Voice Check-In** | Cross-platform Computer Use | Dot Voice Mode; Muse VM/desktop | Not implemented | **P3** | Phase 4 |
 
 ---
@@ -246,7 +246,14 @@ Follows the same migration & revision-check conventions established in [src/core
 | `GET /api/teammates/:id/runs` / `GET /api/runs/:runId/lineage` | List run history and fetch expandable step-by-step tool/provider lineage. |
 | `POST /api/decisions/:id/resolve` | Host-only resolution: `{ action: "approve" | "revise" | "dismiss", expectedSha256, feedback?, rememberRule? }`. Rejects if payload hash changed. |
 | `POST /api/teammates/:id/browser/control` | Toggle user interactive takeover vs. agent-driven mode on `persist:teammate-<id>`. |
-| `GET/POST/PATCH /api/spaces` | Manage shared Spaces linking humans (`src/team.js`) and multiple Teammates. |
+| `GET/POST /api/spaces`, `GET/PATCH/DELETE /api/spaces/:id` | Manage shared Spaces linking humans (`src/team.js`), Teammates, and pinned folders (`revision`-checked, 409 on stale). |
+| `GET/PUT /api/spaces/:id/notes` | Read or write the Space's shared `SPACE.md` (64 KB limit). |
+| `POST /api/spaces/:id/messages` | Post to a Space; `@Name` routes to Teammates, whose replies may hand off up to 3 hops. |
+| `GET /api/channels` | Which two-way channels (Telegram, Slack, Discord) are configured and connected. Tokens and IDs are never returned. |
+| `GET /api/runtime/health` | Protocol version and the active host (`{ mode: "local" \| "headless", label, alwaysOn }`). |
+| `GET /api/wsl` | Installed WSL distributions (Windows only) and the agent CLIs a WSL terminal can start. |
+| `GET /api/conversations/:id/repos` | Multi-repo folder status: each child repository's branch, ahead/behind, changes, and open pull request. |
+| `POST /api/conversations/:id/repos/worktrees` / `DELETE .../:setId` | Create coordinated worktrees (one branch in each selected repository, rolled back on any failure) or remove them (409 if uncommitted, `?force=1` to discard). |
 | SSE `/api/events` | Adds `teammate:state`, `teammate:run`, `teammate:lineage`, `decision:created`, `decision:resolved`, `brief:updated`. |
 
 ---
@@ -399,8 +406,10 @@ Follows the same migration & revision-check conventions established in [src/core
 
 ---
 
-### Phase 3 — Shared Spaces, Two-Way Channels & Orca Power-User Parity
+### Phase 3 — Shared Spaces, Two-Way Channels & Orca Power-User Parity (Implemented, design mode deferred)
 *Objective: Unlock multi-teammate collaboration, omnipresent messaging, true 24/7 headless hosting, and close the remaining Orca IDE gaps.*
+
+> **Status (implemented):** Milestones 3.1–3.3 and the multi-repo and WSL parts of 3.4 are implemented and verified with `test/spaces.test.js`, `test/channels.test.js`, `test/headless.test.js`, `test/multi-repo.test.js`, and `test/wsl.test.js`. Browser Design Mode & Chat Image Pins (optional polish in 3.4) are not built yet. Setup for `convoke serve` and the two-way channels is in [HEADLESS.md](HEADLESS.md).
 
 #### Milestone 3.1 — Shared Spaces & Multi-Teammate Handoffs
 - **Scope:**

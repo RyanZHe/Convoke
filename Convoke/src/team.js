@@ -157,13 +157,16 @@ export function memberForToken(data, token, tls = false) {
 export const publicInvite = ({ id, name, role, memberId, createdAt, expiresAt }) => ({ id, name, role, ...(memberId ? { memberId } : {}), createdAt, expiresAt });
 export const publicMember = (member, online = false) => ({ id: member.id, name: member.name, role: member.role, createdAt: member.createdAt, lastSeenAt: member.lastSeenAt || null, online });
 
-export function teamRoom(data, id) {
+// A room shared with named members (a Space with members) is visible only to them.
+const roomVisible = (room, member) => !member || !Array.isArray(room.team.memberIds) || room.team.memberIds.includes(member.id);
+
+export function teamRoom(data, id, member = null) {
   const room = data.conversations.find(item => item.id === id);
-  return room && !room.archivedAt && ROOM_ACCESS.includes(room.team?.access) ? room : null;
+  return room && !room.archivedAt && ROOM_ACCESS.includes(room.team?.access) && roomVisible(room, member) ? room : null;
 }
 
-export function teamRooms(data) {
-  return data.conversations.filter(room => !room.archivedAt && ROOM_ACCESS.includes(room.team?.access));
+export function teamRooms(data, member = null) {
+  return data.conversations.filter(room => !room.archivedAt && ROOM_ACCESS.includes(room.team?.access) && roomVisible(room, member));
 }
 
 const AGENT_NAMES = { fusion: 'Synthesis', system: 'Convoke' };
@@ -257,14 +260,14 @@ export function createTeamServer({ getData, save, roomState, post, onChange = ()
 
   function snapshot(member, roomId) {
     const data = getData();
-    const rooms = teamRooms(data);
-    const room = roomId ? teamRoom(data, roomId) : null;
+    const rooms = teamRooms(data, member);
+    const room = roomId ? teamRoom(data, roomId, member) : null;
     const present = online();
     return {
       me: { id: member.id, name: member.name, role: member.role },
       host: hostName(),
       members: teamData(data).members.map(item => ({ id: item.id, name: item.name, online: present.has(item.id) })),
-      rooms: rooms.map(item => ({ id: item.id, title: item.title, access: item.team.access, busy: roomState(item.id).busy })),
+      rooms: rooms.map(item => ({ id: item.id, title: item.title, access: item.team.access, busy: roomState(item.id).busy, ...(item.spaceId ? { space: true } : {}) })),
       room: room ? teamRoomSnapshot(data, room, { ...roomState(room.id), hostName: hostName(), tls: current?.tls }) : null,
     };
   }
@@ -358,7 +361,7 @@ export function createTeamServer({ getData, save, roomState, post, onChange = ()
     const member = authenticate(req, run);
     touch(member);
     const roomId = url.searchParams.get('room') || null;
-    if (roomId !== null && (roomId.length > 100 || !teamRoom(getData(), roomId))) fail(404);
+    if (roomId !== null && (roomId.length > 100 || !teamRoom(getData(), roomId, member))) fail(404);
     if (req.method === 'GET' && url.pathname === '/team/state') return json(res, 200, snapshot(member, roomId));
     if (req.method === 'GET' && url.pathname === '/team/events') {
       if (run.streams.size >= MAX_STREAMS) fail(429);
@@ -386,7 +389,7 @@ export function createTeamServer({ getData, save, roomState, post, onChange = ()
       if (Object.keys(input).some(key => !['roomId', 'body', 'ask'].includes(key))) fail(400);
       const { roomId: target, body, ask = false } = input;
       if (typeof target !== 'string' || typeof body !== 'string' || !body.trim() || body.length > MAX_MESSAGE || typeof ask !== 'boolean') fail(400);
-      const room = teamRoom(getData(), target);
+      const room = teamRoom(getData(), target, member);
       if (!room) fail(404);
       if (member.role !== 'member' || room.team.access === 'read') fail(403, 'You can read this room but not post in it.');
       if (ask && room.team.access !== 'agents') fail(403, 'Only the host can ask agents in this room.');
