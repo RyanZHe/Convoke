@@ -6,6 +6,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createApp } from '../src/server.js';
 import {
   CONFIRM_TTL_MS, briefSummary, channelConfig, createChannelCore, createChannels, decisionCard,
+  sanitizeChannelError, validGatewaySocketUrl,
 } from '../src/channels.js';
 
 const SHA = 'a'.repeat(64);
@@ -346,5 +347,141 @@ test('Release Scout’s Decision Card is approved and revised from Telegram exac
   } finally {
     await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('channels can be configured from Settings, redact secrets, send Brief on demand, and push scheduled daily Briefs', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-channels-ui-'));
+  const sent = [];
+  const fetchImpl = async (url, init = {}) => {
+    const method = String(url).split('/').pop();
+    const body = init.body ? JSON.parse(init.body) : {};
+    if (method === 'getUpdates') {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      return Response.json({ ok: true, result: [] });
+    }
+    if (method === 'sendMessage') { sent.push(body); return Response.json({ ok: true, result: { message_id: sent.length } }); }
+    throw new Error(`Unexpected ${url}`);
+  };
+  const server = createApp({ env: { DATA_FILE: path.join(dir, 'state.json') }, fetchImpl, accessToken: 'tok' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (route, init = {}) => {
+    const res = await fetch(base + route, { ...init, headers: { 'Content-Type': 'application/json', 'X-Convoke-Token': 'tok' } });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+  try {
+    // Initially unconfigured.
+    const initial = await api('/api/channels');
+    assert.equal(initial.status, 200);
+    assert.equal(initial.data.channels.telegram.configured, false);
+    assert.equal((await api('/api/channels/brief', { method: 'POST', body: '{}' })).status, 409);
+
+    // Save Telegram credentials + daily Brief schedule via PUT /api/channels.
+    const saved = await api('/api/channels', {
+      method: 'PUT',
+      body: JSON.stringify({
+        telegram: { token: '123:abc_DEF', chatId: '1001', ownerId: '1001' },
+        preview: 'hidden',
+        dailyBrief: { enabled: true, cron: '30 8 * * 1-5', skipWhenQuiet: false },
+      }),
+    });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.data.channels.telegram.configured, true);
+    assert.equal(saved.data.sources.telegram, 'saved');
+    assert.equal(saved.data.preview, 'hidden');
+    assert.equal(saved.data.dailyBrief.enabled, true);
+    assert.ok(saved.data.dailyBrief.nextAt);
+    // Tokens and IDs never leave the server.
+    assert.equal(JSON.stringify(saved.data).includes('123:abc_DEF'), false);
+
+    await until(() => server.channels.status().telegram.connected);
+
+    // One-click Send Brief now pushes Today's Brief to Telegram.
+    const pushed = await api('/api/channels/brief', { method: 'POST', body: '{}' });
+    assert.equal(pushed.status, 200);
+    assert.equal(pushed.data.sent, 1);
+    assert.match(sent.at(-1).text, /Today’s Brief/);
+
+    // Scheduled dispatchDue sends once when due and coalesces future ticks.
+    const beforeScheduled = sent.length;
+    const dueTime = Date.parse(saved.data.dailyBrief.nextAt) + 1000;
+    assert.equal(server.channels.dispatchDue(dueTime), true);
+    assert.equal(server.channels.dispatchDue(dueTime + 100), false, 'misfire coalescing sends once');
+    await until(() => sent.length > beforeScheduled);
+    assert.match(sent.at(-1).text, /Today’s Brief/);
+
+    // Clearing saved credentials disconnects Telegram cleanly.
+    const cleared = await api('/api/channels', { method: 'PUT', body: JSON.stringify({ clear: 'telegram' }) });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.data.channels.telegram.configured, false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('channel security: redacts secrets in errors, enforces wss:// gateways, hides payloads on /brief, and blocks interaction path traversal', async () => {
+  const tgConfig = { token: '123456:SECRET_TOKEN_XYZ', chatId: '1001', ownerId: '1001', preview: 'hidden' };
+  const scrubbed = sanitizeChannelError(new Error('fetch failed for https://api.telegram.org/bot123456:SECRET_TOKEN_XYZ/getUpdates'), tgConfig);
+  assert.equal(scrubbed.includes('SECRET_TOKEN_XYZ'), false);
+  assert.match(scrubbed, /\[redacted\]/);
+
+  assert.equal(validGatewaySocketUrl('wss://gateway.discord.gg'), 'wss://gateway.discord.gg/');
+  for (const bad of ['ws://gateway.discord.gg', 'http://example.com', 'wss://user:pass@gateway.discord.gg', 'javascript:alert(1)', '']) {
+    assert.equal(validGatewaySocketUrl(bad), null, bad);
+  }
+
+  // /brief honors preview: 'hidden' and omits payloadPreview.
+  const data = fakeData();
+  const core = createChannelCore({ getData: () => data, resolve: async () => ({}) });
+  const briefReplies = await core.handle('telegram', tgConfig, { kind: 'text', senderId: '1001', chatId: '1001', text: '/brief' });
+  assert.equal(briefReplies.length, 2);
+  assert.equal(briefReplies[1].text.includes('## Highlights'), false, 'hidden preview must omit payloadPreview on /brief');
+
+  // Slack refuses an insecure ws:// socket URL without ever constructing a WebSocket.
+  FakeSocket.all = [];
+  const slackBad = createChannels({
+    env: { CONVOKE_SLACK_APP_TOKEN: ENV.CONVOKE_SLACK_APP_TOKEN, CONVOKE_SLACK_BOT_TOKEN: ENV.CONVOKE_SLACK_BOT_TOKEN, CONVOKE_SLACK_CHANNEL_ID: CHAT.slack, CONVOKE_SLACK_OWNER_ID: OWNER.slack },
+    fetchImpl: async () => Response.json({ ok: true, url: 'ws://insecure.slack.test/socket' }),
+    WebSocketImpl: FakeSocket,
+    getData: () => data,
+    resolve: async () => ({}),
+    wait: () => new Promise(() => {}),
+  });
+  slackBad.start();
+  await until(() => Boolean(slackBad.status().slack.lastError));
+  assert.equal(FakeSocket.all.length, 0);
+  assert.match(slackBad.status().slack.lastError, /invalid Socket Mode URL/i);
+  slackBad.stop();
+
+  // Discord rejects path-traversal interaction IDs/tokens before calling /interactions/.../callback.
+  const discordCalls = [];
+  const discordFetch = async (url, init = {}) => {
+    discordCalls.push(String(url));
+    if (/gateway\/bot/.test(String(url))) return Response.json({ url: 'wss://gateway.test' });
+    return Response.json({ id: 'm1' });
+  };
+  FakeSocket.all = [];
+  const origInterval = globalThis.setInterval;
+  globalThis.setInterval = () => ({ unref() {} });
+  const discordCh = createChannels({
+    env: { CONVOKE_DISCORD_BOT_TOKEN: ENV.CONVOKE_DISCORD_BOT_TOKEN, CONVOKE_DISCORD_CHANNEL_ID: CHAT.discord, CONVOKE_DISCORD_OWNER_ID: OWNER.discord },
+    fetchImpl: discordFetch,
+    WebSocketImpl: FakeSocket,
+    getData: () => data,
+    resolve: async () => ({}),
+    wait: () => new Promise(() => {}),
+  });
+  try {
+    discordCh.start();
+    await until(() => FakeSocket.all.length === 1);
+    const socket = FakeSocket.all[0];
+    socket.receive({ op: 0, s: 1, t: 'INTERACTION_CREATE', d: { id: '../guilds/1', token: '../../evil', type: 3, channel_id: CHAT.discord, user: { id: OWNER.discord }, data: { custom_id: 'cv:ap:dec_000000000001' } } });
+    await until(() => discordCalls.some(url => /channels\/\d+\/messages/.test(url)));
+    assert.equal(discordCalls.some(url => url.includes('/interactions/')), false, 'malicious interaction id/token must not invoke callback route');
+  } finally {
+    globalThis.setInterval = origInterval;
+    discordCh.stop();
   }
 });

@@ -44,7 +44,7 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     if (status === undefined) {
       repoStatus.set(folder, 'pending');
       request('/api/project/git-status', { method: 'POST', body: JSON.stringify({ path: folder }) })
-        .then(result => repoStatus.set(folder, result?.repo === true), () => repoStatus.delete(folder))
+        .then(result => repoStatus.set(folder, result?.repo === true || result?.multi === true), () => repoStatus.delete(folder))
         .finally(sync);
     }
     return status === true ? room : null;
@@ -216,14 +216,17 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
     return true;
   }
 
-  async function openProjectTerminal(room, candidateId) {
+  async function openProjectTerminal(room, candidateOrOptions) {
     try {
       await loadTerminals(room.id);
       if (getRoom()?.id !== room.id || getRoom()?.project?.path !== room.project.path) return;
       openRooms.add(room.id);
       saveOpen();
       sync();
-      await createTerminal(room.id, { projectPath: room.project.path, ...(candidateId ? { candidateId } : {}) });
+      const opts = candidateOrOptions && typeof candidateOrOptions === 'object'
+        ? { ...(candidateOrOptions.candidateId ? { candidateId: candidateOrOptions.candidateId } : {}), ...(candidateOrOptions.repo ? { repo: candidateOrOptions.repo } : {}) }
+        : (candidateOrOptions ? { candidateId: candidateOrOptions } : {});
+      await createTerminal(room.id, { projectPath: room.project.path, ...opts });
     } catch (error) {
       toast('Could not load terminals: ' + error.message, { tone: 'error' });
     }

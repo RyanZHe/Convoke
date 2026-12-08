@@ -29,17 +29,22 @@ test('WSL distro lists decode UTF-16 and UTF-8 output and skip Docker Desktop', 
   assert.match(empty.reason, /wsl --install/);
 });
 
-test('WSL folders round-trip between Windows and Linux paths and refuse traversal', () => {
+test('WSL folders round-trip between Windows and Linux paths and refuse traversal', async () => {
   assert.deepEqual(parseWslPath(WSL_REPO), { distro: 'Ubuntu-22.04', linuxPath: '/home/me/repo' });
   assert.deepEqual(parseWslPath('\\\\wsl$\\Debian\\srv\\app\\'), { distro: 'Debian', linuxPath: '/srv/app' });
   assert.deepEqual(parseWslPath('\\\\WSL.LOCALHOST\\Debian'), { distro: 'Debian', linuxPath: '/' });
-  for (const value of ['C:\\code\\repo', '\\\\server\\share\\repo', '\\\\wsl.localhost\\Ubuntu\\home\\..\\etc', '\\\\wsl.localhost\\bad name\\x', '', null]) {
+  for (const value of ['C:\\code\\repo', '\\\\server\\share\\repo', '\\\\wsl.localhost\\Ubuntu\\home\\..\\etc', '\\\\wsl.localhost\\bad name\\x', '\\\\wsl.localhost\\Ubuntu\\home\\a\0b', '\\\\wsl.localhost\\Ubuntu\\home\\a\nb', '', null]) {
     assert.equal(parseWslPath(value), null, String(value));
   }
   assert.equal(wslWindowsPath('Ubuntu-22.04', '/home/me/repo/'), WSL_REPO);
   assert.throws(() => wslWindowsPath('Ubuntu', 'home/me'), /absolute Linux path/);
   assert.throws(() => wslWindowsPath('Ubuntu', '/home/../etc'), /absolute Linux path/);
   assert.throws(() => wslWindowsPath('-d', '/home'), /installed WSL distribution/);
+  assert.throws(() => wslTerminalLaunch({ distro: 'Ubuntu', linuxPath: '--exec' }), /absolute Linux path/);
+  assert.throws(() => wslTerminalLaunch({ distro: 'Ubuntu', linuxPath: '/home/../etc' }), /absolute Linux path/);
+  assert.throws(() => wslTerminalLaunch({ distro: 'Ubuntu', linuxPath: '/home/me\nwhoami' }), /absolute Linux path/);
+  assert.equal(await wslGitRoot({ distro: '-d', linuxPath: '/home/me' }, { execFileImpl: async () => { throw new Error('must not run'); } }), null);
+  assert.equal(await wslGitRoot({ distro: 'Ubuntu', linuxPath: '--flag' }, { execFileImpl: async () => { throw new Error('must not run'); } }), null);
 });
 
 test('WSL terminals start a login shell or a Linux agent CLI in the distro', async () => {

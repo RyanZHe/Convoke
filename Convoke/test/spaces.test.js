@@ -266,6 +266,92 @@ test('the Team server routes a member’s Space ask through the same gate', asyn
     assert.equal(askedNow.runIds.length, 1);
     assert.equal(queued[0].options.space.from, 'Ana');
     assert.equal(queued[0].options.triggerReason, 'space');
+
+    // A member not listed in space.memberIds is refused directly by spaceRouter.post as defense in depth.
+    updateSpace(store.data, spaces, space.id, { memberIds: ['mem_ana'] });
+    assert.throws(
+      () => router.post(space.id, { body: '@Release Scout hi', author: { kind: 'member', member: { id: 'mem_bo', name: 'Bo' } }, ask: false }),
+      error => error.status === 403,
+    );
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('pinned folders inject project brief, repositories, open tasks, and active features into Space teammate context', async () => {
+  const { dir, store, root, spaces } = await workspace('convoke-space-pinned-');
+  try {
+    store.data.folders.push(
+      { id: 'fld_pinned', name: 'Convoke Core', brief: 'Keep local-first guarantees and zero credential scraping.' },
+      { id: 'fld_secret', name: 'Private Finance', brief: 'Unpinned folder secret brief.' },
+    );
+    store.data.conversations.push(
+      { id: 'conv_1', type: 'chat', title: 'Core repo', folderId: 'fld_pinned', project: { path: '/repos/convoke-core' }, createdAt: '2026-01-02T00:00:00Z' },
+      { id: 'conv_2', type: 'chat', title: 'Private repo', folderId: 'fld_secret', project: { path: '/repos/private-finance' }, createdAt: '2026-01-02T00:00:00Z' },
+    );
+    store.data.projectTasks.push(
+      { id: 'tsk_open_1234', folderId: 'fld_pinned', title: 'Add multi-repo diff', status: 'queued' },
+      { id: 'tsk_done_5678', folderId: 'fld_pinned', title: 'Completed legacy task', status: 'done' },
+      { id: 'tsk_priv_9999', folderId: 'fld_secret', title: 'Unpinned secret task', status: 'queued' },
+    );
+    store.data.features.push(
+      { id: 'feat_acc', folderId: 'fld_pinned', title: 'Shared Spaces', decision: 'accepted', stage: 'implementing' },
+      { id: 'feat_dec', folderId: 'fld_pinned', title: 'Declined idea', decision: 'declined', stage: null },
+      { id: 'feat_sec', folderId: 'fld_secret', title: 'Secret roadmap item', decision: 'accepted', stage: 'queued' },
+    );
+    const scout = createTeammate(store.data, root, {
+      name: 'Release Scout',
+      routing: { defaultRuntimeId: 'claude', stepOverrides: { observe: 'codex', draft: 'claude' } },
+    }).teammate;
+    const { space } = createSpace(store.data, spaces, {
+      name: 'Launch',
+      teammateIds: [scout.id],
+      pinnedFolderIds: ['fld_pinned'],
+      notes: 'Ship Friday.',
+    });
+    store.save();
+
+    const prompts = [];
+    let router;
+    const runner = createTeammateRunner({
+      store, root, env: { ANTHROPIC_API_KEY: 'k', OPENAI_API_KEY: 'k' },
+      detectRuntimes: async () => ({ runtimes: RUNTIMES }),
+      spaces: { context: info => router.context(info), afterReply: info => router.afterReply(info) },
+      run: async options => {
+        prompts.push({ runtime: options.runtime.id, system: options.messages[0].content });
+        return options.turnId.endsWith(':observe') ? { content: 'Observed.', usage: { input_tokens: 5, output_tokens: 3 } } : reply('Checked.');
+      },
+    });
+    router = createSpaceRouter({ store, root: spaces, runner });
+
+    router.post(space.id, { body: '@Release Scout summarize our pinned work.' });
+    await settle(store, () => prompts.length === 2 && store.data.teammateRuns.every(run => run.status === 'completed'));
+
+    // Both observe and draft steps receive the pinned folder context and never the unpinned folder.
+    for (const p of prompts) {
+      assert.match(p.system, /Pinned folders in the "Launch" Space/);
+      assert.match(p.system, /Folder: Convoke Core/);
+      assert.match(p.system, /Keep local-first guarantees/);
+      assert.match(p.system, /\/repos\/convoke-core/);
+      assert.match(p.system, /\[queued\] Add multi-repo diff/);
+      assert.match(p.system, /\[accepted · implementing\] Shared Spaces/);
+      assert.doesNotMatch(p.system, /Completed legacy task/);
+      assert.doesNotMatch(p.system, /Declined idea/);
+      assert.doesNotMatch(p.system, /Private Finance/);
+      assert.doesNotMatch(p.system, /private-finance/);
+      assert.doesNotMatch(p.system, /Unpinned secret task/);
+      assert.doesNotMatch(p.system, /Secret roadmap item/);
+    }
+
+    // Unpinning removes the pinned folder block from future runs.
+    updateSpace(store.data, spaces, space.id, { pinnedFolderIds: [] });
+    prompts.length = 0;
+    router.post(space.id, { body: '@Release Scout check again.' });
+    await settle(store, () => prompts.length === 2 && store.data.teammateRuns.every(run => run.status === 'completed'));
+    for (const p of prompts) {
+      assert.doesNotMatch(p.system, /Pinned folders in the "Launch" Space/);
+      assert.doesNotMatch(p.system, /Convoke Core/);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

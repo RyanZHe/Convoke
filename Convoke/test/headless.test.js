@@ -116,8 +116,10 @@ test('convoke serve runs teammates on schedule without the desktop and keeps the
 
     // Host names other than loopback and the ones allowed are refused, even with the token.
     assert.equal(await raw(`${host.url}/api/state`, { token, host: 'evil.example' }), 403);
+    assert.equal(await raw(`${host.url}/api/state`, { token, host: 'evil@127.0.0.1' }), 403);
     assert.equal(await raw(`${host.url}/api/state`, { token, host: 'convoke-vps.tailnet.ts.net' }), 200);
     assert.equal(await raw(`${host.url}/api/spaces`, { token, method: 'POST', host: 'convoke-vps.tailnet.ts.net', origin: 'https://evil.example' }), 403);
+    assert.equal(await raw(`${host.url}/api/spaces`, { token, method: 'POST', host: 'convoke-vps.tailnet.ts.net', origin: 'null' }), 403);
     assert.equal(await raw(`${host.url}/api/state`, { host: 'convoke-vps.tailnet.ts.net' }), 401, 'the token is still required');
 
     // The schedule fires on the headless host; a reconnecting desktop or phone reads the Brief.

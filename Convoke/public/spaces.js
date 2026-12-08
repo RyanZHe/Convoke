@@ -243,7 +243,10 @@ export function installSpaces({
       const pinned = child(roster, 'div', 'space-roster-group');
       child(pinned, 'h3', 'space-roster-label', 'Pinned folders');
       const folderChips = child(pinned, 'div', 'space-chip-row');
-      for (const folder of folders) child(folderChips, 'span', 'space-chip', folder.name);
+      for (const folder of folders) {
+        const chip = child(folderChips, 'span', 'space-chip', folder.name);
+        chip.title = 'Pinned folder: its project brief, repositories, and open tasks are shared with teammates in this Space.';
+      }
     }
   }
 
@@ -329,7 +332,7 @@ export function installSpaces({
     Object.assign(name, { id: 'spaceName', type: 'text', required: true, maxLength: 80, placeholder: 'convoke-v0.2', autocomplete: 'off', value: space?.name || '' });
     const teammates = checkList(form, 'Teammates', state.teammates || [], space?.teammateIds || [], 'teammate');
     const members = checkList(form, 'People (Team members)', state.team?.members || [], space?.memberIds || [], 'member');
-    const folders = checkList(form, 'Pinned folders', state.folders || [], space?.pinnedFolderIds || [], 'folder');
+    const folders = checkList(form, 'Pinned folders (shared context for teammates)', state.folders || [], space?.pinnedFolderIds || [], 'folder');
     const accessLabel = child(form, 'label', 'form-label', 'Team access');
     accessLabel.htmlFor = 'spaceAccess';
     const access = child(form, 'select');

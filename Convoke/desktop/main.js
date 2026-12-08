@@ -17,7 +17,7 @@ import { installTeammateBrowser, registerTeammateBrowserIpc } from './teammate-b
 import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
 import { probeRemoteHost, readHostConfig, validHostConfig, writeHostConfig } from './host.js';
 import { runtimeRequest } from '../src/runtime-connection.js';
-import { verifyBackgroundRuntime } from './runtime-smoke.js';
+import { verifyBackgroundRuntime, verifyHeadlessAttach } from './runtime-smoke.js';
 
 // A launcher can close its output pipes while Electron is still running.
 for (const stream of [process.stdout, process.stderr]) {
@@ -1703,6 +1703,7 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (toggled) throw new Error('Maximize button ' + toggled);
     }
     await verifyBackgroundRuntime(terminalRepo);
+    await verifyHeadlessAttach();
     console.log('Desktop smoke test passed:', JSON.stringify(result));
     app.quit();
   }
@@ -1837,6 +1838,7 @@ if (!app.requestSingleInstanceLock()) {
     baseUrl = `http://127.0.0.1:${server.address().port}`;
     }
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${baseUrl}/*`] }, (details, callback) => {
+      if (URL.parse(details.url)?.origin !== baseUrl) return callback({ requestHeaders: details.requestHeaders });
       callback({ requestHeaders: { ...details.requestHeaders, 'X-Convoke-Token': accessToken } });
     });
     // Roles stay registered so copy, paste, undo, and zoom still have shortcuts.

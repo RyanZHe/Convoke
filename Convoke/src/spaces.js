@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { addMessage, newConversation } from './core.js';
+import { folderRepositories } from './features.js';
 import { ROOM_ACCESS, SHARED_AGENT_USE_REQUIRED, sharedAgentUse } from './team.js';
 import { atomicWriteFileSync, findTeammate } from './teammates.js';
 
@@ -22,6 +23,10 @@ export const MAX_SPACE_NOTES_BYTES = 64 * 1024;
 export const SPACE_NOTES_FILE = 'SPACE.md';
 const TRANSCRIPT_MESSAGES = 12;
 const TRANSCRIPT_CHARS = 6000;
+const PINNED_BRIEF_CHARS = 1200;
+const PINNED_MAX_REPOS = 6;
+const PINNED_MAX_TASKS = 8;
+const PINNED_MAX_FEATURES = 8;
 const SPACE_ID_RE = /^spc_[a-z0-9][a-z0-9_-]{0,61}$/;
 const DEFAULT_NOTES = name => `# ${name}\n\nShared notes for everyone in this Space. Teammates read this before each request.\n`;
 
@@ -53,7 +58,12 @@ function spaceDir(root, id) {
 }
 
 export function readSpaceNotes(root, id) {
-  try { return fs.readFileSync(path.join(spaceDir(root, id), SPACE_NOTES_FILE), 'utf8'); }
+  const file = path.join(spaceDir(root, id), SPACE_NOTES_FILE);
+  try {
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink() || !stat.isFile()) return '';
+    return fs.readFileSync(file, 'utf8');
+  }
   catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
 }
 
@@ -299,6 +309,27 @@ function recentTranscript(data, space) {
   return lines.join('\n\n');
 }
 
+export function pinnedFolderContext(data, space) {
+  const folders = new Map((data.folders || []).map(folder => [folder.id, folder]));
+  const out = [];
+  for (const id of space?.pinnedFolderIds || []) {
+    const folder = folders.get(id);
+    if (!folder) continue;
+    const brief = typeof folder.brief === 'string' ? folder.brief.trim().slice(0, PINNED_BRIEF_CHARS) : '';
+    const repositories = folderRepositories(data, folder.id).slice(0, PINNED_MAX_REPOS);
+    const openTasks = (data.projectTasks || [])
+      .filter(task => task.folderId === folder.id && task.status !== 'done')
+      .slice(0, PINNED_MAX_TASKS)
+      .map(task => ({ id: String(task.id || '').slice(0, 8), status: task.status, title: String(task.title || '').slice(0, 160) }));
+    const features = (data.features || [])
+      .filter(feature => feature.folderId === folder.id && (feature.decision === 'accepted' || feature.decision === 'proposed'))
+      .slice(0, PINNED_MAX_FEATURES)
+      .map(feature => ({ title: String(feature.title || '').slice(0, 160), decision: feature.decision, stage: feature.stage || null }));
+    out.push({ id: folder.id, name: folder.name, brief, repositories, openTasks, features });
+  }
+  return out;
+}
+
 const BLOCK_REASONS = {
   paused: name => `${name} is paused, so they were not asked.`,
   'hop-limit': name => `Handoff limit reached (${MAX_SPACE_HOPS} hops). ${name} was not asked; reply here to continue.`,
@@ -344,6 +375,9 @@ export function createSpaceRouter({ store, root, runner, onEvent = () => {}, onS
     const text = typeof body === 'string' ? body.trim() : '';
     if (!text) throw failure('Write a message first.');
     const member = author.kind === 'member' ? author.member : null;
+    if (member && space.memberIds.length && !space.memberIds.includes(member.id)) {
+      throw failure('You do not have access to this Space.', 403);
+    }
     if (member && ask && (!sharedAgentUse(store.data) || room.team?.access !== 'agents')) {
       throw failure('The host has not allowed team members to ask teammates.', 403);
     }
@@ -354,6 +388,7 @@ export function createSpaceRouter({ store, root, runner, onEvent = () => {}, onS
       ...(member ? { member: { id: member.id, name: member.name } } : {}),
     });
     const chainId = `chn_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+    if (chains.size >= 500) chains.delete(chains.keys().next().value);
     chains.set(chainId, { spaceId: space.id, runs: plan.targets.length });
     blockedNotes(space, plan.blocked);
     store.save();
@@ -374,6 +409,7 @@ export function createSpaceRouter({ store, root, runner, onEvent = () => {}, onS
       name: space.name,
       conversationId: space.conversationId,
       notes: readSpaceNotes(root, space.id),
+      pinnedFolders: pinnedFolderContext(store.data, space),
       teammates,
       transcript: recentTranscript(store.data, space),
       request: request ? request.body : '',

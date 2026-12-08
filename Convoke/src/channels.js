@@ -9,6 +9,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { nextCronTime } from './loop-schedule.js';
 import { buildBrief } from './teammate-decisions.js';
 import { createProjectRelays } from './project-relays.js';
 
@@ -24,31 +25,161 @@ const DISCORD_MESSAGE_CONTENT = 1 << 15;
 
 const valid = (value, pattern) => typeof value === 'string' && pattern.test(value.trim()) ? value.trim() : null;
 
-// Each channel is enabled only when every value is present, including the owner's user ID.
-export function channelConfig(env = process.env) {
-  const preview = env.CONVOKE_CHANNEL_PAYLOAD === 'hidden' ? 'hidden' : 'preview';
+const DEFAULT_DAILY_BRIEF_CRON = '30 8 * * 1-5';
+
+export function normalizeChannelSettings(raw = {}, { now = Date.now() } = {}) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const preview = src.preview === 'hidden' ? 'hidden' : 'preview';
   const telegram = {
-    token: valid(env.CONVOKE_TELEGRAM_BOT_TOKEN, /^\d+:[A-Za-z0-9_-]+$/),
-    chatId: valid(env.CONVOKE_TELEGRAM_CHAT_ID, /^-?\d+$/),
-    ownerId: valid(env.CONVOKE_TELEGRAM_OWNER_ID, /^\d+$/),
+    token: valid(src.telegram?.token, /^\d+:[A-Za-z0-9_-]+$/),
+    chatId: valid(src.telegram?.chatId, /^-?\d+$/),
+    ownerId: valid(src.telegram?.ownerId, /^\d+$/),
   };
   const slack = {
-    appToken: valid(env.CONVOKE_SLACK_APP_TOKEN, /^xapp-[A-Za-z0-9-]+$/),
-    botToken: valid(env.CONVOKE_SLACK_BOT_TOKEN, /^xoxb-[A-Za-z0-9-]+$/),
-    chatId: valid(env.CONVOKE_SLACK_CHANNEL_ID, /^[CDG][A-Z0-9]{2,}$/),
-    ownerId: valid(env.CONVOKE_SLACK_OWNER_ID, /^[UW][A-Z0-9]{2,}$/),
+    appToken: valid(src.slack?.appToken, /^xapp-[A-Za-z0-9-]+$/),
+    botToken: valid(src.slack?.botToken, /^xoxb-[A-Za-z0-9-]+$/),
+    chatId: valid(src.slack?.chatId, /^[CDG][A-Z0-9]{2,}$/),
+    ownerId: valid(src.slack?.ownerId, /^[UW][A-Z0-9]{2,}$/),
   };
   const discord = {
-    token: valid(env.CONVOKE_DISCORD_BOT_TOKEN, /^[A-Za-z0-9._-]{20,}$/),
-    chatId: valid(env.CONVOKE_DISCORD_CHANNEL_ID, /^\d{15,25}$/),
-    ownerId: valid(env.CONVOKE_DISCORD_OWNER_ID, /^\d{15,25}$/),
+    token: valid(src.discord?.token, /^[A-Za-z0-9._-]{20,}$/),
+    chatId: valid(src.discord?.chatId, /^\d{15,25}$/),
+    ownerId: valid(src.discord?.ownerId, /^\d{15,25}$/),
   };
-  const complete = config => Object.values(config).every(Boolean) ? { ...config, preview } : null;
-  return { telegram: complete(telegram), slack: complete(slack), discord: complete(discord) };
+  const rawBrief = src.dailyBrief && typeof src.dailyBrief === 'object' ? src.dailyBrief : {};
+  let cron = typeof rawBrief.cron === 'string' && rawBrief.cron.trim() ? rawBrief.cron.trim().slice(0, 120) : DEFAULT_DAILY_BRIEF_CRON;
+  try { nextCronTime(cron, now); } catch { cron = DEFAULT_DAILY_BRIEF_CRON; }
+  const enabled = Boolean(rawBrief.enabled);
+  const skipWhenQuiet = rawBrief.skipWhenQuiet !== false;
+  const savedNext = typeof rawBrief.nextAt === 'string' && Number.isFinite(Date.parse(rawBrief.nextAt)) ? rawBrief.nextAt : null;
+  const nextAt = enabled ? (savedNext || new Date(nextCronTime(cron, now)).toISOString()) : null;
+  const lastSentAt = typeof rawBrief.lastSentAt === 'string' ? rawBrief.lastSentAt : null;
+  return {
+    preview,
+    telegram,
+    slack,
+    discord,
+    dailyBrief: { enabled, cron, skipWhenQuiet, nextAt, lastSentAt },
+  };
+}
+
+export function validateChannelSettingsUpdate(input, current, { now = Date.now() } = {}) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Provide channel settings.');
+  const base = normalizeChannelSettings(current, { now });
+  const next = structuredClone(base);
+
+  if (input.preview !== undefined) {
+    if (!['preview', 'hidden'].includes(input.preview)) throw new Error('Preview mode must be "preview" or "hidden".');
+    next.preview = input.preview;
+  }
+
+  if (input.clear !== undefined) {
+    if (!CHANNEL_KINDS.includes(input.clear)) throw new Error('Choose telegram, slack, or discord to clear.');
+    if (input.clear === 'telegram') next.telegram = { token: null, chatId: null, ownerId: null };
+    if (input.clear === 'slack') next.slack = { appToken: null, botToken: null, chatId: null, ownerId: null };
+    if (input.clear === 'discord') next.discord = { token: null, chatId: null, ownerId: null };
+  }
+
+  const mergeFields = (kind, fields, patterns, labels) => {
+    const patch = input[kind];
+    if (!patch || typeof patch !== 'object') return;
+    for (const key of fields) {
+      if (patch[key] === undefined) continue;
+      const raw = typeof patch[key] === 'string' ? patch[key].trim() : '';
+      if (!raw) continue; // Blank leaves existing saved credential intact; use `clear` to remove.
+      const checked = valid(raw, patterns[key]);
+      if (!checked) throw new Error(`Invalid ${kind} ${labels[key]}.`);
+      next[kind][key] = checked;
+    }
+    const vals = fields.map(k => next[kind][k]);
+    if (vals.some(Boolean) && !vals.every(Boolean)) {
+      throw new Error(`Fill in all ${kind} fields (${fields.map(k => labels[k]).join(', ')}).`);
+    }
+  };
+
+  mergeFields('telegram', ['token', 'chatId', 'ownerId'],
+    { token: /^\d+:[A-Za-z0-9_-]+$/, chatId: /^-?\d+$/, ownerId: /^\d+$/ },
+    { token: 'bot token', chatId: 'chat ID', ownerId: 'owner user ID' });
+  mergeFields('slack', ['appToken', 'botToken', 'chatId', 'ownerId'],
+    { appToken: /^xapp-[A-Za-z0-9-]+$/, botToken: /^xoxb-[A-Za-z0-9-]+$/, chatId: /^[CDG][A-Z0-9]{2,}$/, ownerId: /^[UW][A-Z0-9]{2,}$/ },
+    { appToken: 'app token (xapp-...)', botToken: 'bot token (xoxb-...)', chatId: 'channel ID', ownerId: 'owner user ID' });
+  mergeFields('discord', ['token', 'chatId', 'ownerId'],
+    { token: /^[A-Za-z0-9._-]{20,}$/, chatId: /^\d{15,25}$/, ownerId: /^\d{15,25}$/ },
+    { token: 'bot token', chatId: 'channel ID', ownerId: 'owner user ID' });
+
+  if (input.dailyBrief && typeof input.dailyBrief === 'object') {
+    const b = input.dailyBrief;
+    let recompute = false;
+    if (b.cron !== undefined) {
+      const expr = typeof b.cron === 'string' ? b.cron.trim() : '';
+      if (!expr || expr.length > 120) throw new Error('Enter a valid five-field cron expression for the daily Brief.');
+      nextCronTime(expr, now); // validates syntax
+      if (expr !== next.dailyBrief.cron) recompute = true;
+      next.dailyBrief.cron = expr;
+    }
+    if (b.enabled !== undefined) {
+      const nextEnabled = Boolean(b.enabled);
+      if (nextEnabled !== next.dailyBrief.enabled) recompute = true;
+      next.dailyBrief.enabled = nextEnabled;
+    }
+    if (b.skipWhenQuiet !== undefined) next.dailyBrief.skipWhenQuiet = Boolean(b.skipWhenQuiet);
+    if (recompute) {
+      next.dailyBrief.nextAt = next.dailyBrief.enabled ? new Date(nextCronTime(next.dailyBrief.cron, now)).toISOString() : null;
+    }
+  }
+  return next;
+}
+
+// Each channel is enabled only when every value is present, including the owner's user ID.
+// Environment variables override saved Settings when configured.
+export function channelConfig(env = process.env, saved = null) {
+  const stored = saved ? normalizeChannelSettings(saved) : null;
+  const preview = env.CONVOKE_CHANNEL_PAYLOAD === 'hidden' ? 'hidden' : (env.CONVOKE_CHANNEL_PAYLOAD === 'preview' ? 'preview' : (stored?.preview || 'preview'));
+  const pick = (envVal, pattern, savedVal) => valid(envVal, pattern) || valid(savedVal, pattern);
+  const telegram = {
+    token: pick(env.CONVOKE_TELEGRAM_BOT_TOKEN, /^\d+:[A-Za-z0-9_-]+$/, stored?.telegram?.token),
+    chatId: pick(env.CONVOKE_TELEGRAM_CHAT_ID, /^-?\d+$/, stored?.telegram?.chatId),
+    ownerId: pick(env.CONVOKE_TELEGRAM_OWNER_ID, /^\d+$/, stored?.telegram?.ownerId),
+  };
+  const slack = {
+    appToken: pick(env.CONVOKE_SLACK_APP_TOKEN, /^xapp-[A-Za-z0-9-]+$/, stored?.slack?.appToken),
+    botToken: pick(env.CONVOKE_SLACK_BOT_TOKEN, /^xoxb-[A-Za-z0-9-]+$/, stored?.slack?.botToken),
+    chatId: pick(env.CONVOKE_SLACK_CHANNEL_ID, /^[CDG][A-Z0-9]{2,}$/, stored?.slack?.chatId),
+    ownerId: pick(env.CONVOKE_SLACK_OWNER_ID, /^[UW][A-Z0-9]{2,}$/, stored?.slack?.ownerId),
+  };
+  const discord = {
+    token: pick(env.CONVOKE_DISCORD_BOT_TOKEN, /^[A-Za-z0-9._-]{20,}$/, stored?.discord?.token),
+    chatId: pick(env.CONVOKE_DISCORD_CHANNEL_ID, /^\d{15,25}$/, stored?.discord?.chatId),
+    ownerId: pick(env.CONVOKE_DISCORD_OWNER_ID, /^\d{15,25}$/, stored?.discord?.ownerId),
+  };
+  const envComplete = obj => Object.values(obj).every(Boolean);
+  const envFlags = {
+    telegram: envComplete({ a: valid(env.CONVOKE_TELEGRAM_BOT_TOKEN, /^\d+:[A-Za-z0-9_-]+$/), b: valid(env.CONVOKE_TELEGRAM_CHAT_ID, /^-?\d+$/), c: valid(env.CONVOKE_TELEGRAM_OWNER_ID, /^\d+$/) }),
+    slack: envComplete({ a: valid(env.CONVOKE_SLACK_APP_TOKEN, /^xapp-[A-Za-z0-9-]+$/), b: valid(env.CONVOKE_SLACK_BOT_TOKEN, /^xoxb-[A-Za-z0-9-]+$/), c: valid(env.CONVOKE_SLACK_CHANNEL_ID, /^[CDG][A-Z0-9]{2,}$/), d: valid(env.CONVOKE_SLACK_OWNER_ID, /^[UW][A-Z0-9]{2,}$/) }),
+    discord: envComplete({ a: valid(env.CONVOKE_DISCORD_BOT_TOKEN, /^[A-Za-z0-9._-]{20,}$/), b: valid(env.CONVOKE_DISCORD_CHANNEL_ID, /^\d{15,25}$/), c: valid(env.CONVOKE_DISCORD_OWNER_ID, /^\d{15,25}$/) }),
+  };
+  const complete = (config, kind) => Object.values(config).every(Boolean) ? { ...config, preview, source: envFlags[kind] ? 'env' : 'saved' } : null;
+  return { telegram: complete(telegram, 'telegram'), slack: complete(slack, 'slack'), discord: complete(discord, 'discord') };
 }
 
 const clip = (text, max) => text.length > max ? `${text.slice(0, max - 1)}…` : text;
 const oneLine = value => String(value || '').replace(/\s+/g, ' ').trim();
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,256}$/;
+
+export function sanitizeChannelError(error, config) {
+  let text = String(error?.message || error || 'Channel request failed.');
+  for (const key of ['token', 'appToken', 'botToken']) {
+    const secret = config?.[key];
+    if (typeof secret === 'string' && secret.length >= 8) text = text.split(secret).join('[redacted]');
+  }
+  return clip(oneLine(text), 240);
+}
+
+export function validGatewaySocketUrl(raw) {
+  const url = URL.parse(String(raw || '').trim());
+  if (!url || url.protocol !== 'wss:' || url.username || url.password) return null;
+  return url.href;
+}
 
 export function decisionCard(decision, teammateName = 'A teammate', { preview = 'preview' } = {}) {
   const lines = [
@@ -76,10 +207,10 @@ export function briefSummary(data, { now = Date.now() } = {}) {
   lines.push(pending.length ? `${pending.length} decision${pending.length === 1 ? '' : 's'} waiting:` : 'No decisions waiting.');
   for (const item of pending.slice(0, 8)) lines.push(`• ${oneLine(item.teammateName)} — ${oneLine(item.title)}`);
   const recent = (brief.recentRuns || []).filter(run => Date.parse(run.finishedAt || run.startedAt || '') >= now - 24 * 3600_000);
-  const quiet = (brief.quietRuns || []).length;
+  const quiet = brief.quietSummary?.count ?? (brief.quietRuns || []).length;
   if (recent.length || quiet) lines.push(`Last 24 hours: ${recent.length} update${recent.length === 1 ? '' : 's'}${quiet ? `, ${quiet} quiet check${quiet === 1 ? '' : 's'}` : ''}.`);
   for (const run of recent.slice(0, 5)) if (run.summary) lines.push(`• ${oneLine(run.teammateName)}: ${clip(oneLine(run.summary), 140)}`);
-  return { text: lines.join('\n'), pending };
+  return { text: lines.join('\n'), pending, recentCount: recent.length, quietCount: quiet };
 }
 
 const HELP = 'Convoke answers only you here. Tap a button on a decision card, send “brief” for today’s summary, or after tapping Revise, reply with what to change (start with “Remember:” to keep it as a rule).';
@@ -151,7 +282,7 @@ export function createChannelCore({ getData, resolve, now = Date.now, token = ()
     return [{ text: result.error || `Dismissed: ${oneLine(decision.title)}` }];
   }
 
-  async function text(channel, event) {
+  async function text(channel, config, event) {
     const body = String(event.text || '').trim();
     if (!body) return [];
     const waiting = revising.get(channel);
@@ -168,7 +299,7 @@ export function createChannelCore({ getData, resolve, now = Date.now, token = ()
     }
     if (/^\/?brief\b/i.test(body)) {
       const summary = briefSummary(getData(), { now: now() });
-      return [{ text: summary.text }, ...summary.pending.slice(0, 5).map(item => decisionCard(item, item.teammateName))];
+      return [{ text: summary.text }, ...summary.pending.slice(0, 5).map(item => decisionCard(item, item.teammateName, config))];
     }
     return [{ text: HELP }];
   }
@@ -177,7 +308,7 @@ export function createChannelCore({ getData, resolve, now = Date.now, token = ()
   async function handle(channel, config, event) {
     if (!authorized(config, event)) return null;
     prune();
-    return event.kind === 'button' ? button(channel, event) : text(channel, event);
+    return event.kind === 'button' ? button(channel, event) : text(channel, config, event);
   }
 
   return { handle, authorized, pendingConfirmations: () => confirmations.size };
@@ -229,7 +360,7 @@ function telegramTransport({ config, fetchImpl, onEvent, setStatus, wait, cursor
       } catch (error) {
         if (stopped) break;
         failures++;
-        setStatus({ connected: false, lastError: error.message });
+        setStatus({ connected: false, lastError: sanitizeChannelError(error, config) });
         await wait(Math.min(60_000, 2000 * 2 ** Math.min(failures, 5)));
       }
     }
@@ -294,7 +425,9 @@ function slackTransport({ config, fetchImpl, WebSocketImpl, onEvent, setStatus, 
   }
   const connect = async () => {
     const { url } = await api('apps.connections.open', config.appToken);
-    const socket = new WebSocketImpl(url);
+    const socketUrl = validGatewaySocketUrl(url);
+    if (!socketUrl) throw new Error('Slack returned an invalid Socket Mode URL.');
+    const socket = new WebSocketImpl(socketUrl);
     socket.addEventListener('message', async message => {
       let envelope;
       try { envelope = JSON.parse(String(message.data)); } catch { return; }
@@ -333,7 +466,9 @@ function discordTransport({ config, fetchImpl, WebSocketImpl, onEvent, setStatus
   }
   const connect = async () => {
     const { url } = await api('/gateway/bot');
-    const socket = new WebSocketImpl(`${url}/?v=10&encoding=json`);
+    const gatewayUrl = validGatewaySocketUrl(url);
+    if (!gatewayUrl) throw new Error('Discord returned an invalid gateway URL.');
+    const socket = new WebSocketImpl(`${gatewayUrl.replace(/\/$/, '')}/?v=10&encoding=json`);
     let sequence = null;
     let heartbeat = null;
     const beat = () => { try { socket.send(JSON.stringify({ op: 1, d: sequence })); } catch {} };
@@ -357,7 +492,10 @@ function discordTransport({ config, fetchImpl, WebSocketImpl, onEvent, setStatus
       else if (packet.op === 0 && packet.t === 'INTERACTION_CREATE' && packet.d?.type === 3) {
         const interaction = packet.d;
         const event = { kind: 'button', senderId: interaction.member?.user?.id || interaction.user?.id, chatId: interaction.channel_id, data: interaction.data?.custom_id };
-        await onEvent(event, () => api(`/interactions/${interaction.id}/${interaction.token}/callback`, { method: 'POST', body: { type: 6 } }).catch(() => {}));
+        const ack = SAFE_SEGMENT.test(String(interaction.id || '')) && SAFE_SEGMENT.test(String(interaction.token || ''))
+          ? () => api(`/interactions/${encodeURIComponent(interaction.id)}/${encodeURIComponent(interaction.token)}/callback`, { method: 'POST', body: { type: 6 } }).catch(() => {})
+          : undefined;
+        await onEvent(event, ack);
       } else if (packet.op === 0 && packet.t === 'MESSAGE_CREATE' && !packet.d?.author?.bot) {
         await onEvent({ kind: 'text', senderId: packet.d.author?.id, chatId: packet.d.channel_id, text: packet.d.content });
       }
@@ -372,11 +510,17 @@ function discordTransport({ config, fetchImpl, WebSocketImpl, onEvent, setStatus
 export function createChannels({
   env = process.env, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket, getData, resolve,
   now = Date.now, wait = ms => delay(ms, undefined, { ref: false }), saveCursor = () => {}, loadCursor = () => 0,
+  getSettings = () => getData?.()?.channelSettings || null,
+  saveSettings = () => {},
   transports = {},
 }) {
-  const configs = channelConfig(env);
+  let configs = channelConfig(env, getSettings());
   const core = createChannelCore({ getData, resolve, now });
-  const status = Object.fromEntries(CHANNEL_KINDS.map(kind => [kind, { configured: Boolean(configs[kind]), connected: false, lastError: null }]));
+  const status = Object.fromEntries(CHANNEL_KINDS.map(kind => [kind, {
+    configured: Boolean(configs[kind]),
+    connected: false,
+    lastError: null,
+  }]));
   const active = new Map();
   const announced = new Set();
   let started = false;
@@ -384,12 +528,15 @@ export function createChannels({
   const make = { telegram: telegramTransport, slack: slackTransport, discord: discordTransport };
   function transport(kind) {
     const config = configs[kind];
-    const setStatus = patch => Object.assign(status[kind], patch);
+    const setStatus = patch => Object.assign(status[kind], {
+      ...patch,
+      ...(patch.lastError ? { lastError: sanitizeChannelError(patch.lastError, config) } : {}),
+    });
     const onEvent = async (event, acknowledge) => {
       const replies = await core.handle(kind, config, event);
       if (replies === null) return; // not the owner: no acknowledgement, no reply
       await acknowledge?.();
-      for (const reply of replies) await active.get(kind)?.send(reply).catch(error => setStatus({ lastError: error.message }));
+      for (const reply of replies) await active.get(kind)?.send(reply).catch(error => setStatus({ lastError: error }));
     };
     let cursor = Number(loadCursor(kind)) || 0;
     return (transports[kind] || make[kind])({
@@ -413,11 +560,80 @@ export function createChannels({
   function stop() {
     for (const item of active.values()) item.stop();
     active.clear();
+    for (const kind of CHANNEL_KINDS) status[kind].connected = false;
     started = false;
   }
 
+  function reload(nextSettings = getSettings()) {
+    const wasStarted = started;
+    stop();
+    configs = channelConfig(env, nextSettings);
+    for (const kind of CHANNEL_KINDS) {
+      status[kind] = {
+        configured: Boolean(configs[kind]),
+        connected: false,
+        lastError: null,
+      };
+    }
+    if (wasStarted) start();
+  }
+
   function broadcast(message) {
-    for (const [kind, item] of active) void item.send(message).catch(error => { status[kind].lastError = error.message; });
+    for (const [kind, item] of active) void item.send(message).catch(error => { status[kind].lastError = sanitizeChannelError(error, configs[kind]); });
+  }
+
+  async function sendBrief({ now: at = now(), skipWhenQuiet = false } = {}) {
+    if (!active.size) return { sent: 0, skipped: 'no_channels' };
+    const summary = briefSummary(getData(), { now: at });
+    if (skipWhenQuiet && summary.pending.length === 0 && summary.recentCount === 0) {
+      return { sent: 0, skipped: 'quiet' };
+    }
+    let sent = 0;
+    for (const [kind, item] of active) {
+      try {
+        await item.send({ text: summary.text });
+        for (const decision of summary.pending.slice(0, 5)) {
+          await item.send(decisionCard(decision, decision.teammateName, configs[kind]));
+        }
+        sent++;
+      } catch (error) {
+        status[kind].lastError = sanitizeChannelError(error, configs[kind]);
+      }
+    }
+    return { sent, pending: summary.pending.length };
+  }
+
+  function dispatchDue(at = now()) {
+    if (!started || !active.size) return false;
+    const saved = getSettings();
+    const brief = saved?.dailyBrief;
+    if (!brief?.enabled || !brief.nextAt) return false;
+    const dueMs = Date.parse(brief.nextAt);
+    if (!Number.isFinite(dueMs) || dueMs > at) return false;
+    // Claim next occurrence before sending so sleep/restart sends at most one catch-up Brief.
+    const next = normalizeChannelSettings(saved, { now: at });
+    try {
+      next.dailyBrief.nextAt = new Date(nextCronTime(next.dailyBrief.cron, at)).toISOString();
+    } catch {
+      next.dailyBrief.enabled = false;
+      next.dailyBrief.nextAt = null;
+    }
+    next.dailyBrief.lastSentAt = new Date(at).toISOString();
+    saveSettings(next);
+    void sendBrief({ now: at, skipWhenQuiet: next.dailyBrief.skipWhenQuiet });
+    return true;
+  }
+
+  function publicInfo() {
+    const saved = normalizeChannelSettings(getSettings() || {}, { now: now() });
+    const preview = env.CONVOKE_CHANNEL_PAYLOAD === 'hidden' ? 'hidden' : (env.CONVOKE_CHANNEL_PAYLOAD === 'preview' ? 'preview' : saved.preview);
+    const sources = Object.fromEntries(CHANNEL_KINDS.map(kind => [kind, configs[kind]?.source || null]));
+    return {
+      channels: structuredClone(status),
+      sources,
+      preview,
+      dailyBrief: saved.dailyBrief,
+    };
   }
 
   // Called with every app event; only decisions leave Convoke.
@@ -426,7 +642,7 @@ export function createChannels({
     if (event === 'decision:created' && payload?.decision?.status === 'pending' && !announced.has(payload.decision.id)) {
       announced.add(payload.decision.id);
       const name = payload.teammate?.name || (getData().teammates || []).find(item => item.id === payload.decision.teammateId)?.name;
-      for (const [kind, item] of active) void item.send(decisionCard(payload.decision, name, configs[kind])).catch(error => { status[kind].lastError = error.message; });
+      for (const [kind, item] of active) void item.send(decisionCard(payload.decision, name, configs[kind])).catch(error => { status[kind].lastError = sanitizeChannelError(error, configs[kind]); });
     } else if (event === 'decision:resolved' && announced.has(payload?.decision?.id)) {
       announced.delete(payload.decision.id);
       if (payload.decision.resolution?.resolvedBy !== 'channel-owner') broadcast({ text: `Resolved in Convoke (${payload.decision.status}): ${oneLine(payload.decision.title)}` });
@@ -434,7 +650,7 @@ export function createChannels({
   }
 
   return {
-    start, stop, notify, core,
+    start, stop, reload, notify, sendBrief, dispatchDue, publicInfo, core,
     status: () => structuredClone(status),
     publishProjectRun: createProjectRelays({ env, fetchImpl }),
   };

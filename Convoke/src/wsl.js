@@ -48,19 +48,27 @@ export async function listWslDistros({ platform = process.platform, execFileImpl
   }
 }
 
+export function validWslLinuxPath(value) {
+  if (typeof value !== 'string') return false;
+  if (!value.startsWith('/') || /[\0\r\n]/.test(value)) return false;
+  return !value.split('/').some(part => part === '..');
+}
+
 // \\wsl.localhost\Ubuntu\home\me\repo or \\wsl$\Ubuntu\home\me\repo → { distro, linuxPath }.
 export function parseWslPath(windowsPath) {
-  const match = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)((?:\\[^\\]*)*)$/i.exec(String(windowsPath || ''));
+  const raw = String(windowsPath || '');
+  if (/[\0\r\n]/.test(raw)) return null;
+  const match = /^\\\\(?:wsl\.localhost|wsl\$)\\([^\\]+)((?:\\[^\\]*)*)$/i.exec(raw);
   if (!match || !validDistro(match[1])) return null;
   const linuxPath = (match[2] || '').replace(/\\/g, '/').replace(/\/+$/, '') || '/';
-  if (linuxPath.split('/').some(part => part === '..')) return null;
+  if (!validWslLinuxPath(linuxPath)) return null;
   return { distro: match[1], linuxPath };
 }
 
 export function wslWindowsPath(distro, linuxPath) {
   if (!validDistro(distro)) throw new Error('Choose an installed WSL distribution.');
   const clean = String(linuxPath || '').trim();
-  if (!clean.startsWith('/') || clean.includes('\0') || clean.split('/').some(part => part === '..')) throw new Error('Enter an absolute Linux path, such as /home/me/project.');
+  if (!validWslLinuxPath(clean)) throw new Error('Enter an absolute Linux path, such as /home/me/project.');
   return `\\\\wsl.localhost\\${distro}${clean.replace(/\/+$/, '').replace(/\//g, '\\')}`;
 }
 
@@ -68,6 +76,7 @@ export function wslWindowsPath(distro, linuxPath) {
 // that leaves a shell behind when it exits.
 export function wslTerminalLaunch({ distro, linuxPath, agent, prompt } = {}) {
   if (!validDistro(distro)) throw new Error('Choose an installed WSL distribution.');
+  if (!validWslLinuxPath(linuxPath)) throw new Error('Enter an absolute Linux path, such as /home/me/project.');
   const base = ['-d', distro, '--cd', linuxPath];
   if (!agent) return { file: 'wsl.exe', args: base, title: `WSL · ${distro}` };
   if (!Object.hasOwn(REMOTE_AGENTS, agent)) throw new Error('Choose a supported agent.');
@@ -79,10 +88,11 @@ export function wslTerminalLaunch({ distro, linuxPath, agent, prompt } = {}) {
 
 // Git inside the distro sees Linux paths and file modes; Git for Windows on \\wsl.localhost does not.
 export async function wslGitRoot({ distro, linuxPath }, { execFileImpl = execFileAsync } = {}) {
+  if (!validDistro(distro) || !validWslLinuxPath(linuxPath)) return null;
   try {
     const { stdout } = await execFileImpl('wsl.exe', ['-d', distro, '--cd', linuxPath, '--', 'git', 'rev-parse', '--show-toplevel'], { windowsHide: true, timeout: 15000 });
     const root = String(stdout).trim();
-    return root.startsWith('/') ? root : null;
+    return validWslLinuxPath(root) ? root : null;
   } catch {
     return null;
   }

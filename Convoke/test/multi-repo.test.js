@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
-import { createPullRequestBadges, discoverChildRepos, multiRepoStatus, parseBranchStatus, validWorktreeBranch } from '../src/multi-repo.js';
+import { createPullRequestBadges, discoverChildRepos, multiRepoStatus, parseBranchStatus, removeRepoWorktrees, validWorktreeBranch } from '../src/multi-repo.js';
 import { repoBadges, suggestBranch } from '../public/multi-repo.js';
 import { seededData } from './fixtures.js';
 
@@ -62,7 +62,7 @@ test('child repositories are found two levels deep, skipping dependencies and li
   assert.equal(web.untracked, 1);
   assert.deepEqual(web.pullRequest, { number: 12, state: 'DRAFT', url: 'https://github.com/o/web/pull/12', title: 'Login' });
   assert.equal(status.repos.find(repo => repo.name === 'services/api').pullRequest, null);
-  assert.deepEqual(calls.find(call => call[0] === 'web').slice(1, 4), ['pr', 'view', 'main']);
+  assert.deepEqual(calls.find(call => call[0] === 'web').slice(1), ['pr', 'view', '--json', 'number,state,isDraft,url,title', '--', 'main']);
   await multiRepoStatus(dir, { pullRequestBadge: createPullRequestBadges(runGh) });
 });
 
@@ -125,4 +125,88 @@ test('the API shows per-repo status and creates and removes coordinated worktree
   assert.equal(fs.existsSync(set.path), false);
   assert.equal(git(path.join(workspace, 'web'), 'branch', '--list', 'feature/signup').replace('*', '').trim(), 'feature/signup', 'the branch stays');
   assert.deepEqual(store.data.repoWorktrees, []);
+});
+
+test('multi-repo folders support git-status, terminals (root and per child repo), and aggregated Git diff', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-multirepo-diff-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const workspace = path.join(dir, 'workspace');
+  fs.mkdirSync(workspace);
+  makeRepo(path.join(workspace, 'web'));
+  makeRepo(path.join(workspace, 'api'));
+  fs.writeFileSync(path.join(workspace, 'web', 'README.md'), '# web updated\n');
+  fs.writeFileSync(path.join(workspace, 'api', 'new-file.txt'), 'hello api\n');
+
+  const createdTerminals = [];
+  const fakeTerminals = {
+    list: () => [],
+    create: opts => {
+      const term = { id: `term_${createdTerminals.length + 1}`, cwd: opts.cwd, title: path.basename(opts.cwd), exited: false };
+      createdTerminals.push(term);
+      return term;
+    },
+    closeAll() {},
+    agents: () => [],
+  };
+
+  const store = new Store(path.join(dir, 'state.json'));
+  store.data.conversations.push({ id: 'multi-diff-room', title: 'Multi', type: 'chat', project: { path: workspace, access: 'auto' }, createdAt: new Date().toISOString() });
+  const server = createApp({ store, env: { DATA_FILE: store.filename }, terminalManager: fakeTerminals });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const call = async (urlPath, method = 'GET', body) => {
+    const res = await fetch(base + urlPath, { method, ...(body !== undefined ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) });
+    return { status: res.status, body: await res.json() };
+  };
+
+  // git-status reports repo: false, multi: true so Terminal and Git diff tabs activate without mislabeling the container as a single repo.
+  const gs = await call('/api/project/git-status', 'POST', { path: workspace });
+  assert.equal(gs.status, 200);
+  assert.equal(gs.body.repo, false);
+  assert.equal(gs.body.multi, true);
+  assert.equal(gs.body.repoCount, 2);
+
+  // Terminal at workspace root and at a specific child repo both succeed; unknown child repo is rejected.
+  const rootTerm = await call('/api/conversations/multi-diff-room/terminals', 'POST', { projectPath: workspace });
+  assert.equal(rootTerm.status, 200);
+  assert.equal(path.resolve(rootTerm.body.terminal.cwd), path.resolve(workspace));
+
+  const childTerm = await call('/api/conversations/multi-diff-room/terminals', 'POST', { projectPath: workspace, repo: 'web' });
+  assert.equal(childTerm.status, 200);
+  assert.equal(path.resolve(childTerm.body.terminal.cwd), path.resolve(path.join(workspace, 'web')));
+
+  const badTerm = await call('/api/conversations/multi-diff-room/terminals', 'POST', { projectPath: workspace, repo: '../escape' });
+  assert.equal(badTerm.status, 400);
+
+  // Aggregated diff includes prefixed files and hunks from both repos, and ?repo= filters cleanly.
+  const diffAll = await call('/api/conversations/multi-diff-room/diff');
+  assert.equal(diffAll.status, 200);
+  assert.equal(diffAll.body.repo, true);
+  assert.equal(diffAll.body.multi, true);
+  assert.deepEqual(diffAll.body.files.map(f => f.path).sort(), ['api/new-file.txt', 'web/README.md']);
+  assert.match(diffAll.body.diff, /diff --git a\/web\/README\.md b\/web\/README\.md/);
+  assert.match(diffAll.body.diff, /diff --git a\/api\/new-file\.txt b\/api\/new-file\.txt/);
+
+  const diffWeb = await call('/api/conversations/multi-diff-room/diff?repo=web');
+  assert.equal(diffWeb.status, 200);
+  assert.deepEqual(diffWeb.body.files.map(f => f.path), ['web/README.md']);
+});
+
+test('multi-repo security: blocks gh flag injection from branch names and refuses worktree removal outside managed root', async () => {
+  const ghCalls = [];
+  const badge = createPullRequestBadges(async (cwd, args) => {
+    ghCalls.push({ cwd, args });
+    return JSON.stringify({ number: 7, state: 'OPEN', isDraft: false, url: 'https://github.com/org/repo/pull/7', title: 'Safe PR' });
+  });
+  assert.equal(await badge('/repo', '--web'), null, 'branch starting with - must never reach gh');
+  assert.equal(ghCalls.length, 0);
+  const validPr = await badge('/repo', 'feature/safe');
+  assert.equal(validPr.number, 7);
+  assert.deepEqual(ghCalls[0].args, ['pr', 'view', '--json', 'number,state,isDraft,url,title', '--', 'feature/safe']);
+
+  await assert.rejects(
+    removeRepoWorktrees({ path: path.resolve(os.tmpdir(), 'outside-root'), repos: [] }, { root: path.resolve(os.tmpdir(), 'managed-worktrees') }),
+    /outside the managed worktrees directory/,
+  );
 });

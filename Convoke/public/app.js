@@ -40,6 +40,7 @@ import { installBrief } from './brief.js';
 import { installTeammates, parseTeammateHash } from './teammates.js';
 import { installMultiRepo } from './multi-repo.js';
 import { installSpaces, parseSpaceHash } from './spaces.js';
+import { installChannelsSettings } from './channels-settings.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -86,6 +87,7 @@ const schedulePanel = installSchedulesPanel({ request, child, toast,
   conversations: () => state?.conversations || [], agents: () => chatRuntimes.filter(runtime => runtime.enabled),
 });
 const memoryPanel = installMemoryPanel({ request, child, toast, conversations: () => state?.conversations || [] });
+const channelsSettings = installChannelsSettings({ request, child, toast });
 const promptApps = installPromptApps({ request, child, toast, getRoom: () => room(), run: runPromptApp });
 const remoteMachines = installRemoteMachines({
   request, child, toast, confirmAction,
@@ -806,7 +808,7 @@ function syncDiff() {
     diffProject = check;
     request('/api/project/git-status', { method: 'POST', body: JSON.stringify({ path: folder }) }).catch(() => null).then(result => {
       if (diffProject !== check) return;
-      check.repo = result?.repo === true;
+      check.repo = result?.repo === true || result?.multi === true;
       syncDiff();
     });
   }
@@ -3600,6 +3602,7 @@ const multiRepo = installMultiRepo({
   request, child, toast, confirmAction,
   canEdit: () => projectMode(room()?.project) !== 'read',
   createChat: project => { const selected = room(); if (selected) void createChatIn(selected.folderId, project); },
+  openTerminal: terminalDrawer.openProjectTerminal,
 });
 async function saveProject(project) {
   const selected = room(); if (!selected || roomBusy(selected.id)) return false;
@@ -6021,7 +6024,7 @@ function renderPage() {
   if (settings) {
     const { tab, target } = parseSettingsHash();
     setSettingsTab(tab, { scrollTarget: enteredOrChangedSettings ? target : null, resetScroll: enteredOrChangedSettings && !target });
-    void workspaceTools.loadCatalog(); void schedulePanel.load(); void memoryPanel.load(); void promptApps.load();
+    void workspaceTools.loadCatalog(); void schedulePanel.load(); void memoryPanel.load(); void promptApps.load(); void channelsSettings.refresh();
   }
   wasOnSettings = settings;
   lastSettingsHash = settings ? location.hash : '';

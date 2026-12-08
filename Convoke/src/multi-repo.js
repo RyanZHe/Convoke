@@ -78,13 +78,13 @@ export async function repoStatus(repoPath, { execFileImpl = execFileAsync } = {}
 export function createPullRequestBadges(runGh, { now = Date.now } = {}) {
   const cache = new Map();
   return async function badge(repoPath, branch) {
-    if (!branch) return null;
+    if (!branch || typeof branch !== 'string' || branch.startsWith('-')) return null;
     const key = `${repoPath}\0${branch}`;
     const hit = cache.get(key);
     if (hit && hit.expires > now()) return hit.value;
     let value = null;
     try {
-      const pr = JSON.parse(await runGh(repoPath, ['pr', 'view', branch, '--json', 'number,state,isDraft,url,title']));
+      const pr = JSON.parse(await runGh(repoPath, ['pr', 'view', '--json', 'number,state,isDraft,url,title', '--', branch]));
       if (Number.isInteger(pr?.number)) value = { number: pr.number, state: pr.isDraft && pr.state === 'OPEN' ? 'DRAFT' : pr.state, url: /^https:\/\//.test(pr.url) ? pr.url : null, title: String(pr.title || '').slice(0, 200) };
     } catch { value = null; }
     if (cache.size > 200) cache.clear();
@@ -157,7 +157,15 @@ export async function createRepoWorktrees({ folder, root, branch, repos, execFil
 
 // Removes each worktree but keeps its branch, so committed work stays in the source repository.
 // A worktree with uncommitted changes is kept unless `force` is set.
-export async function removeRepoWorktrees(set, { force = false, execFileImpl = execFileAsync, fsImpl = fs.promises } = {}) {
+export async function removeRepoWorktrees(set, { force = false, root = null, execFileImpl = execFileAsync, fsImpl = fs.promises } = {}) {
+  if (root) {
+    const resolvedRoot = path.resolve(root);
+    const resolvedSet = path.resolve(set.path);
+    const rel = path.relative(resolvedRoot, resolvedSet);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new Error('Worktree set path is outside the managed worktrees directory.');
+    }
+  }
   const git = (cwd, args) => execFileImpl('git', ['-C', cwd, ...args], { windowsHide: true, timeout: 60000, maxBuffer: 4 * 1024 * 1024 });
   if (!force) {
     const dirty = [];
@@ -190,4 +198,97 @@ export function migrateRepoWorktrees(data) {
 
 export function publicRepoWorktrees(data) {
   return (data.repoWorktrees || []).map(set => ({ id: set.id, source: set.source, branch: set.branch, path: set.path, repos: set.repos.map(repo => ({ name: repo.name, path: repo.path })), createdAt: set.createdAt }));
+}
+
+const MAX_MULTI_DIFF_BYTES = 1024 * 1024;
+
+// Prefixes unified diff paths with `<repoName>/` so a multi-repo diff viewer can show changes across
+// sibling repositories in one unified diff without path collisions.
+export function prefixRepoDiff(diffText, repoName) {
+  if (!diffText) return '';
+  const prefix = `${repoName}/`;
+  return String(diffText)
+    .split('\n')
+    .map(line => {
+      if (line.startsWith('diff --git a/')) {
+        return line.replace(/^diff --git a\/(.+?) b\/(.+)$/, `diff --git a/${prefix}$1 b/${prefix}$2`);
+      }
+      if (line.startsWith('--- a/')) return `--- a/${prefix}${line.slice(6)}`;
+      if (line.startsWith('+++ b/')) return `+++ b/${prefix}${line.slice(6)}`;
+      if (line.startsWith('rename from ')) return `rename from ${prefix}${line.slice(12)}`;
+      if (line.startsWith('rename to ')) return `rename to ${prefix}${line.slice(10)}`;
+      return line;
+    })
+    .join('\n');
+}
+
+// Aggregates working-tree diffs across all child repositories in a multi-repo folder (or one child
+// when `repoName` is supplied), returning the same shape as `readGitDiff` plus per-repo metadata.
+export async function readMultiRepoDiff(folder, { readGitDiffImpl, fsImpl = fs.promises, repoName = null } = {}) {
+  const found = await discoverChildRepos(folder, { fsImpl });
+  if (found.root || !found.repos.length) return { repo: false };
+  const targets = repoName
+    ? found.repos.filter(item => item.name === repoName)
+    : found.repos;
+  if (repoName && !targets.length) throw Object.assign(new Error('Repository not found in this folder.'), { status: 404 });
+
+  const files = [];
+  const diffs = [];
+  const repos = [];
+  let diffBytes = 0;
+  let truncated = Boolean(found.truncated);
+
+  const results = await Promise.all(targets.map(async repo => {
+    try {
+      const res = await readGitDiffImpl(repo.path);
+      return { repo, res };
+    } catch (error) {
+      return { repo, error: String(error?.message || 'Could not read repository diff.').slice(0, 200) };
+    }
+  }));
+
+  for (const { repo, res, error } of results) {
+    if (error || !res?.repo) {
+      repos.push({ name: repo.name, branch: null, files: 0, ...(error ? { error } : {}) });
+      continue;
+    }
+    repos.push({ name: repo.name, branch: res.branch || null, files: (res.files || []).length, truncated: Boolean(res.truncated) });
+    if (res.truncated) truncated = true;
+    for (const file of res.files || []) {
+      files.push({
+        ...file,
+        repo: repo.name,
+        path: `${repo.name}/${file.path}`,
+        ...(file.from ? { from: `${repo.name}/${file.from}` } : {}),
+      });
+    }
+    if (res.diff && diffBytes < MAX_MULTI_DIFF_BYTES) {
+      const prefixed = prefixRepoDiff(res.diff, repo.name);
+      const remaining = MAX_MULTI_DIFF_BYTES - diffBytes;
+      if (prefixed.length > remaining) {
+        diffs.push(prefixed.slice(0, remaining));
+        diffBytes = MAX_MULTI_DIFF_BYTES;
+        truncated = true;
+      } else {
+        diffs.push(prefixed);
+        diffBytes += prefixed.length;
+      }
+    } else if (res.diff) {
+      truncated = true;
+    }
+  }
+
+  const branchLabel = repoName && repos[0]?.branch
+    ? `${repoName} (${repos[0].branch})`
+    : `${repos.length} repositor${repos.length === 1 ? 'y' : 'ies'}`;
+  return {
+    repo: true,
+    multi: true,
+    root: folder,
+    branch: branchLabel,
+    repos,
+    files,
+    diff: diffs.join(diffs.length > 1 ? '\n' : ''),
+    truncated,
+  };
 }

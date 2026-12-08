@@ -38,9 +38,9 @@ import { createPullRequestReader, rememberPullRequest } from './pull-requests.js
 import { nativeWorkspaceTools, projectToolSelection, validateWorkspaceTools, workspaceToolsFor } from './workspace-tools.js';
 import { stripVTControlCharacters } from 'node:util';
 import { createMemoryRetriever } from './conversation-memory.js';
-import { createChannels } from './channels.js';
+import { createChannels, validateChannelSettingsUpdate } from './channels.js';
 import { listWslDistros, parseWslPath, wslGitRoot, wslTerminalLaunch } from './wsl.js';
-import { MAX_CHILD_REPOS, MAX_REPO_WORKTREE_SETS, createPullRequestBadges, createRepoWorktrees, multiRepoStatus, publicRepoWorktrees, removeRepoWorktrees } from './multi-repo.js';
+import { MAX_CHILD_REPOS, MAX_REPO_WORKTREE_SETS, createPullRequestBadges, createRepoWorktrees, discoverChildRepos, multiRepoStatus, publicRepoWorktrees, readMultiRepoDiff, removeRepoWorktrees } from './multi-repo.js';
 import { expandPromptTemplate, normalizePromptTemplate } from '../public/prompt-templates.js';
 import { canEditProject, validateProject } from './projects.js';
 import { readProjectImage } from './images.js';
@@ -147,6 +147,7 @@ allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=u
 allowedAssets.set('/brief.js', ['brief.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammates.js', ['teammates.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/channels-settings.js', ['channels-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/multi-repo.js', ['multi-repo.js', 'text/javascript; charset=utf-8']);
 // Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
@@ -789,6 +790,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     resolve: (decisionId, input, options) => resolveTeammateDecision(decisionId, input, options),
     loadCursor: kind => storage.data.channelCursors?.[kind] || 0,
     saveCursor: (kind, value) => { storage.data.channelCursors = { ...storage.data.channelCursors, [kind]: value }; storage.save(); },
+    getSettings: () => storage.data.channelSettings || null,
+    saveSettings: next => { storage.data.channelSettings = next; storage.save(); },
   });
   const publishProjectRelays = channels.publishProjectRun;
   const terminals = terminalManager || createTerminalManager({ env });
@@ -1797,7 +1800,13 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         res.writeHead(204, { 'Cache-Control': 'no-store', 'X-Convoke-Proof': runtimeProof(accessToken, req.socket.localPort, process.pid, challenge) });
         return res.end();
       }
-      if (accessToken && req.headers['x-convoke-token'] !== accessToken) {
+      const tokenMatches = (supplied, expected) => {
+        if (typeof supplied !== 'string' || typeof expected !== 'string' || !expected) return false;
+        const a = Buffer.from(supplied);
+        const b = Buffer.from(expected);
+        return a.length === b.length && timingSafeEqual(a, b);
+      };
+      if (accessToken && !tokenMatches(req.headers['x-convoke-token'], accessToken)) {
         const expected = 'Basic ' + Buffer.from('convoke:' + browserPassword(accessToken)).toString('base64');
         const supplied = req.headers.authorization || '';
         const browser = backgroundRuntime && Buffer.byteLength(supplied) === expected.length && timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
@@ -1807,17 +1816,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data: https: http:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'");
       const url = new URL(req.url || '/', 'http://localhost');
       const pathname = url.pathname;
-      const hostname = new URL(`http://${req.headers.host}`).hostname;
-      if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && !extraHosts.has(hostname)) return respond(res, 403, { error: 'Only loopback hosts are allowed' });
+      const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+      const hostUrl = rawHost && !rawHost.includes('@') && !rawHost.includes('/') ? URL.parse(`http://${rawHost}`) : null;
+      const hostNormalized = hostUrl && !hostUrl.username && !hostUrl.password && hostUrl.pathname === '/' && !hostUrl.search && !hostUrl.hash ? hostUrl.host.toLowerCase() : null;
+      const hostname = hostUrl ? hostUrl.hostname.toLowerCase() : '';
+      if (!hostNormalized || (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) && !extraHosts.has(hostname))) return respond(res, 403, { error: 'Only loopback hosts are allowed' });
       const origin = req.headers.origin;
       if (origin && req.method !== 'GET') {
-        const host = req.headers.host;
-        const scheme = origin.startsWith('http://') || (origin.startsWith('https://') && extraHosts.has(hostname));
-        if (new URL(origin).host !== host || !scheme) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
+        const originUrl = URL.parse(origin);
+        const scheme = originUrl && (originUrl.protocol === 'http:' || (originUrl.protocol === 'https:' && extraHosts.has(hostname)));
+        if (!originUrl || !scheme || originUrl.host.toLowerCase() !== hostNormalized) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
       }
       if (backgroundRuntime && pathname.startsWith('/api/runtime/')) {
         // Runtime management is only available to the desktop shell and local CLI.
-        if (req.headers['x-convoke-token'] !== accessToken) return respond(res, 403, { error: 'Local runtime credentials required' });
+        if (accessToken && !tokenMatches(req.headers['x-convoke-token'], accessToken)) return respond(res, 403, { error: 'Local runtime credentials required' });
         if (req.method === 'GET' && pathname === '/api/runtime/health') return respond(res, 200, { pid: process.pid, protocol: 1, host: runtimeHost });
         if (req.method === 'POST' && pathname === '/api/runtime/stop') {
           respond(res, 202, { stopping: true });
@@ -1959,7 +1971,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (terminalsMatch && ['GET', 'POST'].includes(req.method)) {
         const conversation = getRoom(storage, terminalsMatch[1]);
         if (req.method === 'GET') return respond(res, 200, { terminals: terminals.list(conversation.id) });
-        const { cols, rows, candidateId, projectPath, agent, prompt } = await readBody(req);
+        const { cols, rows, candidateId, projectPath, agent, prompt, repo: childRepo } = await readBody(req);
         if (conversation.archivedAt) throw new Error('Restore this conversation before opening a terminal.');
         // A remote folder opens an SSH session on its machine, optionally starting an agent there.
         if (conversation.remote) {
@@ -1998,6 +2010,18 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           root = tree.path;
         } else {
           root = await gitWorkTreeRoot(project.path);
+          if (!root) {
+            const found = await discoverChildRepos(project.path);
+            if (!found.root && found.repos.length) {
+              if (childRepo !== undefined && childRepo !== null && childRepo !== '') {
+                const match = found.repos.find(item => item.name === childRepo);
+                if (!match) throw new Error('Choose a repository inside this project folder.');
+                root = match.path;
+              } else {
+                root = project.path;
+              }
+            }
+          }
           if (!root) throw new Error('The project folder is not a Git repository.');
         }
         const current = getRoom(storage, conversation.id);
@@ -2193,9 +2217,25 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (pathname === '/api/teammates' && req.method === 'GET') {
         return respond(res, 200, publicTeammatesState(storage.data));
       }
-      // Which two-way channels are configured and connected. Tokens and IDs never leave the server.
+      // Which two-way channels are configured and connected, plus daily Brief push settings. Tokens and IDs never leave the server.
       if (pathname === '/api/channels' && req.method === 'GET') {
-        return respond(res, 200, { channels: channels.status() });
+        return respond(res, 200, channels.publicInfo());
+      }
+      if (pathname === '/api/channels' && req.method === 'PUT') {
+        try {
+          const next = validateChannelSettingsUpdate(await readBody(req), storage.data.channelSettings);
+          storage.data.channelSettings = next;
+          storage.save();
+          channels.reload(next);
+          return respond(res, 200, channels.publicInfo());
+        } catch (error) {
+          return respond(res, 400, { error: error.message });
+        }
+      }
+      if (pathname === '/api/channels/brief' && req.method === 'POST') {
+        const result = await channels.sendBrief({ skipWhenQuiet: false });
+        if (result.skipped === 'no_channels') return respond(res, 409, { error: 'Configure and connect a channel (Telegram, Slack, or Discord) before sending a Brief.' });
+        return respond(res, 200, { ...result, ...channels.publicInfo() });
       }
       if (pathname === '/api/spaces' && (req.method === 'GET' || req.method === 'POST')) {
         if (req.method === 'GET') return respond(res, 200, { spaces: publicSpacesState(storage.data) });
@@ -3348,7 +3388,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (req.method === 'POST' && pathname === '/api/project/git-status') {
         const { path: folder } = await readBody(req);
         const project = validateProject({ path: folder });
-        return respond(res, 200, { repo: Boolean(await gitWorkTreeRoot(project.path)) });
+        const single = Boolean(await gitWorkTreeRoot(project.path));
+        if (single) return respond(res, 200, { repo: true, multi: false });
+        const found = await discoverChildRepos(project.path);
+        const multi = !found.root && found.repos.length > 0;
+        return respond(res, 200, { repo: false, multi, ...(multi ? { repoCount: found.repos.length } : {}) });
       }
       // Autoresearch sessions: isolated Git worktree + .auto/ ledger + deterministic keep/revert loop.
       const researchMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/research(?:\/(control|finalize|commit))?$/);
@@ -3515,7 +3559,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
           finally { reviewLocks.delete(key); }
         }
-        const result = await readGitDiffImpl(tree?.path || conversation.project.path);
+        let result = await readGitDiffImpl(tree?.path || conversation.project.path);
+        if (!tree && !result?.repo) {
+          const multiResult = await readMultiRepoDiff(conversation.project.path, {
+            readGitDiffImpl,
+            repoName: url.searchParams.get('repo') || null,
+          });
+          if (multiResult.repo) result = multiResult;
+        }
         return respond(res, 200, { project: true, candidates, ...result, ...(tree ? { patch: await candidatePatch(tree) } : {}) });
       }
       if (pathname === '/api/settings/workspace-tools' && ['GET', 'PUT'].includes(req.method)) {
@@ -3671,7 +3722,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             if (!set) throw Object.assign(new Error('Worktree set not found.'), { status: 404 });
             if (storage.data.conversations.some(item => runningRooms.has(item.id) && item.project?.path === set.path)) throw Object.assign(new Error('A chat is working in these worktrees. Wait for it to finish.'), { status: 409 });
             reviewLocks.add(project.path);
-            try { await removeRepoWorktrees(set, { force: url.searchParams.get('force') === '1' }); }
+            try { await removeRepoWorktrees(set, { force: url.searchParams.get('force') === '1', root: path.join(projectsRoot(env, storage.filename), 'repo-worktrees') }); }
             finally { reviewLocks.delete(project.path); }
             storage.data.repoWorktrees = storage.data.repoWorktrees.filter(item => item.id !== set.id);
             storage.save();
@@ -4117,6 +4168,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       discovery.dispatchDue(Date.now());
       featureExecution.dispatchDue();
       teammateRunner.dispatchDue(Date.now());
+      channels.dispatchDue(Date.now());
       void teammateTriggers.poll(Date.now());
     }, 1000);
     scheduleTimer.unref();
@@ -4142,7 +4194,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.teammateBrowser = teammateBrowser;
   server.channels = channels;
   server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
-  server.once('close', () => { teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.once('close', () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

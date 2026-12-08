@@ -352,6 +352,74 @@
                 </div>
               </form>
             </section>
+            <section class="settings-card" id="channelsSettings" aria-labelledby="channelsSettingsTitle">
+              <div class="settings-section-title">
+                <h3 id="channelsSettingsTitle">Two-way channels</h3>
+                <button type="button" class="secondary-button" id="channelsSendBriefNow" disabled>Send Brief now</button>
+              </div>
+              <p class="settings-help">Receive Decision Cards and Today’s Brief in Telegram, Slack Socket Mode, or Discord and reply from there. Outbound connections only — no public port is opened, and only your owner user ID is answered.</p>
+              <div id="channelsStatusList" class="channels-status-list"></div>
+              <div class="channels-brief-schedule">
+                <label class="avatar-toggle"><input type="checkbox" id="channelsBriefEnabled"> Send scheduled daily Brief summary</label>
+                <div class="settings-editor-row">
+                  <label class="settings-field" for="channelsBriefCron">Schedule (cron, local time)
+                    <input id="channelsBriefCron" type="text" maxlength="120" value="30 8 * * 1-5" placeholder="30 8 * * 1-5" autocomplete="off" spellcheck="false" />
+                  </label>
+                  <label class="settings-field" for="channelsPayloadPreview">Decision payload in messages
+                    <select id="channelsPayloadPreview">
+                      <option value="preview">Show excerpt</option>
+                      <option value="hidden">Hide payload (review in Convoke)</option>
+                    </select>
+                  </label>
+                </div>
+                <label class="avatar-toggle"><input type="checkbox" id="channelsBriefSkipQuiet" checked> Stay quiet when no decisions or updates occurred</label>
+                <div class="dialog-actions">
+                  <span id="channelsBriefNext" class="settings-help"></span>
+                  <button type="button" class="secondary-button" id="channelsSaveSchedule">Save schedule</button>
+                </div>
+              </div>
+              <details class="channels-config-details">
+                <summary>Configure Telegram, Slack, or Discord credentials</summary>
+                <form id="channelsConfigForm" class="room-form settings-editor">
+                  <label class="settings-field" for="channelsConfigKind">Channel
+                    <select id="channelsConfigKind">
+                      <option value="telegram">Telegram (long polling)</option>
+                      <option value="slack">Slack (Socket Mode)</option>
+                      <option value="discord">Discord (bot gateway)</option>
+                    </select>
+                  </label>
+                  <div id="channelsTelegramFields">
+                    <label>Bot token <input id="chTgToken" type="password" autocomplete="off" spellcheck="false" placeholder="123456:ABC... (from @BotFather)"></label>
+                    <div class="settings-editor-row">
+                      <label>Chat ID <input id="chTgChatId" type="text" autocomplete="off" spellcheck="false" placeholder="123456789"></label>
+                      <label>Your owner user ID <input id="chTgOwnerId" type="text" autocomplete="off" spellcheck="false" placeholder="123456789"></label>
+                    </div>
+                  </div>
+                  <div id="channelsSlackFields" hidden>
+                    <div class="settings-editor-row">
+                      <label>App token <input id="chSlackAppToken" type="password" autocomplete="off" spellcheck="false" placeholder="xapp-..."></label>
+                      <label>Bot token <input id="chSlackBotToken" type="password" autocomplete="off" spellcheck="false" placeholder="xoxb-..."></label>
+                    </div>
+                    <div class="settings-editor-row">
+                      <label>Channel / DM ID <input id="chSlackChannelId" type="text" autocomplete="off" spellcheck="false" placeholder="D01234567"></label>
+                      <label>Your owner user ID <input id="chSlackOwnerId" type="text" autocomplete="off" spellcheck="false" placeholder="U01234567"></label>
+                    </div>
+                  </div>
+                  <div id="channelsDiscordFields" hidden>
+                    <label>Bot token <input id="chDiscordToken" type="password" autocomplete="off" spellcheck="false" placeholder="Bot token"></label>
+                    <div class="settings-editor-row">
+                      <label>Channel ID <input id="chDiscordChannelId" type="text" autocomplete="off" spellcheck="false" placeholder="123456789012345678"></label>
+                      <label>Your owner user ID <input id="chDiscordOwnerId" type="text" autocomplete="off" spellcheck="false" placeholder="123456789012345678"></label>
+                    </div>
+                  </div>
+                  <p class="settings-help">Saved locally in your workspace file (0600 permissions) and never sent back to the UI. Environment variables override saved credentials.</p>
+                  <div class="dialog-actions">
+                    <button type="button" class="secondary-button danger-button" id="channelsClearChannel" hidden>Clear saved</button>
+                    <button type="submit" class="send-button" id="channelsSaveCredentials">Save &amp; connect</button>
+                  </div>
+                </form>
+              </details>
+            </section>
             <section id="teamSettings" class="settings-card team-settings" aria-labelledby="teamSettingsTitle" hidden>
               <div class="settings-section-title"><h3 id="teamSettingsTitle">Team</h3><span id="teamStatus" class="team-status" role="status"></span></div>
               <p class="settings-help">Invite people on your network to shared conversations. Each person signs in once from their browser and keeps their name. You choose which conversations they see and whether they can post or ask agents. Approvals and settings stay with you.</p>

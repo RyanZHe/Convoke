@@ -36,9 +36,19 @@ export function runtimeRequest(runtime, route, { method = 'GET', body, timeout =
       signal: AbortSignal.timeout(timeout),
     }, async res => {
       try {
-        res.setEncoding('utf8');
-        let text = '';
-        for await (const chunk of res) text += chunk;
+        const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
+        const chunks = [];
+        let bytes = 0;
+        for await (const chunk of res) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          bytes += buf.length;
+          if (bytes > MAX_RESPONSE_BYTES) {
+            res.destroy();
+            throw new Error('Runtime response exceeded maximum size.');
+          }
+          chunks.push(buf);
+        }
+        const text = Buffer.concat(chunks).toString('utf8');
         const result = JSON.parse(text);
         if (res.statusCode < 200 || res.statusCode >= 300) throw Object.assign(new Error(result.error || 'Local runtime request failed.'), { statusCode: res.statusCode });
         resolve(result);

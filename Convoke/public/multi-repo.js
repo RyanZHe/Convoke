@@ -19,7 +19,7 @@ export function suggestBranch(repos) {
   return branches.size === 1 && ![...branches][0].match(/^(main|master|trunk|develop)$/) ? '' : 'feature/';
 }
 
-export function installMultiRepo({ request, child, toast, confirmAction, createChat, canEdit }) {
+export function installMultiRepo({ request, child, toast, confirmAction, createChat, canEdit, openTerminal }) {
   const cache = new Map();
   const forms = new Set();
 
@@ -114,6 +114,12 @@ export function installMultiRepo({ request, child, toast, confirmAction, createC
       const item = child(list, 'li', 'repo-row');
       child(item, 'span', 'repo-name', repo.name).title = repo.path;
       renderBadges(item, repo);
+      if (openTerminal && !repo.error) {
+        const termBtn = child(item, 'button', 'secondary-button repo-small-button', 'Terminal');
+        termBtn.type = 'button';
+        termBtn.title = `Open terminal in ${repo.name}`;
+        termBtn.onclick = () => openTerminal(conversation, { repo: repo.name });
+      }
     }
     if (data.truncated) child(section, 'p', 'project-empty', 'Showing the first repositories found. Attach a narrower folder to see the rest.');
     if (data.worktrees?.length) {
