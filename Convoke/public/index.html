@@ -11,6 +11,7 @@
   <script src="/theme.js"></script>
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/themes.css" />
+  <link rel="stylesheet" href="/teammate-pfp.css" />
   <script src="/app.js" type="module"></script>
 </head>
 <body>
@@ -22,8 +23,11 @@
   <div class="shell">
     <aside class="sidebar" id="sidebar">
       <div class="brand"><span class="brandmark" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v18M3 12h18M5.64 5.64l12.72 12.72M18.36 5.64 5.64 18.36"/></svg></span><span>Convoke</span></div>
+      <a href="#brief" id="openBrief" class="nav-item brief-nav-item"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg></span><span class="item-name">Today’s Brief</span><span id="briefBadge" class="sidebar-inbox-count" hidden>0</span></a>
       <button id="newChat" type="button" class="nav-item new-chat"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></span><span class="item-name">New chat</span></button>
       <button id="sidebarInboxButton" type="button" class="nav-item sidebar-inbox-alert" popovertarget="attentionInbox" aria-haspopup="dialog" aria-controls="attentionInbox" hidden><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span><span class="item-name">Needs attention</span><span id="sidebarInboxCount" class="sidebar-inbox-count">0</span></button>
+      <div class="side-section-head teammates-section-head"><span>TEAMMATES</span><div class="side-section-actions"><button id="addTeammate" type="button" class="icon-button" title="New teammate" aria-label="New teammate"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg></button></div></div>
+      <div id="teammateList" class="nav-list teammate-nav-list"></div>
       <div class="side-section-head spaces"><span>CONVERSATIONS</span><div class="side-section-actions"><button id="conversationSortButton" type="button" class="icon-button" popovertarget="conversationSortMenu" aria-haspopup="menu" aria-controls="conversationSortMenu" aria-expanded="false" title="Sort conversations" aria-label="Sort conversations"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="m21 8-4-4-4 4"/><path d="M17 4v16"/></svg></button><button id="addFolder" class="icon-button" title="New folder" aria-label="New folder"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/><path d="M12 10v6"/><path d="M9 13h6"/></svg></button><button id="addRoom" class="icon-button" title="New conversation" aria-label="New conversation"><svg class="section-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.38 2.62a2.12 2.12 0 1 1 3 3L12.36 14.64a2 2 0 0 1-.86.5l-2.86.84.84-2.87a2 2 0 0 1 .5-.85Z"/></svg></button></div></div>
       <div class="conversation-search" role="search" aria-label="Conversations">
         <svg class="search-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
@@ -42,6 +46,22 @@
         </nav>
       </div>
     </aside>
+    <main class="settings-panel brief-page" id="briefPage" hidden aria-labelledby="briefPageTitle">
+      <header class="chat-header">
+        <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+        <div class="room-ident"><h1 id="briefPageTitle">Today’s Brief</h1><span>Proactive decisions, quiet digests, and workspace updates</span></div>
+        <a href="#chat" class="secondary-button settings-back">Open chat</a>
+      </header>
+      <div class="settings-content brief-content" id="briefPageBody"></div>
+    </main>
+    <main class="settings-panel teammate-page" id="teammatePage" hidden aria-label="Teammate workspace">
+      <header class="chat-header">
+        <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Hide left panel"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
+        <div class="room-ident"><h1 id="teammatePageTitle">Teammate</h1><span>Persistent workspace &amp; memory</span></div>
+        <a href="#brief" class="secondary-button settings-back">Today’s Brief</a>
+      </header>
+      <div class="settings-content teammate-content" id="teammatePageBody"></div>
+    </main>
     <main class="settings-panel usage-dashboard" id="usagePage" hidden aria-labelledby="tokenUsageTitle">
       <header class="usage-toolbar">
         <button type="button" class="icon-button panel-toggle" data-toggle-sidebar aria-controls="sidebar" aria-label="Toggle left panel"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg></button>
@@ -757,6 +777,59 @@
         <button id="copyPhoneLink" type="button" class="secondary-button" hidden>Copy link</button>
         <button id="stopPhoneSharing" type="button" class="secondary-button danger-button" hidden>Stop sharing</button>
         <button id="startPhoneSharing" type="button" class="send-button" hidden>Start sharing</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="teammateDialog" aria-labelledby="teammateDialogTitle">
+    <form id="teammateCreateForm" class="room-form">
+      <div class="dialog-header"><h2 id="teammateDialogTitle">New teammate</h2><button type="button" class="secondary-button" id="tmCreateCancel">Cancel</button></div>
+      <label class="form-label" for="tmCreateName">Name</label>
+      <input id="tmCreateName" type="text" required maxlength="80" placeholder="Release Scout" autocomplete="off" />
+      <label class="form-label" for="tmCreateSummary">Role / summary</label>
+      <input id="tmCreateSummary" type="text" maxlength="240" placeholder="Tracks user-visible changes and drafts release notes." />
+      <label class="form-label" for="tmCreateInstruction">Ongoing instruction</label>
+      <textarea id="tmCreateInstruction" rows="3" maxlength="12000" placeholder="Check commits since last reported tag. Draft user-visible release notes. Stay quiet if nothing changed."></textarea>
+      <div class="settings-editor-row">
+        <label class="form-label" for="tmCreateFolder">Project folder
+          <select id="tmCreateFolder"><option value="">No folder</option></select>
+        </label>
+        <label class="form-label" for="tmCreateRepo">Repository path (optional)
+          <input id="tmCreateRepo" type="text" maxlength="500" placeholder="C:/path/to/repo" autocomplete="off" />
+        </label>
+      </div>
+      <div class="settings-editor-row">
+        <label class="form-label" for="tmCreateSchedule">Schedule
+          <select id="tmCreateSchedule">
+            <option value="weekday-morning">Weekday mornings (8:30 AM)</option>
+            <option value="daily">Daily (9:00 AM)</option>
+            <option value="hourly">Every hour</option>
+            <option value="manual">Manual only</option>
+            <option value="custom">Custom cron</option>
+          </select>
+        </label>
+        <label class="form-label" id="tmCreateCronWrap" for="tmCreateCron" hidden>Cron expression
+          <input id="tmCreateCron" type="text" maxlength="120" placeholder="30 8 * * 1-5" />
+        </label>
+      </div>
+      <div class="settings-editor-row">
+        <label class="form-label" for="tmCreateProvider">Default provider
+          <select id="tmCreateProvider"></select>
+        </label>
+        <label class="form-label" for="tmCreateObserveProvider">Observe step provider (optional)
+          <select id="tmCreateObserveProvider"><option value="">Same as default</option></select>
+        </label>
+      </div>
+      <div class="settings-editor-row">
+        <label class="form-label" for="tmCreatePreset">Avatar face
+          <select id="tmCreatePreset"></select>
+        </label>
+        <label class="form-label" for="tmCreatePhoto">Custom photo (optional)
+          <input id="tmCreatePhoto" type="file" accept="image/png,image/jpeg,image/webp" />
+        </label>
+      </div>
+      <p class="dialog-help">Tier 1 reads and Tier 2 local drafts run automatically. Tier 3 external actions always pause in Today’s Brief for your approval.</p>
+      <div class="dialog-actions">
+        <button type="submit" class="send-button" id="tmCreateSubmit">Create teammate</button>
       </div>
     </form>
   </dialog>

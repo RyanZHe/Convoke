@@ -22,6 +22,15 @@ contextBridge.exposeInMainWorld('convokeBackground', {
   stop() { return ipcRenderer.invoke('desktop:stop-runtime'); },
 });
 
+contextBridge.exposeInMainWorld('convokeTeammateBrowser', {
+  configure(teammateId, allowedDomains) {
+    return ipcRenderer.invoke('teammate-browser:configure', { teammateId, allowedDomains });
+  },
+  clear(teammateId) {
+    return ipcRenderer.invoke('teammate-browser:clear', { teammateId });
+  },
+});
+
 if (process.platform === 'win32') {
   contextBridge.exposeInMainWorld('convokeDesktop', {
     minimize() { ipcRenderer.send('desktop:minimize'); },

@@ -5,23 +5,25 @@ export function installWorkspaceTools({ request, child, toast, getRoom }) {
   const picker = $('workspaceToolScope');
   const dialog = $('workspaceToolDialog');
   let items = [];
+  let presets = [];
   let editingId = null;
   let roomId, selection;
 
-  function showEditor(item) {
-    editingId = item?.id || null;
+  function showEditor(item, { preset = false } = {}) {
+    editingId = preset ? null : (item?.id || null);
     editor.reset();
     $('workspaceToolId').value = item?.id || '';
-    $('workspaceToolId').readOnly = Boolean(item);
+    $('workspaceToolId').readOnly = Boolean(item && !preset);
     $('workspaceToolName').value = item?.name || '';
     $('workspaceToolKind').value = item?.kind || 'mcp';
     $('workspaceToolUrl').value = item?.url || '';
     $('workspaceToolToken').value = item?.tokenEnv || '';
     $('workspaceToolNames').value = item?.tools?.join(', ') || '';
     $('workspaceSkillInstructions').value = item?.instructions || '';
-    $('deleteWorkspaceTool').hidden = !item;
+    $('deleteWorkspaceTool').hidden = !item || preset;
     editor.hidden = false;
     syncKind();
+    if (item?.setupNote) toast(item.setupNote);
     $('workspaceToolName').focus();
   }
 
@@ -42,6 +44,18 @@ export function installWorkspaceTools({ request, child, toast, getRoom }) {
       button.type = 'button';
       button.onclick = () => showEditor(item);
     }
+    if (presets.length) {
+      const presetWrap = child(catalog, 'div', 'mcp-preset-strip');
+      child(presetWrap, 'span', 'settings-help', 'Curated MCP presets:');
+      for (const preset of presets) {
+        const already = items.some(item => item.id === preset.id);
+        const btn = child(presetWrap, 'button', 'secondary-button', `+ ${preset.name}${already ? ' (added)' : ''}`);
+        btn.type = 'button';
+        btn.disabled = already;
+        btn.title = preset.setupNote || '';
+        btn.onclick = () => showEditor(preset, { preset: true });
+      }
+    }
   }
 
   async function saveCatalog(next) {
@@ -53,7 +67,12 @@ export function installWorkspaceTools({ request, child, toast, getRoom }) {
 
   async function loadCatalog() {
     try {
-      ({ items } = await request('/api/settings/workspace-tools'));
+      const [toolsRes, presetsRes] = await Promise.all([
+        request('/api/settings/workspace-tools'),
+        request('/api/mcp/presets').catch(() => ({ presets: [] })),
+      ]);
+      items = toolsRes.items || [];
+      presets = presetsRes.presets || [];
       renderCatalog();
     } catch (error) { toast(error.message, { tone: 'error' }); }
   }

@@ -9,6 +9,7 @@
   <title>Convoke</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="/teammate-pfp.css">
   <link rel="stylesheet" href="/mobile.css">
   <script type="module" src="/mobile.js"></script>
 </head>
@@ -50,6 +51,7 @@
 
     <main id="thread" tabindex="-1" aria-label="Conversation">
       <div class="thread-inner">
+        <section id="mobileBrief" class="mobile-brief" aria-label="Today's Brief" hidden></section>
         <section id="emptyState" hidden>
           <div class="empty-mark" aria-hidden="true">
             <svg viewBox="0 0 64 64"><g fill="none" stroke="currentColor" stroke-width="5" stroke-linecap="round"><path d="M32 13v38M13 32h38"/><path d="m20 20 24 24m0-24L20 44" stroke-width="4"/></g></svg>

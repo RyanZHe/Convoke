@@ -136,8 +136,16 @@ jobs:
       - run: npm ci
       - name: Test desktop renderer and API
         run: npm run test:desktop
+      # The free GitHub releases are non-commercial, so they keep the CC BY-NC-SA character avatars.
+      # Builds without this flag ship only the first-party built-in pictures (see electron-builder.js).
+      - name: Test desktop avatars with character art
+        run: npm run test:desktop
+        env:
+          CONVOKE_AVATAR_ART: characters
       - name: Build installers
         run: npm run dist:${{ matrix.platform }} -- --${{ matrix.arch }} --publish never -c.artifactName='Convoke-${version}-${os}-${arch}.${ext}'
+        env:
+          CONVOKE_AVATAR_ART: characters
       - name: Upload installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

@@ -46,13 +46,13 @@ None of Grok Bot, Claude Duet, Meta Muse, or OpenAI Dot lets **one persistent te
 | Feature / Capability | Orca (v1.4.x) | Grok Bot / Duet / Muse / Dot | Convoke today | Priority | Target Phase |
 | --- | --- | --- | --- | --- | --- |
 | **TOS-clean auth & commercial-safe default avatars** | Official CLI/PTY plus managed account homes, token-based usage polling, hot-swap, and optional limit-triggered account switching | Managed cloud auth & first-party art | Official adapters only; unattended Claude SDK runs need API/cloud billing; Team agent requests are owner-only until the host confirms shared-use eligibility; packaged builds ship first-party SVG avatars and leave out the CC BY-NC-SA sprites | **P0** | Phase 0 (baseline done) |
-| **Persistent Teammate entity (`SOUL.md` / `RULES.md` / `MEMORY.md`)** | Markdown bot souls & memory | Named persistent coworkers with editable memory | Goals/schedules/memory are tied to conversations, not durable agents | **P0** | Phase 1 |
-| **Today’s Brief (proactive landing view)** | Fleet dashboard | Duet Morning Brief + Dot nudges | Attention Inbox + Proposal Inbox are separate secondary surfaces | **P0** | Phase 1 |
-| **3-Tier Sentinel Approval Gates (`Observe` / `Prepare` / `External Act`)** | CLI flags / manual diff review | Duet checkpoints + Muse Sentinel | Per-tool Ask/Auto/Approve-all; no exact-payload draft approval or rule-capture loop | **P0** | Phase 1 |
-| **Basic Interactive Teammate Pfp** | Static icons | Muse expressive avatars | Floating sprites exist, no unified lightweight interactive Pfp component | **P0** | Phase 1 |
-| **Per-Teammate Isolated Browser + "Take Control"** | Embedded browser + Design Mode | Grok Bot / Muse / Dot live browser | `project-preview.js` only allows loopback dev-server URLs | **P1** | Phase 2 |
-| **Muse-style Expandable Activity Lineage** | Terminal scrollback | Muse step-by-step tool lineage | `src/activity.js` captures events; lacks cross-run structured lineage UI | **P1** | Phase 2 |
-| **Event-Driven Triggers (PR, CI fail, push, webhook, cron)** | Repo schedules & webhook triggers | Proactive calendar/email/app monitoring | Conversation cron + discovery interval; no teammate event trigger bus | **P1** | Phase 2 |
+| **Persistent Teammate entity (`SOUL.md` / `RULES.md` / `MEMORY.md`)** | Markdown bot souls & memory | Named persistent coworkers with editable memory | Persistent teammates in `src/teammates.js` with revision-checked CRUD, bound 1:1 conversations, and atomic on-disk `SOUL.md` / `RULES.md` / `MEMORY.md` | **P0** | Phase 1 (done) |
+| **Today’s Brief (proactive landing view)** | Fleet dashboard | Duet Morning Brief + Dot nudges | Default `#brief` landing view (`public/brief.js`, `GET /api/brief`) combining Decision Cards, interrupted runs, quiet digests, Attention Inbox, and Feature Proposals | **P0** | Phase 1 (done) |
+| **3-Tier Sentinel Approval Gates (`Observe` / `Prepare` / `External Act`)** | CLI flags / manual diff review | Duet checkpoints + Muse Sentinel | `src/teammate-decisions.js` enforces Tier 1/2/3 with `payloadSha256` binding, host-only resolution, disk-tamper checks, and Revise & Remember Rule | **P0** | Phase 1 (done) |
+| **Basic Interactive Teammate Pfp** | Static icons | Muse expressive avatars | Reusable `public/teammate-pfp.js` component across sidebar, Brief, Teammate Home, phone, and desktop avatars (4 states, hover eye glance, click bounce + status bubble, custom photo) | **P0** | Phase 1 (done) |
+| **Per-Teammate Isolated Browser + "Take Control"** | Embedded browser + Design Mode | Grok Bot / Muse / Dot live browser | Isolated Electron `persist:teammate-<id>` sessions (`desktop/teammate-browser.js`, `src/teammate-browser.js`, `public/teammate-computer.js`) with domain allowlists, Tier 3 submit gates, and instant Take control / Hand back | **P1** | Phase 2 (done) |
+| **Muse-style Expandable Activity Lineage** | Terminal scrollback | Muse step-by-step tool lineage | Structured JSONL lineage (`src/activity.js`, `teammates/<id>/runs/<runId>.jsonl`) + live streaming vertical timeline in Teammate Home Activity tab | **P1** | Phase 2 (done) |
+| **Event-Driven Triggers (PR, CI fail, push, webhook, cron)** | Repo schedules & webhook triggers | Proactive calendar/email/app monitoring | `src/teammate-triggers.js` supporting Git push, PR, CI failure, issue labels, debounced local file watch, and authenticated loopback webhook with `eventKey` deduplication | **P1** | Phase 2 (done) |
 | **Shared Spaces (multi-teammate + human channels)** | Coordinator DAGs | Duet Topic Channels + Dot/Muse Spaces | Discuss is provider-based; Team mode is per-chat; no Teammate Spaces | **P2** | Phase 3 |
 | **Two-Way Slack / Discord / Telegram Channels** | Slack/connector bots | Dot in Slack/Teams; Muse in WhatsApp | `project-relays.js` is one-way outbound webhooks only | **P2** | Phase 3 |
 | **Headless 24/7 Remote Runtime (`convoke serve`)** | `orcad` / `orca serve` + SSH relay | Always-on cloud VM | Detached local runtime runs while laptop is awake; SSH is terminal/git only | **P2** | Phase 3 |
@@ -279,7 +279,7 @@ Follows the same migration & revision-check conventions established in [src/core
 - **Implemented baseline:**
   - [public/teammate-pfp.js](../public/teammate-pfp.js) and [public/teammate-pfp.css](../public/teammate-pfp.css): eight first-party SVG presets (round, square, and blob faces in theme-aware colours), the four states (`idle`, `working`, `needs`, `done`) as a status ring, dot, and expression, two extra faces (`sleepy`, `sad`), reduced-motion handling, and a custom photo that keeps the same ring. Photos load only from a same-origin path, a blob, or inline PNG/JPEG/WebP data. Hover glance, click bounce, and the status bubble remain for Milestone 1.4.
   - Desktop avatars use the built-in picture whenever character art is unavailable, mapping each of the eight poses to a state and face (`POSE_PFP` in [public/pet-mood.js](../public/pet-mood.js)). Every enabled chat agent now gets an avatar.
-  - Build configuration moved to [electron-builder.js](../electron-builder.js). Packaged builds exclude `public/pet/**` unless `CONVOKE_AVATAR_ART=characters`; at runtime, `CONVOKE_AVATAR_ART=builtin` turns the sprites off where they exist, and the server returns 404 for them.
+  - Build configuration moved to [electron-builder.js](../electron-builder.js). Packaged builds exclude `public/pet/**` unless `CONVOKE_AVATAR_ART=characters`; at runtime, `CONVOKE_AVATAR_ART=builtin` turns the sprites off where they exist, and the server returns 404 for them. The free, non-commercial GitHub release installers set the flag and keep the characters ([ci.yml](../../.github/workflows/ci.yml)); a commercial distribution must build without it.
   - `npm run test:desktop` runs the avatar checks with built-in art by default and fails if an avatar window requests a character sprite. `CONVOKE_AVATAR_ART=characters npm run test:desktop` checks the sprite path.
 - **Original scope:**
   - Create a commercial-safe, theme-aware built-in SVG Pfp library (`public/teammate-pfp.js`) supporting 4 states (`idle`, `working`, `needs`, `done`) and custom user image upload.
@@ -290,8 +290,10 @@ Follows the same migration & revision-check conventions established in [src/core
 
 ---
 
-### Phase 1 — Teammates Core, Today’s Brief & Basic Interactive Pfp (MVP)
+### Phase 1 — Teammates Core, Today’s Brief & Basic Interactive Pfp (MVP — Implemented)
 *Objective: Deliver the full **Release Scout** end-to-end loop locally on top of Convoke’s detached background runtime.*
+
+> **Status (implemented):** Milestones 1.1–1.5 are implemented and verified with unit, integration, Release Scout E2E (`test/release-scout-e2e.test.js`), and Electron desktop smoke tests (`npm run test:desktop`).
 
 #### Milestone 1.1 — Teammate Store, Markdown Workspace & API
 - **Scope:**
@@ -349,8 +351,10 @@ Follows the same migration & revision-check conventions established in [src/core
 
 ---
 
-### Phase 2 — Teammate Computer (Browser + Terminal), Activity Lineage & Event Triggers
+### Phase 2 — Teammate Computer (Browser + Terminal), Activity Lineage & Event Triggers (Implemented)
 *Objective: Give every Teammate a watchable, persistent "computer" and proactive event triggers (closing the biggest Grok Bot, Meta Muse, and Orca gaps).*
+
+> **Status (implemented):** Milestones 2.1–2.4 are implemented and verified with dedicated unit/integration suites (`test/teammate-browser.test.js`, `test/teammate-lineage.test.js`, `test/teammate-triggers.test.js`, `test/teammate-mcp.test.js`) plus Electron session-isolation & Take Control checks in `npm run test:desktop`.
 
 #### Milestone 2.1 — Isolated Per-Teammate Persistent Browser & "Take Control"
 - **Scope:**

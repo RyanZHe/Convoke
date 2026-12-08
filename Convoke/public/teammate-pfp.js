@@ -100,8 +100,68 @@ function build(doc, [tag, attrs, children = []]) {
 
 const STATE_WORDS = { idle: 'Idle', working: 'Working', needs: 'Needs you', done: 'Done' };
 
+function reducedMotion(win) {
+  try { return Boolean(win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches); }
+  catch { return false; }
+}
+
+function showStatusBubble(root, text) {
+  const doc = root.ownerDocument;
+  if (!doc || !text) return;
+  let bubble = root.querySelector('.tm-pfp-bubble');
+  if (!bubble) {
+    bubble = doc.createElement('span');
+    bubble.className = 'tm-pfp-bubble';
+    bubble.setAttribute('role', 'status');
+    root.append(bubble);
+  }
+  bubble.textContent = String(text).slice(0, 80);
+  root.dataset.bubble = 'true';
+  clearTimeout(root._pfpBubbleTimer);
+  root._pfpBubbleTimer = setTimeout(() => {
+    delete root.dataset.bubble;
+  }, 2400);
+}
+
+// Wires hover eye-glance (respecting prefers-reduced-motion) and click bounce + brief status bubble.
+export function attachPfpInteractions(root) {
+  if (!root || root._pfpInteractive) return root;
+  root._pfpInteractive = true;
+  root.dataset.interactive = 'true';
+  const win = root.ownerDocument?.defaultView || globalThis;
+
+  root.addEventListener('pointermove', event => {
+    if (reducedMotion(win)) return;
+    const rect = root.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const nx = Math.max(-1, Math.min(1, ((event.clientX - rect.left) / rect.width - 0.5) * 2));
+    const ny = Math.max(-1, Math.min(1, ((event.clientY - rect.top) / rect.height - 0.5) * 2));
+    root.style.setProperty('--pfp-look-x', `${(nx * 2.2).toFixed(2)}px`);
+    root.style.setProperty('--pfp-look-y', `${(ny * 1.8).toFixed(2)}px`);
+  });
+
+  root.addEventListener('pointerleave', () => {
+    root.style.setProperty('--pfp-look-x', '0px');
+    root.style.setProperty('--pfp-look-y', '0px');
+  });
+
+  root.addEventListener('click', () => {
+    if (!reducedMotion(win)) {
+      delete root.dataset.bounce;
+      // Trigger bounce cleanly on next frame.
+      root.dataset.bounce = 'true';
+      clearTimeout(root._pfpBounceTimer);
+      root._pfpBounceTimer = setTimeout(() => { delete root.dataset.bounce; }, 380);
+    }
+    const line = root.dataset.statusText || STATE_WORDS[pfpState(root.dataset.state)] || 'Idle';
+    showStatusBubble(root, line);
+  });
+
+  return root;
+}
+
 // One profile picture. `image` replaces the face with a custom photo; `label` names it for screen readers.
-export function createPfp({ preset, image, state, expression, label = 'Teammate' } = {}, doc = globalThis.document) {
+export function createPfp({ preset, image, state, expression, label = 'Teammate', statusText = '', interactive = false } = {}, doc = globalThis.document) {
   const photo = safePfpImage(image);
   const chosen = pfpPreset(preset);
   const root = doc.createElement('span');
@@ -128,22 +188,67 @@ export function createPfp({ preset, image, state, expression, label = 'Teammate'
   dot.className = 'tm-pfp-dot';
   dot.setAttribute('aria-hidden', 'true');
   root.append(dot);
-  updatePfp(root, { state, expression });
+  updatePfp(root, { state, expression, statusText });
+  if (interactive) attachPfpInteractions(root);
   return root;
 }
 
-// Moves a picture to a new state or face. Unchanged values touch nothing, so it is cheap to call often.
-export function updatePfp(root, { state, expression, label } = {}) {
+// Moves a picture to a new state, face, tooltip, or photo. Unchanged values touch nothing, so it is cheap to call often.
+export function updatePfp(root, { state, expression, label, statusText, image, preset } = {}) {
+  const doc = root.ownerDocument;
+  if (preset !== undefined) {
+    const chosen = pfpPreset(preset);
+    if (root.dataset.preset !== chosen) {
+      root.dataset.preset = chosen;
+      const { hue, saturation } = PFP_PRESETS[chosen];
+      root.style.setProperty('--pfp-hue', String(hue));
+      root.style.setProperty('--pfp-sat', `${saturation}%`);
+    }
+  }
+  if (image !== undefined) {
+    const photo = safePfpImage(image);
+    const existingImg = root.querySelector('.tm-pfp-photo');
+    if (photo) {
+      if (existingImg) {
+        if (existingImg.getAttribute('src') !== photo) existingImg.src = photo;
+      } else {
+        const img = doc.createElement('img');
+        img.className = 'tm-pfp-photo';
+        img.alt = '';
+        img.draggable = false;
+        img.decoding = 'async';
+        img.src = photo;
+        root.dataset.photo = 'true';
+        const dot = root.querySelector('.tm-pfp-dot');
+        root.insertBefore(img, dot || null);
+      }
+      root.querySelector('.tm-pfp-face')?.remove();
+    } else if (existingImg) {
+      existingImg.remove();
+      delete root.dataset.photo;
+      const svg = root.querySelector('.tm-pfp-svg');
+      if (svg && !svg.querySelector('.tm-pfp-face')) {
+        svg.append(build(doc, pfpFace(root.dataset.preset, root.dataset.expression || 'calm')));
+      }
+    }
+  }
   const nextState = pfpState(state ?? root.dataset.state);
   const nextExpression = pfpExpression(nextState, expression);
   if (label !== undefined) root.dataset.label = String(label).slice(0, 80);
+  if (statusText !== undefined) {
+    const clean = String(statusText || '').trim().slice(0, 120);
+    if (clean) root.dataset.statusText = clean;
+    else delete root.dataset.statusText;
+  }
   if (root.dataset.state !== nextState) root.dataset.state = nextState;
   if (root.dataset.expression !== nextExpression) {
     root.dataset.expression = nextExpression;
     const holder = root.querySelector('.tm-pfp-expression');
-    if (holder) holder.replaceWith(build(root.ownerDocument, pfpFace(root.dataset.preset, nextExpression)[2][2]));
+    if (holder) holder.replaceWith(build(doc, pfpFace(root.dataset.preset, nextExpression)[2][2]));
   }
   const spoken = `${root.dataset.label}: ${STATE_WORDS[nextState]}`;
   if (root.getAttribute('aria-label') !== spoken) root.setAttribute('aria-label', spoken);
+  const tip = root.dataset.statusText || spoken;
+  if (root.getAttribute('title') !== tip) root.setAttribute('title', tip);
   return root;
 }

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { CHAT_RUNTIME_IDS, selectChatRuntime } from './local-agents.js';
 import { projectName } from './projects.js';
 import { providerCapabilities } from './provider-capabilities.js';
+import { buildBrief } from './teammate-decisions.js';
 import { activeMessages, responseVersions } from '../public/response-versions.js';
 
 const MAX_TRANSCRIPT_CHARS = 256000;
@@ -107,11 +108,56 @@ export function mobileChatRooms(data, runningRooms = new Set(), { full = false }
     .slice(0, full ? 200 : 50);
 }
 
+// Compact Today's Brief payload for the paired phone: pending Decision Cards, recent runs, and teammates.
+export function mobileBriefSnapshot(data, { canResolve = false } = {}) {
+  const brief = buildBrief(data);
+  const teammates = (data.teammates || []).map(tm => ({
+    id: tm.id,
+    name: tm.name,
+    status: tm.status || 'idle',
+    statusLine: tm.statusLine || '',
+    paused: Boolean(tm.paused),
+    pfp: tm.pfp ? { kind: tm.pfp.kind, preset: tm.pfp.preset } : null,
+  }));
+  const decisions = brief.pendingDecisions.map(dec => ({
+    id: dec.id,
+    teammateId: dec.teammateId,
+    teammateName: dec.teammateName,
+    pfp: dec.pfp ? { kind: dec.pfp.kind, preset: dec.pfp.preset } : null,
+    actionType: dec.actionType,
+    destination: dec.destination || '',
+    title: dec.title,
+    question: dec.question || '',
+    payloadPreview: String(dec.payloadPreview || '').slice(0, 2000),
+    payloadSha256: dec.payloadSha256,
+    createdAt: dec.createdAt,
+  }));
+  const recentRuns = brief.recentRuns.slice(0, 10).map(run => ({
+    id: run.id,
+    teammateId: run.teammateId,
+    teammateName: run.teammateName,
+    status: run.status,
+    summary: run.summary || '',
+    finishedAt: run.finishedAt || run.startedAt,
+  }));
+  return {
+    canResolve: Boolean(canResolve),
+    decisions,
+    recentRuns,
+    quietCount: brief.quietSummary.count,
+    teammates,
+    counts: {
+      decisions: decisions.length,
+      interrupted: brief.interruptedRuns.length,
+    },
+  };
+}
+
 export function mobileMultiSnapshot(data, selectedId, operations, runningRooms, options = {}) {
   const conversations = mobileChatRooms(data, runningRooms, { full: options.full });
   const activeId = conversations.some(room => room.id === selectedId) ? selectedId : (conversations[0]?.id || null);
   const base = (activeId && mobileSnapshot(data, activeId, operations.get(activeId), runningRooms.has(activeId), options))
-    || { title: 'New chat', messages: [], liveText: '', busy: false, ...agentChoice(data, null, options.agents), ...(options.full ? fullChoices(data, null, options.agents) : {}) };
+    || { title: 'New chat', messages: [], liveText: '', busy: false, ...agentChoice(data, null, options.agents), ...(options.full ? fullChoices(data, null, options.agents) : {}), ...(options.full ? { brief: mobileBriefSnapshot(data, { canResolve: true }) } : {}) };
   return { ...base, multi: true, conversationId: activeId, conversations };
 }
 
@@ -303,7 +349,7 @@ export function mobileSnapshot(data, id, operation, busy, { agents, turn, full =
     title: room.title, messages: messages.reverse(), busy,
     ...(full ? fullLive(data, operation, busy) : liveProgress(data, operation, busy)),
     ...agentChoice(data, id, agents),
-    ...(full ? { ...fullChoices(data, room, agents), approvals: busy ? approvalsFor(operation) : [] } : {}),
+    ...(full ? { ...fullChoices(data, room, agents), approvals: busy ? approvalsFor(operation) : [], brief: mobileBriefSnapshot(data, { canResolve: true }) } : {}),
   };
 }
 
@@ -343,5 +389,6 @@ export function mobileProjectSnapshot(data, id, scope, operation, busy) {
   return {
     title: room.title, messages, busy, canSend: canControl, mode: scope.mode,
     projectRun: { mode: operation?.mode || null, agents, pending, latestReplyAt: latestReply?.createdAt || null, failed: latestReply?.kind === 'error' },
+    brief: mobileBriefSnapshot(data, { canResolve: canControl }),
   };
 }

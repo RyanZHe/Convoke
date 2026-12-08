@@ -75,6 +75,17 @@ import { createDiscoveryRunner, updateDiscoverySettings } from './discovery.js';
 import { createFeatureExecutor, readFeatureDiff, updateExecutionSettings } from './feature-execution.js';
 import { applyPullRequestStatus, commitExistsInRepo, deliveryStatus, linkFeaturePullRequest, openFeaturePullRequest, recordFeatureOutcome, recordFeatureRelease, worktreeHead } from './feature-delivery.js';
 import { normalizeTaskAgentPolicy, validateTaskAgentPolicy, readTodoDirectives, processAgentTodoAction, decideTodoUpdate, todoAgentInstructions, createTodoBroker } from './project-task-agent.js';
+import {
+  MAX_PFP_BYTES, TEAMMATE_FILES, createAssignment, createTeammate, deleteAssignment, deleteTeammate,
+  deleteTeammatePfp, findTeammate, listTeammateDrafts, publicTeammatesState, readRunLineage,
+  readTeammateDraft, readTeammateFile, readTeammatePfp, saveTeammatePfp, teammatesRoot,
+  updateAssignment, updateTeammate, writeTeammateFile,
+} from './teammates.js';
+import { buildBrief, resolveDecision } from './teammate-decisions.js';
+import { createTeammateRunner } from './teammate-runner.js';
+import { createTeammateTriggerBus, createTrigger, deleteTrigger, hasTriggerSecret, publicTriggersState, rotateTriggerSecret, verifyTriggerSecret } from './teammate-triggers.js';
+import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, teammateMcpServers } from './teammate-mcp.js';
+import { createTeammateBrowserController } from './teammate-browser.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -130,6 +141,9 @@ allowedAssets.set('/pet.js', ['pet.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/pet-mood.js', ['pet-mood.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-pfp.js', ['teammate-pfp.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=utf-8']);
+allowedAssets.set('/brief.js', ['brief.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/teammates.js', ['teammates.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
 // Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
 // serves them only when its art mode allows.
 const CHARACTER_SPRITE_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(publicDir, 'pet', `${id}.webp`)));
@@ -208,6 +222,8 @@ function responseState(store, env, { folderPicker = false, desktopAvatars = fals
     featureRoadmaps: store.data.featureRoadmaps || {},
     featureDiscovery: store.data.featureDiscovery || {},
     featureExecution: store.data.featureExecution || {},
+    ...publicTeammatesState(store.data),
+    ...publicTriggersState(store.data),
     taskAgentPolicy: normalizeTaskAgentPolicy(store.data.taskAgentPolicy),
     uiSettings: store.data.uiSettings || { leftCollapsed: false, rightCollapsed: false },
     attentionInbox: normalizeAttentionInbox(store.data.attentionInbox),
@@ -749,7 +765,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl, runTeammateGitImpl, executeTeammateActionImpl, teammateBrowserDriverImpl } = {}) {
   const pullRequests = createPullRequestReader(ghImpl);
   const recallMemory = createMemoryRetriever({ env, fetchImpl });
   const publishProjectRelays = createProjectRelays({ env, fetchImpl });
@@ -778,7 +794,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     const usageRecordId = recordTokenUsage(storage.data, result, {
       conversationId: options.conversationId, runtimeId: options.runtime.id,
       model: options.runtime.model, turnId: options.turnId,
-      purpose: String(options.turnId || '').startsWith('title:') ? 'title' : String(options.turnId || '').startsWith('discovery:') ? 'discovery' : 'reply',
+      purpose: options.purpose || (String(options.turnId || '').startsWith('teammate:') ? 'teammate' : String(options.turnId || '').startsWith('title:') ? 'title' : String(options.turnId || '').startsWith('discovery:') ? 'discovery' : 'reply'),
     });
     storage.save();
     return { ...result, usageRecordId };
@@ -823,6 +839,57 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     stopTurn: roomId => runControllers.get(roomId)?.abort(),
     onStateChange: () => pushState(),
   });
+  const teammateRoot = teammatesRoot(env, storage.filename);
+  const teammateRunner = createTeammateRunner({
+    store: storage,
+    root: teammateRoot,
+    run: trackedRun,
+    detectRuntimes: detectRuntimesImpl,
+    env,
+    ...(runTeammateGitImpl ? { runGitImpl: runTeammateGitImpl } : {}),
+    onEvent: (event, payload) => emitSse(event, payload),
+    onStateChange: () => pushState(),
+  });
+  const teammateTriggers = createTeammateTriggerBus({
+    store: storage,
+    runner: teammateRunner,
+    ...(runTeammateGitImpl ? { runGitImpl: runTeammateGitImpl } : {}),
+    ghImpl,
+    onEvent: (event, payload) => emitSse(event, payload),
+    onStateChange: () => pushState(),
+  });
+  const teammateBrowser = createTeammateBrowserController({
+    store: storage,
+    root: teammateRoot,
+    onEvent: (event, payload) => emitSse(event, payload),
+    onStateChange: () => pushState(),
+  });
+  const defaultExecuteTeammateAction = async (decision, teammate) => {
+    if (decision.kind === 'mcp_write' && decision.payload && typeof decision.payload === 'object') {
+      const { serverId, toolName, arguments: args } = decision.payload;
+      const entry = (storage.data.workspaceTools || []).find(item => item.kind === 'mcp' && item.id === serverId);
+      if (!entry) throw Object.assign(new Error(`MCP server "${serverId}" is no longer configured.`), { status: 404 });
+      return { ok: true, mcpResult: await callStreamableHttpMcp(entry, toolName, args, { env, fetchImpl }) };
+    }
+    return { ok: true, mode: 'recorded', teammateId: teammate.id };
+  };
+  const resolveTeammateDecision = async (decisionId, input, { actor } = {}) => {
+    const result = await resolveDecision(storage.data, teammateRoot, decisionId, input, {
+      actor,
+      executeAction: executeTeammateActionImpl || defaultExecuteTeammateAction,
+      onRevise: async ({ teammate, decision, feedback }) => teammateRunner.enqueueRun(teammate.id, {
+        triggerReason: 'revision',
+        revisionFeedback: feedback,
+        previousDecisionId: decision.id,
+      }).run,
+    });
+    storage.save();
+    emitSse('decision:resolved', { decision: result.decision, teammate: result.teammate, rememberedRule: result.rememberedRule });
+    emitSse('teammate:state', { teammate: result.teammate });
+    emitSse('brief:updated', { reason: 'decision_resolved', decisionId: result.decision.id, teammateId: result.teammate.id });
+    pushState();
+    return result;
+  };
   let mobileRevision = 0;
   // The runtimes phone sharing last detected; the snapshot lists the agents a phone may choose.
   let mobileRuntimeList = [];
@@ -838,6 +905,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         : mobileSnapshot(storage.data, id, operations.get(id), runningRooms.has(id), options);
     },
     send: sendMobileMessage,
+    resolveDecision: async (decisionId, input) => {
+      try {
+        return await resolveTeammateDecision(decisionId, input, { actor: { kind: 'mobile-host' } });
+      } catch (error) {
+        const statusCode = [400, 403, 404, 409].includes(error.status) ? error.status : 400;
+        throw mobileFailure(statusCode, error.message || 'Could not resolve decision.');
+      }
+    },
     regenerate: (id, isActive, opts = {}) => opts.full ? regenerateFullMobileReply(id, isActive, opts) : regenerateMobileReply(id, isActive, opts),
     synthesize: synthesizeMobileCompare,
     cancel(id, scope, opts = {}) {
@@ -1282,6 +1357,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       outcomes: avatarOutcomes,
       projectTasks: storage.data.projectTasks || [],
       messages: storage.data.messages || [],
+      teammates: storage.data.teammates || [],
+      teammateDecisions: storage.data.teammateDecisions || [],
     }),
     update(patch) {
       storage.data.petSettings = validatePetSettings(patch, storage.data.petSettings);
@@ -1617,6 +1694,38 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       // Delivery system intake: accepts release events authenticated by CONVOKE_DELIVERY_TOKEN
       // on loopback without exposing workspace state. Idempotent on duplicate deliveries.
+      // Authenticated local webhook trigger: accepts per-teammate bearer secret on loopback without exposing the host token.
+      const webhookTriggerMatch = req.method === 'POST' && requestPath.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/trigger$/);
+      if (webhookTriggerMatch) {
+        const teammateId = webhookTriggerMatch[1];
+        const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+        const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+        const hasHostToken = !accessToken || req.headers['x-convoke-token'] === accessToken;
+        if (bearer && verifyTriggerSecret(storage.data, teammateId, bearer)) {
+          const hostname = new URL(`http://${req.headers.host}`).hostname;
+          if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
+          try {
+            const payload = await readBody(req);
+            const outcome = teammateTriggers.fireEvent(teammateId, {
+              kind: typeof payload.kind === 'string' && payload.kind.trim() ? payload.kind.trim() : 'webhook',
+              eventKey: payload.eventKey,
+              summary: payload.summary,
+              payload: payload.payload,
+              instruction: payload.instruction,
+            });
+            return respond(res, outcome.triggered ? 202 : 200, {
+              triggered: outcome.triggered,
+              deduplicated: Boolean(outcome.deduplicated),
+              skipped: outcome.skipped || null,
+              eventKey: outcome.eventKey,
+              run: outcome.run || null,
+            });
+          } catch (error) {
+            return respond(res, [400, 403, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+          }
+        }
+        if (!hasHostToken) return respond(res, 401, { error: 'Invalid teammate trigger bearer secret.' });
+      }
       if (req.method === 'POST' && requestPath === '/api/delivery/releases') {
         const deliveryToken = typeof env.CONVOKE_DELIVERY_TOKEN === 'string' && env.CONVOKE_DELIVERY_TOKEN.trim() ? env.CONVOKE_DELIVERY_TOKEN.trim() : '';
         const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
@@ -2017,7 +2126,334 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { agents });
       }
       if (req.method === 'GET' && pathname === '/api/pet') {
-        return respond(res, 200, { settings: publicAvatarSettings(), activity: petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes, projectTasks: storage.data.projectTasks || [], messages: storage.data.messages || [] }) });
+        return respond(res, 200, { settings: publicAvatarSettings(), activity: petActivity({ operations: [...operations.values()], conversations: storage.data.conversations, outcomes: avatarOutcomes, projectTasks: storage.data.projectTasks || [], messages: storage.data.messages || [], teammates: storage.data.teammates || [], teammateDecisions: storage.data.teammateDecisions || [] }) });
+      }
+      if (req.method === 'GET' && pathname === '/api/brief') {
+        return respond(res, 200, buildBrief(storage.data));
+      }
+      if (pathname === '/api/teammates' && req.method === 'GET') {
+        return respond(res, 200, publicTeammatesState(storage.data));
+      }
+      if (pathname === '/api/teammates' && req.method === 'POST') {
+        try {
+          const payload = await readBody(req);
+          const created = createTeammate(storage.data, teammateRoot, payload);
+          storage.save();
+          emitSse('teammate:state', { teammate: created.teammate });
+          emitSse('brief:updated', { reason: 'teammate_created', teammateId: created.teammate.id });
+          pushState();
+          return respond(res, 201, { ...created, state: getState() });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
+      const teammatePfpMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/pfp$/);
+      if (teammatePfpMatch) {
+        const teammateId = teammatePfpMatch[1];
+        try {
+          if (req.method === 'GET') {
+            const { type, body } = readTeammatePfp(storage.data, teammateRoot, teammateId);
+            res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+            return res.end(body);
+          }
+          if (req.method === 'POST') {
+            const contentType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+            let buffer;
+            if (contentType === 'application/json') {
+              const payload = await readBody(req, MAX_PFP_BYTES * 2);
+              const raw = typeof payload.dataUrl === 'string' ? payload.dataUrl.replace(/^data:image\/(?:png|jpeg|webp);base64,/i, '') : typeof payload.base64 === 'string' ? payload.base64 : '';
+              if (!raw) throw Object.assign(new Error('Provide a PNG, JPEG, or WebP image.'), { status: 400 });
+              buffer = Buffer.from(raw, 'base64');
+            } else {
+              buffer = await readRawBody(req, MAX_PFP_BYTES + 1024);
+            }
+            const saved = saveTeammatePfp(storage.data, teammateRoot, teammateId, buffer);
+            storage.save();
+            emitSse('teammate:state', { teammate: saved.teammate });
+            pushState();
+            return respond(res, 200, { teammate: saved.teammate, pfpUrl: `/api/teammates/${teammateId}/pfp?v=${encodeURIComponent(saved.teammate.pfp.updatedAt || '')}` });
+          }
+          if (req.method === 'DELETE') {
+            const teammate = deleteTeammatePfp(storage.data, teammateRoot, teammateId);
+            storage.save();
+            emitSse('teammate:state', { teammate });
+            pushState();
+            return respond(res, 200, { teammate });
+          }
+        } catch (error) {
+          const status = [400, 404, 409, 413].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
+        }
+      }
+      const teammateFileMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/files\/([^/]+)$/);
+      if (teammateFileMatch) {
+        const [, teammateId, rawName] = teammateFileMatch;
+        const name = decodeURIComponent(rawName);
+        try {
+          if (!findTeammate(storage.data, teammateId)) return respond(res, 404, { error: 'Teammate not found.' });
+          if (req.method === 'GET') {
+            const content = readTeammateFile(teammateRoot, teammateId, name);
+            return respond(res, 200, { name, content });
+          }
+          if (req.method === 'PUT') {
+            const { content } = await readBody(req);
+            const saved = writeTeammateFile(teammateRoot, teammateId, name, content);
+            const teammate = findTeammate(storage.data, teammateId);
+            emitSse('teammate:state', { teammate });
+            return respond(res, 200, saved);
+          }
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
+        }
+      }
+      const teammateDraftMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/drafts\/([^/]+)$/);
+      if (teammateDraftMatch && req.method === 'GET') {
+        const [, teammateId, rawName] = teammateDraftMatch;
+        try {
+          if (!findTeammate(storage.data, teammateId)) return respond(res, 404, { error: 'Teammate not found.' });
+          const content = readTeammateDraft(teammateRoot, teammateId, decodeURIComponent(rawName));
+          if (content === null) return respond(res, 404, { error: 'Draft not found.' });
+          return respond(res, 200, { name: decodeURIComponent(rawName), content });
+        } catch (error) {
+          return respond(res, [400, 404].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const teammateAsgMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/assignments(?:\/(asg_[a-zA-Z0-9_-]+))?$/);
+      if (teammateAsgMatch) {
+        const [, teammateId, asgId] = teammateAsgMatch;
+        try {
+          if (!asgId && req.method === 'POST') {
+            const assignment = createAssignment(storage.data, teammateId, await readBody(req));
+            storage.save();
+            pushState();
+            return respond(res, 201, { assignment });
+          }
+          if (asgId && req.method === 'PATCH') {
+            const payload = await readBody(req);
+            const assignment = updateAssignment(storage.data, asgId, payload, { revision: payload.revision });
+            storage.save();
+            pushState();
+            return respond(res, 200, { assignment });
+          }
+          if (asgId && req.method === 'DELETE') {
+            const removed = deleteAssignment(storage.data, asgId);
+            storage.save();
+            pushState();
+            return respond(res, 200, { deleted: removed.id });
+          }
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
+      const teammateRunMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/(run|runs)$/);
+      if (teammateRunMatch) {
+        const [, teammateId, action] = teammateRunMatch;
+        try {
+          if (!findTeammate(storage.data, teammateId)) return respond(res, 404, { error: 'Teammate not found.' });
+          if (action === 'run' && req.method === 'POST') {
+            const payload = await readBody(req);
+            const { run } = teammateRunner.enqueueRun(teammateId, {
+              assignmentId: payload.assignmentId || null,
+              triggerReason: payload.triggerReason || 'manual',
+              instruction: typeof payload.instruction === 'string' && payload.instruction.trim() ? payload.instruction.trim() : null,
+            });
+            return respond(res, 202, { run });
+          }
+          if (action === 'runs' && req.method === 'GET') {
+            const runs = (storage.data.teammateRuns || [])
+              .filter(item => item.teammateId === teammateId)
+              .sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
+            return respond(res, 200, { runs });
+          }
+        } catch (error) {
+          return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      if (req.method === 'GET' && pathname === '/api/mcp/presets') {
+        return respond(res, 200, { presets: MCP_CONNECTOR_PRESETS });
+      }
+      const teammateTriggerMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/(trigger|trigger-secret|triggers)(?:\/(trg_[a-zA-Z0-9_-]+))?$/);
+      if (teammateTriggerMatch) {
+        const [, teammateId, sub, triggerId] = teammateTriggerMatch;
+        try {
+          if (!findTeammate(storage.data, teammateId)) return respond(res, 404, { error: 'Teammate not found.' });
+          if (sub === 'trigger' && !triggerId && req.method === 'POST') {
+            const payload = await readBody(req);
+            const outcome = teammateTriggers.fireEvent(teammateId, {
+              kind: typeof payload.kind === 'string' && payload.kind.trim() ? payload.kind.trim() : 'webhook',
+              eventKey: payload.eventKey,
+              summary: payload.summary,
+              payload: payload.payload,
+              instruction: payload.instruction,
+            });
+            return respond(res, outcome.triggered ? 202 : 200, {
+              triggered: outcome.triggered,
+              deduplicated: Boolean(outcome.deduplicated),
+              skipped: outcome.skipped || null,
+              eventKey: outcome.eventKey,
+              run: outcome.run || null,
+            });
+          }
+          if (sub === 'trigger-secret' && !triggerId && req.method === 'POST') {
+            const rotated = rotateTriggerSecret(storage.data, teammateId);
+            storage.save();
+            return respond(res, 200, rotated);
+          }
+          if (sub === 'triggers' && !triggerId && req.method === 'GET') {
+            const triggers = (storage.data.teammateTriggers || []).filter(item => item.teammateId === teammateId);
+            return respond(res, 200, { triggers, hasSecret: hasTriggerSecret(storage.data, teammateId) });
+          }
+          if (sub === 'triggers' && !triggerId && req.method === 'POST') {
+            const trigger = createTrigger(storage.data, teammateId, await readBody(req));
+            storage.save();
+            teammateTriggers.syncFileWatchers();
+            pushState();
+            return respond(res, 201, { trigger });
+          }
+          if (sub === 'triggers' && triggerId && req.method === 'DELETE') {
+            const removed = deleteTrigger(storage.data, triggerId);
+            storage.save();
+            teammateTriggers.syncFileWatchers();
+            pushState();
+            return respond(res, 200, { deleted: removed.id });
+          }
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const teammateBrowserMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/browser(?:\/(control|command))?$/);
+      if (teammateBrowserMatch) {
+        const [, teammateId, action] = teammateBrowserMatch;
+        try {
+          if (!findTeammate(storage.data, teammateId)) return respond(res, 404, { error: 'Teammate not found.' });
+          if (!action && req.method === 'GET') {
+            return respond(res, 200, { browser: teammateBrowser.publicBrowserState(teammateId) });
+          }
+          if (action === 'control' && req.method === 'POST') {
+            const { mode } = await readBody(req);
+            const browser = teammateBrowser.setControlMode(teammateId, mode);
+            return respond(res, 200, { browser });
+          }
+          if (action === 'command' && req.method === 'POST') {
+            const payload = await readBody(req);
+            const outcome = await teammateBrowser.executeCommand(teammateId, payload, {
+              driver: teammateBrowserDriverImpl || null,
+              runId: payload.runId || null,
+            });
+            return respond(res, outcome.status === 'waiting_decision' ? 202 : 200, outcome);
+          }
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409].includes(error.status) ? error.status : 400, {
+            error: error.message,
+            ...(error.blocked ? { blocked: true } : {}),
+          });
+        }
+      }
+      const teammateMcpMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})\/mcp\/call$/);
+      if (teammateMcpMatch && req.method === 'POST') {
+        const teammateId = teammateMcpMatch[1];
+        try {
+          const payload = await readBody(req);
+          const outcome = await invokeTeammateMcpTool({
+            store: storage,
+            root: teammateRoot,
+            teammateId,
+            runId: payload.runId || null,
+            serverId: payload.serverId,
+            toolName: payload.toolName,
+            args: payload.arguments || payload.args || {},
+            env,
+            fetchImpl,
+            onEvent: (event, data) => emitSse(event, data),
+            onStateChange: () => pushState(),
+          });
+          return respond(res, outcome.status === 'waiting_decision' ? 202 : 200, outcome);
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409, 502].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const teammateIdMatch = pathname.match(/^\/api\/teammates\/(tm_[a-z0-9_-]{1,62})$/);
+      if (teammateIdMatch) {
+        const teammateId = teammateIdMatch[1];
+        try {
+          if (req.method === 'GET') {
+            const teammate = findTeammate(storage.data, teammateId);
+            if (!teammate) return respond(res, 404, { error: 'Teammate not found.' });
+            const files = Object.fromEntries(TEAMMATE_FILES.map(name => [name, readTeammateFile(teammateRoot, teammateId, name)]));
+            const assignments = (storage.data.teammateAssignments || []).filter(item => item.teammateId === teammateId);
+            const runs = (storage.data.teammateRuns || []).filter(item => item.teammateId === teammateId).sort((a, b) => String(b.startedAt || '').localeCompare(String(a.startedAt || '')));
+            const decisions = (storage.data.teammateDecisions || []).filter(item => item.teammateId === teammateId).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+            const drafts = listTeammateDrafts(teammateRoot, teammateId);
+            const triggers = (storage.data.teammateTriggers || []).filter(item => item.teammateId === teammateId);
+            const mcpServers = teammateMcpServers(storage.data, teammate);
+            const browser = teammateBrowser.publicBrowserState(teammateId);
+            return respond(res, 200, { teammate, assignments, runs, decisions, files, drafts, triggers, hasTriggerSecret: hasTriggerSecret(storage.data, teammateId), mcpServers, browser });
+          }
+          if (req.method === 'PATCH') {
+            const payload = await readBody(req);
+            const teammate = updateTeammate(storage.data, teammateRoot, teammateId, payload, { revision: payload.revision });
+            storage.save();
+            emitSse('teammate:state', { teammate });
+            pushState();
+            return respond(res, 200, { teammate });
+          }
+          if (req.method === 'DELETE') {
+            teammateRunner.stopTeammate(teammateId);
+            teammateBrowser.removeTeammate(teammateId);
+            storage.data.teammateTriggers = (storage.data.teammateTriggers || []).filter(item => item.teammateId !== teammateId);
+            delete storage.data.teammateTriggerSecrets?.[teammateId];
+            delete storage.data.teammateTriggerSeen?.[teammateId];
+            teammateTriggers.syncFileWatchers();
+            const removed = deleteTeammate(storage.data, teammateRoot, teammateId);
+            storage.save();
+            emitSse('brief:updated', { reason: 'teammate_deleted', teammateId: removed.id });
+            pushState();
+            return respond(res, 200, { deleted: removed.id });
+          }
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message, ...(error.stale ? { stale: true } : {}) });
+        }
+      }
+      const runLineageMatch = pathname.match(/^\/api\/runs\/(run_[a-zA-Z0-9_-]{4,80})\/lineage$/);
+      if (runLineageMatch && req.method === 'GET') {
+        const runId = runLineageMatch[1];
+        const runRecord = (storage.data.teammateRuns || []).find(item => item.id === runId);
+        if (!runRecord) return respond(res, 404, { error: 'Run not found.' });
+        try {
+          const lineage = readRunLineage(teammateRoot, runRecord.teammateId, runId);
+          return respond(res, 200, { run: runRecord, lineage });
+        } catch (error) {
+          return respond(res, [400, 404].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const decisionResolveMatch = pathname.match(/^\/api\/decisions\/(dec_[a-zA-Z0-9_-]+)\/resolve$/);
+      if (decisionResolveMatch && req.method === 'POST') {
+        const decisionId = decisionResolveMatch[1];
+        // Security boundary: agents and non-host actors cannot self-approve decisions.
+        if (req.headers['x-convoke-agent'] || req.headers['x-convoke-plugin']) {
+          return respond(res, 403, { error: 'Only the host session may resolve teammate decisions.' });
+        }
+        try {
+          const payload = await readBody(req);
+          const result = await resolveTeammateDecision(decisionId, payload, { actor: { kind: 'host' } });
+          return respond(res, 200, {
+            decision: result.decision,
+            teammate: result.teammate,
+            rememberedRule: result.rememberedRule,
+            followUpRun: result.followUp || null,
+          });
+        } catch (error) {
+          const status = [400, 403, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, {
+            error: error.message,
+            ...(error.hashMismatch ? { hashMismatch: true } : {}),
+            ...(error.currentSha256 ? { currentSha256: error.currentSha256 } : {}),
+          });
+        }
       }
       if (req.method === 'PUT' && pathname === '/api/settings/pet') {
         avatars.update(await readBody(req));
@@ -3489,8 +3925,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
       wakeGoal(room);
     }
-    // Reconcile feature turns that were in flight when the runtime stopped, before anything dispatches.
+    // Reconcile feature turns and teammate runs that were in flight when the runtime stopped, before anything dispatches.
     void featureExecution.recover();
+    teammateRunner.recover();
+    teammateTriggers.syncFileWatchers();
     scheduleTimer = setInterval(() => {
       dispatchDueLoops(storage.data.conversations, {
         now: Date.now(), busy: room => !canRunScheduledTask(room),
@@ -3499,11 +3937,15 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       });
       discovery.dispatchDue(Date.now());
       featureExecution.dispatchDue();
+      teammateRunner.dispatchDue(Date.now());
+      void teammateTriggers.poll(Date.now());
     }, 1000);
     scheduleTimer.unref();
   });
   const originalClose = server.close.bind(server);
   server.close = callback => {
+    teammateTriggers.close();
+    teammateRunner.close();
     featureExecution.close();
     stopGoalTimers();
     const mobileStopped = Promise.all([mobile.stop(), team.stop({ forget: false })]);
@@ -3515,8 +3957,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   };
   server.avatars = avatars;
   server.terminals = terminals;
-  server.cancelRuns = () => { featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
-  server.once('close', () => { featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.teammateRunner = teammateRunner;
+  server.teammateTriggers = teammateTriggers;
+  server.teammateBrowser = teammateBrowser;
+  server.cancelRuns = () => { teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.once('close', () => { teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

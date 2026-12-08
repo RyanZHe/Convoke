@@ -27,7 +27,16 @@ export function validateWorkspaceTools(items) {
     if (!Array.isArray(item.tools) || !item.tools.length || item.tools.length > 40 || item.tools.some(tool => typeof tool !== 'string' || !TOOL.test(tool))) {
       throw new Error('Enter 1–40 allowed MCP tool names.');
     }
-    return { id, kind, name, url: url.href, tokenEnv, tools: [...new Set(item.tools)] };
+    const tools = [...new Set(item.tools)];
+    let toolTiers;
+    if (item.toolTiers && typeof item.toolTiers === 'object' && !Array.isArray(item.toolTiers)) {
+      const cleaned = {};
+      for (const [tool, tier] of Object.entries(item.toolTiers)) {
+        if (tools.includes(tool) && [1, 2, 3].includes(Number(tier))) cleaned[tool] = Number(tier);
+      }
+      if (Object.keys(cleaned).length) toolTiers = cleaned;
+    }
+    return { id, name, kind, url: url.href, tokenEnv, tools, ...(toolTiers ? { toolTiers } : {}) };
   });
 }
 

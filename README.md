@@ -104,13 +104,13 @@ CI runs the Node suite on Linux for code changes. Manual builds and version tags
 
 ## Avatar artwork
 
-Packaged builds give each desktop avatar a built-in picture: a simple face drawn in code ([teammate-pfp.js](Convoke/public/teammate-pfp.js)) whose ring shows when its agent is working, needs you, or has finished. This artwork is part of the MIT-licensed code.
+Every build can give a desktop avatar a built-in picture: a simple face drawn in code ([teammate-pfp.js](Convoke/public/teammate-pfp.js)) whose ring shows when its agent is working, needs you, or has finished. This artwork is part of the MIT-licensed code.
 
-When you run Convoke from source, agents that have a character sprite use it instead. To build a non-commercial installer with the characters, set `CONVOKE_AVATAR_ART=characters` before running the `dist` or `pack` command. To turn the characters off in a copy that has them, start Convoke with `CONVOKE_AVATAR_ART=builtin`.
+The installers on the GitHub releases page and Convoke run from source also include character avatars, and agents that have a character use it instead. Installers you build yourself leave the characters out. To include them in a non-commercial build, set `CONVOKE_AVATAR_ART=characters` before running the `dist` or `pack` command. To turn the characters off in a copy that has them, start Convoke with `CONVOKE_AVATAR_ART=builtin`.
 
 The character avatars are unofficial fan art based on character designs by **ZipZipPipe (胖次狐)**. The chibi style draws on [AI Moe Atlas](https://github.com/SelinLee/ai-moe-atlas) and the character references in [lmy414/ai-chan-sheets](https://github.com/lmy414/ai-chan-sheets).
 
-The [pose sheets](Convoke/pet-art/sheets/) and [app sprites](Convoke/public/pet/) are for **non-commercial use only**. Credit ZipZipPipe and the reference projects, and share adaptations under the same terms. Default packaged builds leave them out. Don't set `CONVOKE_AVATAR_ART=characters` for a build you distribute commercially. These terms apply to the avatar artwork. [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+The [pose sheets](Convoke/pet-art/sheets/) and [app sprites](Convoke/public/pet/) are for **non-commercial use only**. Credit ZipZipPipe and the reference projects, and share adaptations under the same terms. Installers built without `CONVOKE_AVATAR_ART=characters` leave them out. Don't set it for a build you distribute commercially. These terms apply to the avatar artwork. [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
 
 ## License
 

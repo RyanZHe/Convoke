@@ -4,6 +4,8 @@ import { cleanupFolderFeatures, migrateFeatures } from './features.js';
 import { migrateDiscovery } from './discovery.js';
 import { migrateFeatureExecution } from './feature-execution.js';
 import { migrateFeatureDelivery } from './feature-delivery.js';
+import { cleanupFolderTeammates, migrateTeammates } from './teammates.js';
+import { migrateTeammateTriggers } from './teammate-triggers.js';
 import { DEFAULT_TASK_AGENT_POLICY, normalizeTaskAgentPolicy } from './project-task-agent.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -13,7 +15,7 @@ export const VALID_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 export const MAX_MESSAGE_CHARS = 200000;
 
 export function seededData() {
-  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], features: [], featureRoadmaps: {}, featureDiscovery: {}, featureExecution: {}, taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
+  return { version: 1, starterConversationsRemoved: true, folders: [], conversations: [], messages: [], tasks: [], projectTasks: [], features: [], featureRoadmaps: {}, featureDiscovery: {}, featureExecution: {}, teammates: [], teammateAssignments: [], teammateRuns: [], teammateDecisions: [], taskAgentPolicy: DEFAULT_TASK_AGENT_POLICY };
 }
 
 // Provisional title from the first user message until an agent generates a better one.
@@ -95,6 +97,7 @@ export function deleteFolder(data, folderId) {
   }
   cleanupFolderTasks(data, folderId);
   cleanupFolderFeatures(data, folderId);
+  cleanupFolderTeammates(data, folderId);
 }
 export function addMessage(data, conversationId, senderId, body, kind = 'message', meta = {}) {
   if (!data.conversations.some(c => c.id === conversationId)) throw new Error('Conversation not found');
@@ -156,6 +159,8 @@ export class Store {
     migrateProjectTasks(this.data);
     migrateFeatureExecution(this.data);
     migrateFeatureDelivery(this.data);
+    migrateTeammates(this.data);
+    migrateTeammateTriggers(this.data);
     this.data.taskAgentPolicy = normalizeTaskAgentPolicy(this.data.taskAgentPolicy);
     if (!this.data.antigravityAcpMigrated) {
       // The old Antigravity entry described the desktop application, not ACP.

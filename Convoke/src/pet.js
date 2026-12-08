@@ -61,7 +61,7 @@ const ATTENTION_BUBBLES = {
 };
 
 // What each avatar reacts to: whether its agent is working or waiting on the user, and how its last reply ended.
-export function petActivity({ operations = [], conversations = [], outcomes = {}, projectTasks = [], messages = [] } = {}) {
+export function petActivity({ operations = [], conversations = [], outcomes = {}, projectTasks = [], messages = [], teammates = [], teammateDecisions = [] } = {}) {
   const title = id => conversations.find(room => room.id === id)?.title || 'Chat';
   const agents = {};
   for (const operation of operations) {
@@ -70,6 +70,38 @@ export function petActivity({ operations = [], conversations = [], outcomes = {}
       // An agent busy in two conversations shows the one that needs the user.
       if (agents[agent.runtimeId] && !waiting) continue;
       agents[agent.runtimeId] = { state: waiting ? 'waiting' : 'working', conversationId: operation.conversationId, title: title(operation.conversationId) };
+    }
+  }
+  if (teammates.length > 0) {
+    const pendingByTeammate = new Map();
+    for (const decision of teammateDecisions) {
+      if (decision.status === 'pending' && !pendingByTeammate.has(decision.teammateId)) {
+        pendingByTeammate.set(decision.teammateId, decision);
+      }
+    }
+    for (const tm of teammates) {
+      if (tm.paused) continue;
+      const runtimeId = tm.routing?.defaultRuntimeId;
+      if (!runtimeId || runtimeId === 'auto') continue;
+      const decision = pendingByTeammate.get(tm.id);
+      if (decision || tm.status === 'needs') {
+        if (agents[runtimeId]?.state === 'waiting') continue;
+        agents[runtimeId] = {
+          state: 'attention',
+          conversationId: tm.conversationId || null,
+          teammateId: tm.id,
+          title: tm.name,
+          label: 'Needs your call',
+          detail: decision?.title || tm.statusLine || `${tm.name} needs your call`,
+        };
+      } else if (tm.status === 'working' && !agents[runtimeId]) {
+        agents[runtimeId] = {
+          state: 'working',
+          conversationId: tm.conversationId || null,
+          teammateId: tm.id,
+          title: tm.name,
+        };
+      }
     }
   }
   if (projectTasks.length > 0) {

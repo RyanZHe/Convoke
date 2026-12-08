@@ -16,8 +16,9 @@ const assets = new Map([
   ['/mobile', ['mobile.html', 'text/html; charset=utf-8']],
   ['/mobile.js', ['mobile.js', JS]],
   ['/mobile.css', ['mobile.css', 'text/css; charset=utf-8']],
+  ['/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=utf-8']],
   ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
-  ...['markdown.js', 'math.js', 'images.js', 'rich-content.js', 'message-features.js', 'inline-visuals.js'].map(file => [`/${file}`, [file, JS]]),
+  ...['markdown.js', 'math.js', 'images.js', 'rich-content.js', 'message-features.js', 'inline-visuals.js', 'teammate-pfp.js'].map(file => [`/${file}`, [file, JS]]),
 ]);
 // Third-party libraries hold no chat data, so the phone may cache them for the session.
 const vendorAssets = new Map([
@@ -111,7 +112,7 @@ const MODES = ['ask', 'compare', 'fusion'];
 // and approvals. Plain HTTP could expose the session, so it keeps tool-free Ask chats.
 const fullAccess = run => Boolean(run.tls && !run.scope);
 
-export function createMobileLan({ snapshot, send, approve, createConversation, cancel, regenerate, synthesize, selectVersion, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
+export function createMobileLan({ snapshot, send, approve, resolveDecision, createConversation, cancel, regenerate, synthesize, selectVersion, tailscale: tailscaleImpl, interfaces = privateInterfaces, env = process.env }) {
   let current = null;
   const tailscale = tailscaleImpl || createTailscaleController({ env });
   const tlsConfigured = () => env.CONVOKE_MOBILE_TLS_CERT !== undefined || env.CONVOKE_MOBILE_TLS_KEY !== undefined;
@@ -372,6 +373,22 @@ export function createMobileLan({ snapshot, send, approve, createConversation, c
       if (typeof input.id !== 'string' || typeof input.optionId !== 'string') fail(400);
       await approve(targetId, input.id, input.optionId, run.scope, { full });
       return json(res, 200, { ok: true });
+    }
+    if (req.method === 'POST' && pathname === '/mobile/decision') {
+      if (!(run.scope?.mode === 'control' && run.tls) && !full) fail(403);
+      if (typeof resolveDecision !== 'function') fail(404);
+      const input = await readJson(req, 64 * 1024);
+      const allowed = new Set(['id', 'action', 'expectedSha256', 'feedback', 'rememberRule', 'editedPayload']);
+      if (Object.keys(input).some(key => !allowed.has(key))) fail(400);
+      if (typeof input.id !== 'string' || !input.id.trim() || typeof input.action !== 'string') fail(400);
+      const result = await exclusive(() => resolveDecision(input.id.trim(), {
+        action: input.action,
+        expectedSha256: input.expectedSha256,
+        feedback: input.feedback,
+        rememberRule: input.rememberRule,
+        editedPayload: input.editedPayload,
+      }));
+      return json(res, 200, { ok: true, decision: result?.decision || null, rememberedRule: result?.rememberedRule || null });
     }
     fail(404);
   }

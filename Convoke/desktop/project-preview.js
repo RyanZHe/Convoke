@@ -1,5 +1,6 @@
 import { session } from 'electron';
 import { projectPreviewPartition, projectPreviewUrl } from '../public/project-preview-url.js';
+import { parseTeammatePartition } from '../src/teammate-browser.js';
 
 const configured = new WeakSet();
 
@@ -19,6 +20,8 @@ function configurePreviewSession(previewSession, url) {
 
 export function installProjectPreview(contents, appUrl) {
   contents.on('will-attach-webview', (event, preferences, params) => {
+    // Teammate browser webviews are validated and isolated by desktop/teammate-browser.js.
+    if (parseTeammatePartition(params.partition)) return;
     const url = projectPreviewUrl(params.src, appUrl);
     if (!url || params.partition !== projectPreviewPartition(url)) {
       event.preventDefault();
@@ -41,6 +44,7 @@ export function installProjectPreview(contents, appUrl) {
     params.allowpopups = false;
   });
   contents.on('did-attach-webview', (_event, guest) => {
+    if (!configured.has(guest.session)) return;
     guest.setWindowOpenHandler(() => ({ action: 'deny' }));
     // The request policy also covers redirects. This guard handles non-network navigations.
     guest.on('will-frame-navigate', event => {

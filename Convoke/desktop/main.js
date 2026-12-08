@@ -13,6 +13,7 @@ import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { createDesktopAvatars } from './avatars.js';
 import { installProjectPreview } from './project-preview.js';
+import { installTeammateBrowser, registerTeammateBrowserIpc } from './teammate-browser.js';
 import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
 import { runtimeRequest } from '../src/runtime-connection.js';
 import { verifyBackgroundRuntime } from './runtime-smoke.js';
@@ -105,6 +106,8 @@ async function openWindow() {
   });
   if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
   installProjectPreview(window.webContents, baseUrl);
+  installTeammateBrowser(window.webContents, baseUrl);
+  registerTeammateBrowserIpc(baseUrl);
   const publishMaximized = () => { if (window && !window.isDestroyed()) window.webContents.send('desktop:maximized', window.isMaximized()); };
   window.on('maximize', publishMaximized);
   window.on('unmaximize', publishMaximized);
@@ -128,6 +131,20 @@ async function openWindow() {
   await window.loadURL(baseUrl);
   await desktopAvatars.sync();
   if (smokeTest) {
+    // On initial launch (no hash), Convoke lands cleanly on Today's Brief.
+    const briefLanding = await window.webContents.executeJavaScript(`(async () => {
+      const deadline = Date.now() + 5000;
+      while (document.getElementById('briefPage').hidden && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 40));
+      return {
+        briefVisible: !document.getElementById('briefPage').hidden,
+        chatHidden: document.getElementById('chatPage').hidden,
+        hasNewTeammateBtn: Boolean(document.getElementById('briefNewTeammate')),
+        openBriefActive: document.getElementById('openBrief')?.classList.contains('active'),
+      };
+    })()`);
+    if (!briefLanding.briefVisible || !briefLanding.chatHidden || !briefLanding.hasNewTeammateBtn || !briefLanding.openBriefActive) {
+      throw new Error('Launch did not land cleanly on Today’s Brief: ' + JSON.stringify(briefLanding));
+    }
     const avatarWindows = desktopAvatars.windows();
     if ([...avatarWindows.keys()].join(',') !== 'codex,claude,cursor-agent') throw new Error('Desktop avatars do not match the enabled agents: ' + [...avatarWindows.keys()]);
     for (const [id, avatarWindow] of avatarWindows) {
@@ -623,6 +640,90 @@ Also \(x_i^2\) and \[y = x + 1\].
       while (document.querySelector('[data-room-id="smoke-room"] .nav-team') && Date.now() < deadline + 5000) await frame();
     })()`);
     console.log('Team mode: a teammate joined from an invite, posted under their name, and the host saw it');
+    // Phase 1 Teammates, Today's Brief & Basic Interactive Pfp smoke verification.
+    const teammateSmoke = await window.webContents.executeJavaScript(`(async () => {
+      const wait = async (test, label) => {
+        const deadline = Date.now() + 5000;
+        while (!test()) { if (Date.now() > deadline) throw new Error('Timed out waiting for ' + label); await new Promise(resolve => setTimeout(resolve, 40)); }
+      };
+      const json = async (url, options = {}) => {
+        const response = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+        const body = await response.json();
+        if (!response.ok) throw new Error(url + ': ' + body.error);
+        return body;
+      };
+      const created = await json('/api/teammates', {
+        method: 'POST',
+        body: JSON.stringify({
+          name: 'Smoke Scout',
+          summary: 'Verifies Today’s Brief and interactive Pfp.',
+          instruction: 'Draft smoke release notes.',
+          trigger: { kind: 'manual' },
+          routing: { defaultRuntimeId: 'codex' },
+        }),
+      });
+      const id = created.teammate.id;
+      location.hash = '#brief';
+      await wait(() => !document.getElementById('briefPage').hidden && document.querySelector('[data-teammate-id="' + id + '"] .tm-pfp'), 'teammate in Today’s Brief');
+      const pfp = document.querySelector('#briefPage [data-teammate-id="' + id + '"] .tm-pfp');
+      const interactive = pfp.dataset.interactive === 'true';
+      pfp.click();
+      const hasBubble = pfp.dataset.bubble === 'true' && Boolean(pfp.querySelector('.tm-pfp-bubble')?.textContent);
+      // Navigate to Teammate Home -> Memory & Rules and verify RULES.md loads and saves.
+      location.hash = '#teammate/' + id + '/memory';
+      await wait(() => !document.getElementById('teammatePage').hidden && document.querySelector('[data-file-tab="RULES.md"]'), 'Teammate Home Memory tab');
+      document.querySelector('[data-file-tab="RULES.md"]').click();
+      await wait(() => !document.getElementById('teammateMarkdownEditor')?.disabled, 'RULES.md editor ready');
+      await json('/api/teammates/' + id + '/files/RULES.md', { method: 'PUT', body: JSON.stringify({ content: '# Standing Rules\\n- Smoke rule\\n' }) });
+      const rules = await json('/api/teammates/' + id + '/files/RULES.md');
+      // Navigate to Computer tab and test Take control / Hand back toggle.
+      location.hash = '#teammate/' + id + '/computer';
+      await wait(() => Boolean(document.getElementById('tmBrowserControlToggle')), 'Teammate Computer tab');
+      document.getElementById('tmBrowserControlToggle').click();
+      await wait(() => document.getElementById('tmBrowserControlToggle')?.textContent.includes('Hand back'), 'Take control active');
+      document.getElementById('tmBrowserControlToggle').click();
+      await wait(() => document.getElementById('tmBrowserControlToggle')?.textContent.includes('Take control'), 'Hand back active');
+      await json('/api/teammates/' + id, { method: 'DELETE' });
+      await wait(() => !document.querySelector('#teammateList [data-teammate-id="' + id + '"]'), 'teammate removed from sidebar');
+      location.hash = '#chat';
+      await wait(() => !document.getElementById('chatPage').hidden, 'return to chat');
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return { id, interactive, hasBubble, rulesSaved: rules.content.includes('Smoke rule') };
+    })()`);
+    if (!teammateSmoke.interactive || !teammateSmoke.hasBubble || !teammateSmoke.rulesSaved) {
+      throw new Error('Teammate / Brief / Interactive Pfp smoke check failed: ' + JSON.stringify(teammateSmoke));
+    }
+    // Phase 2 isolation check: two teammates (A and B) on the same local test site must never share cookies or localStorage.
+    const isoServer = createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      res.end('<!doctype html><html><body><p>Isolation site</p></body></html>');
+    });
+    await new Promise(resolve => isoServer.listen(0, '127.0.0.1', resolve));
+    const isoUrl = `http://127.0.0.1:${isoServer.address().port}/`;
+    const winA = new BrowserWindow({ show: false, webPreferences: { partition: 'persist:teammate-tm_iso_a', sandbox: true, contextIsolation: true } });
+    const winB = new BrowserWindow({ show: false, webPreferences: { partition: 'persist:teammate-tm_iso_b', sandbox: true, contextIsolation: true } });
+    try {
+      await Promise.all([winA.loadURL(isoUrl), winB.loadURL(isoUrl)]);
+      await winA.webContents.executeJavaScript(`document.cookie = 'acct=alice; path=/'; localStorage.setItem('user', 'alice');`);
+      await winB.webContents.executeJavaScript(`document.cookie = 'acct=bob; path=/'; localStorage.setItem('user', 'bob');`);
+      const stateA = await winA.webContents.executeJavaScript(`({ cookie: document.cookie, user: localStorage.getItem('user') })`);
+      const stateB = await winB.webContents.executeJavaScript(`({ cookie: document.cookie, user: localStorage.getItem('user') })`);
+      if (stateA.user !== 'alice' || !stateA.cookie.includes('acct=alice') || stateA.cookie.includes('bob')) {
+        throw new Error('Teammate A browser session leaked state: ' + JSON.stringify(stateA));
+      }
+      if (stateB.user !== 'bob' || !stateB.cookie.includes('acct=bob') || stateB.cookie.includes('alice')) {
+        throw new Error('Teammate B browser session leaked state: ' + JSON.stringify(stateB));
+      }
+    } finally {
+      winA.destroy();
+      winB.destroy();
+      await Promise.all([
+        session.fromPartition('persist:teammate-tm_iso_a').clearStorageData(),
+        session.fromPartition('persist:teammate-tm_iso_b').clearStorageData(),
+      ]);
+      await new Promise(resolve => isoServer.close(resolve));
+    }
+    console.log('Today’s Brief, Teammate Home, Computer Take Control, and isolated browser partitions passed');
     for (const [width, height] of [[1440, 960], [900, 640]]) {
       window.setSize(width, height);
       await window.webContents.executeJavaScript(`(async () => {

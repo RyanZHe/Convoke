@@ -434,3 +434,66 @@ export function finalizeActivity(state) {
     truncated: state.truncated || entries.length > kept.length || entries.some(entry => entry.kind === 'thinking' && entry.text.length > SAVED_THINKING),
   };
 }
+
+// Structured Meta Muse-style Activity Lineage for Persistent Teammate runs.
+// Every file edit, command, browser action, MCP call, and model switch is persisted
+// in chronological order inside teammates/<id>/runs/<runId>.jsonl.
+const LINEAGE_STATUSES = new Set([
+  'ok', 'running', 'waiting_decision', 'blocked', 'skipped', 'failed', 'interrupted', 'budget_exceeded', 'paused',
+]);
+
+export function inferLineageCategory(toolName) {
+  const key = String(toolName || '').toLowerCase();
+  if (key.startsWith('browser.')) return 'browser';
+  if (key.startsWith('mcp.')) return 'mcp';
+  if (key.startsWith('git.') || key === 'command' || key === 'shell') return 'command';
+  if (key.startsWith('draft.') || key.startsWith('file.') || key.startsWith('project_') || key === 'memory.update') return 'file';
+  if (key.startsWith('teammate.') || key === 'model.switch') return 'model';
+  if (key.startsWith('trigger.')) return 'trigger';
+  if (key.startsWith('budget.')) return 'policy';
+  return 'action';
+}
+
+export function normalizeLineageStep(raw = {}, { fallbackIndex = 1 } = {}) {
+  const stepIndex = Number.isSafeInteger(raw.stepIndex) && raw.stepIndex >= 1 ? raw.stepIndex : fallbackIndex;
+  const tier = [1, 2, 3].includes(Number(raw.tier)) ? Number(raw.tier) : 1;
+  const toolName = clip(String(raw.toolName || raw.action || 'step').trim() || 'step', 120);
+  const status = LINEAGE_STATUSES.has(raw.status) ? raw.status : 'ok';
+  const durationMs = typeof raw.durationMs === 'number' && Number.isFinite(raw.durationMs) && raw.durationMs >= 0
+    ? Math.round(raw.durationMs)
+    : null;
+  return {
+    stepIndex,
+    tier,
+    category: typeof raw.category === 'string' && raw.category.trim() ? clip(raw.category.trim(), 32) : inferLineageCategory(toolName),
+    providerId: typeof raw.providerId === 'string' && raw.providerId.trim() ? clip(raw.providerId.trim(), 60) : null,
+    model: typeof raw.model === 'string' && raw.model.trim() ? clip(raw.model.trim(), 120) : null,
+    toolName,
+    inputSummary: raw.inputSummary != null ? clip(String(raw.inputSummary).trim(), MAX_DETAIL) : '',
+    outputExcerpt: raw.outputExcerpt != null ? clip(String(raw.outputExcerpt).trim(), MAX_OUTPUT) : '',
+    durationMs,
+    status,
+    artifactRef: typeof raw.artifactRef === 'string' && raw.artifactRef.trim() ? clip(raw.artifactRef.trim(), 240) : null,
+    timestamp: typeof raw.timestamp === 'string' && raw.timestamp ? raw.timestamp : new Date().toISOString(),
+  };
+}
+
+export function summarizeLineage(entries = []) {
+  const providers = [];
+  let totalDurationMs = 0;
+  let blockedCount = 0;
+  let waitingCount = 0;
+  for (const step of entries) {
+    if (step?.providerId && !providers.includes(step.providerId)) providers.push(step.providerId);
+    if (typeof step?.durationMs === 'number' && Number.isFinite(step.durationMs)) totalDurationMs += step.durationMs;
+    if (step?.status === 'blocked') blockedCount++;
+    if (step?.status === 'waiting_decision') waitingCount++;
+  }
+  return {
+    stepCount: entries.length,
+    providers,
+    totalDurationMs,
+    blockedCount,
+    waitingCount,
+  };
+}

@@ -36,6 +36,8 @@ import { parseWorkbenchHash, workbenchHash, folderFeatures, featureCounts, featu
 import { estimateParallelUsage, recordQuotaObservation, selectSynthesisForecastParticipants, topProviderIds, formatForecastPercent, formatForecastRange } from './usage-forecast.js';
 import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, shouldSendDesktopNotification, formatDesktopNotification, normalizeAttentionInbox, mergeAttentionInbox, finishedAttentionKey, attentionClearKeys } from './attention-inbox.js';
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
+import { installBrief } from './brief.js';
+import { installTeammates, parseTeammateHash } from './teammates.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -114,12 +116,67 @@ const pluginPanels = installPluginPanels({
   },
   openConversation(id) {
     if (!state?.conversations?.some(item => item.id === id && !item.archivedAt)) throw new Error('That conversation is not available.');
-    if (auxiliaryHash()) location.hash = '';
+    if (auxiliaryHash()) location.hash = '#chat';
     setRoom(id);
     return true;
   },
   registerTab: (...args) => registerInspectorTab(...args),
   unregisterTab: name => unregisterInspectorTab(name),
+});
+const refreshWorkspaceState = async () => {
+  try {
+    const next = await request('/api/state');
+    state = next;
+    syncAttention({ notify: false });
+    render();
+  } catch {}
+};
+const openTeammateView = (id, tab = 'chat') => {
+  const target = `#teammate/${encodeURIComponent(id)}${tab && tab !== 'chat' ? `/${tab}` : ''}`;
+  if (location.hash === target) render();
+  else location.hash = target;
+};
+const teammatesController = installTeammates({
+  sidebarList: $('teammateList'),
+  addBtn: $('addTeammate'),
+  pageRoot: $('teammatePageBody'),
+  dialog: $('teammateDialog'),
+  request,
+  child,
+  toast,
+  confirmAction,
+  getState: () => state,
+  getRuntimes: () => chatRuntimes,
+  onOpenBrief: () => { location.hash = '#brief'; },
+  onOpenTeammate: openTeammateView,
+  onOpenConversation: id => {
+    location.hash = '#chat';
+    setRoom(id);
+  },
+  onRefreshState: refreshWorkspaceState,
+});
+const briefController = installBrief({
+  body: $('briefPageBody'),
+  badge: $('briefBadge'),
+  request,
+  child,
+  toast,
+  getState: () => state,
+  getAttention: () => latestAttention,
+  onOpenConversation: id => {
+    location.hash = '#chat';
+    setRoom(id);
+  },
+  onOpenTeammate: openTeammateView,
+  onOpenFolderProposals: folderId => {
+    location.hash = workbenchHash(folderId, 'proposals');
+  },
+  onNewTeammate: prefill => teammatesController.openCreateModal(prefill),
+  onNewChat: () => {
+    location.hash = '#chat';
+    setRoom(DRAFT_ID);
+  },
+  onRefreshState: refreshWorkspaceState,
 });
 if (globalThis.convokeBackground) {
   $('backgroundSettings').hidden = false;
@@ -2183,7 +2240,10 @@ $('settingsNav')?.addEventListener('keydown', event => {
 function tasksFolderHash() {
   return parseWorkbenchHash(location.hash)?.folderId || null;
 }
-function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || Boolean(tasksFolderHash()); }
+function isBriefHash(hash = location.hash) {
+  return !hash || hash === '#brief';
+}
+function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -4014,6 +4074,14 @@ function scheduleSseFrame(fullState = false) {
     syncSendButton();
     if (full) {
       renderNavigation();
+      const tmRoute = parseTeammateHash();
+      teammatesController.renderSidebar(tmRoute?.id || null);
+      briefController.updateBadge();
+      if (isBriefHash()) briefController.render();
+      else if (tmRoute) {
+        if ((state.teammates || []).some(item => item.id === tmRoute.id)) teammatesController.renderPage(tmRoute.id, tmRoute.tab);
+        else location.hash = '#brief';
+      }
       renderMessages({ preserveScroll: true });
       if (discussionChanged && currentMode === 'discuss') { renderModes(); renderInspector(); }
       else { renderProject(); renderRoomNotes(); renderLinkedTaskBanner(); renderTasksInspectorView(); }
@@ -4093,6 +4161,20 @@ function connectEvents() {
       }
     } catch {}
   });
+  for (const tmEvent of ['teammate:state', 'teammate:run', 'teammate:lineage', 'teammate:browser', 'teammate:trigger', 'decision:created', 'decision:resolved', 'brief:updated']) {
+    eventSource.addEventListener(tmEvent, event => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (tmEvent === 'teammate:lineage') {
+          teammatesController.pushLineageStep(payload);
+        } else if (payload?.teammateId || payload?.teammate?.id) {
+          teammatesController.invalidateDetail(payload.teammateId || payload.teammate?.id);
+        }
+        briefController.updateBadge();
+        if (isBriefHash()) briefController.render();
+      } catch {}
+    });
+  }
 }
 // Approval cards are rebuilt only when the set of pending requests changes, so polling never replaces a button mid-click.
 const APPROVAL_OPTION_LABELS = { allow_once: 'Allow once', allow_always: 'Allow for this chat', reject_once: 'Deny', reject_always: 'Always deny' };
@@ -5836,6 +5918,14 @@ function renderPage() {
   lastSettingsHash = settings ? location.hash : '';
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
+  const brief = isBriefHash();
+  const teammateRoute = parseTeammateHash();
+  const activeTeammate = teammateRoute ? (state?.teammates || []).find(item => item.id === teammateRoute.id) : null;
+  if (teammateRoute && state && !activeTeammate) {
+    $('teammatePage').hidden = true;
+    location.hash = '#brief';
+    return;
+  }
   const tasksFolderId = tasksFolderHash();
   const tasksFolder = tasksFolderId ? (state?.folders || []).find(f => f.id === tasksFolderId) : null;
   if (tasksFolderId && !tasksFolder) {
@@ -5843,14 +5933,19 @@ function renderPage() {
     location.hash = '#chat';
     return;
   }
+  $('briefPage').hidden = !brief;
+  $('teammatePage').hidden = !activeTeammate;
   $('usagePage').hidden = !usage;
   $('tasksPage').hidden = !tasksFolder;
-  const auxiliary = settings || status || usage || Boolean(tasksFolder);
+  const auxiliary = settings || status || usage || brief || Boolean(activeTeammate) || Boolean(tasksFolder);
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
   $('inspector').classList.toggle('hidden', auxiliary);
   document.querySelector('.shell').classList.toggle('show-settings', auxiliary);
+  $('openBrief')?.classList.toggle('active', brief);
+  if (brief) $('openBrief')?.setAttribute('aria-current', 'page');
+  else $('openBrief')?.removeAttribute('aria-current');
   $('openSettings').classList.toggle('active', settings);
   $('openStatus').classList.toggle('active', status);
   $('openUsage').classList.toggle('active', usage);
@@ -5864,6 +5959,13 @@ function renderPage() {
     node.classList.toggle('active', activeTaskNav);
     if (activeTaskNav) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
+  }
+  teammatesController.renderSidebar(activeTeammate?.id || null);
+  briefController.updateBadge();
+  if (brief) briefController.render();
+  if (activeTeammate) {
+    if ($('teammatePageTitle')) $('teammatePageTitle').textContent = activeTeammate.name;
+    teammatesController.renderPage(activeTeammate.id, teammateRoute.tab);
   }
   if (tasksFolder) renderTasksPage(tasksFolder);
   renderPanels();

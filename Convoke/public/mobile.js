@@ -1,4 +1,5 @@
 // Convoke phone page: one paired phone reads and continues shared chats through /mobile/* only.
+import { agentPfpPreset, createPfp } from '/teammate-pfp.js';
 const element = id => document.getElementById(id);
 const sessionKey = 'convoke-mobile-session';
 const roomKey = 'convoke-mobile-room';
@@ -1406,6 +1407,146 @@ function emptyCopy(snapshot) {
   return ['Ask anything', `Replies run on your PC${agent ? ' with ' + agent : ''}. Code, tables, math and charts render here.`];
 }
 
+let mobileBriefKey = '';
+function renderMobileBrief(brief) {
+  const container = element('mobileBrief');
+  if (!container) return false;
+  const decisions = Array.isArray(brief?.decisions) ? brief.decisions : [];
+  if (!decisions.length) {
+    mobileBriefKey = '';
+    container.replaceChildren();
+    container.hidden = true;
+    return false;
+  }
+  const key = decisions.map(d => `${d.id}:${d.payloadSha256}`).join('|') + `:${brief?.canResolve}`;
+  if (key === mobileBriefKey) return true;
+  mobileBriefKey = key;
+  container.replaceChildren();
+  container.hidden = false;
+
+  const heading = document.createElement('div');
+  heading.className = 'mobile-brief-head';
+  const title = document.createElement('strong');
+  title.textContent = `Today’s Brief · ${decisions.length} decision${decisions.length === 1 ? '' : 's'}`;
+  heading.append(title);
+  if (brief.quietCount > 0) {
+    const quiet = document.createElement('span');
+    quiet.className = 'mobile-brief-quiet';
+    quiet.textContent = `${brief.quietCount} quiet`;
+    heading.append(quiet);
+  }
+  container.append(heading);
+
+  for (const dec of decisions) {
+    const card = document.createElement('article');
+    card.className = 'mobile-decision-card';
+    card.dataset.decisionId = dec.id;
+
+    const top = document.createElement('div');
+    top.className = 'mobile-decision-top';
+    top.append(createPfp({
+      preset: dec.pfp?.preset || agentPfpPreset(dec.teammateId),
+      state: 'needs',
+      label: dec.teammateName || 'Teammate',
+      statusText: dec.title,
+      interactive: true,
+    }));
+    const info = document.createElement('div');
+    info.className = 'mobile-decision-info';
+    const who = document.createElement('span');
+    who.className = 'mobile-decision-who';
+    who.textContent = `${dec.teammateName || 'Teammate'} · Tier 3`;
+    const h3 = document.createElement('h3');
+    h3.textContent = dec.title || 'Approval needed';
+    info.append(who, h3);
+    if (dec.destination) {
+      const dest = document.createElement('code');
+      dest.className = 'mobile-decision-dest';
+      dest.textContent = dec.destination;
+      info.append(dest);
+    }
+    top.append(info);
+    card.append(top);
+
+    if (dec.question) {
+      const q = document.createElement('p');
+      q.className = 'mobile-decision-question';
+      q.textContent = dec.question;
+      card.append(q);
+    }
+    if (dec.payloadPreview) {
+      const pre = document.createElement('pre');
+      pre.className = 'mobile-decision-preview';
+      pre.textContent = dec.payloadPreview;
+      card.append(pre);
+    }
+
+    if (brief.canResolve) {
+      const reviseBox = document.createElement('div');
+      reviseBox.className = 'mobile-decision-revise';
+      reviseBox.hidden = true;
+      const input = document.createElement('textarea');
+      input.rows = 2;
+      input.placeholder = 'Feedback & rule to remember…';
+      const rememberWrap = document.createElement('label');
+      rememberWrap.className = 'mobile-decision-remember';
+      const remember = document.createElement('input');
+      remember.type = 'checkbox';
+      remember.checked = true;
+      rememberWrap.append(remember, document.createTextNode(' Remember rule in RULES.md'));
+      const sendRevise = document.createElement('button');
+      sendRevise.type = 'button';
+      sendRevise.className = 'pill-button';
+      sendRevise.textContent = 'Send revision';
+      reviseBox.append(input, rememberWrap, sendRevise);
+      card.append(reviseBox);
+
+      const actions = document.createElement('div');
+      actions.className = 'mobile-decision-actions';
+      const approveBtn = document.createElement('button');
+      approveBtn.type = 'button';
+      approveBtn.className = 'pill-button mobile-approve-btn';
+      approveBtn.textContent = 'Approve';
+      const reviseBtn = document.createElement('button');
+      reviseBtn.type = 'button';
+      reviseBtn.className = 'pill-button';
+      reviseBtn.textContent = 'Revise & remember';
+      const dismissBtn = document.createElement('button');
+      dismissBtn.type = 'button';
+      dismissBtn.className = 'pill-button';
+      dismissBtn.textContent = 'Dismiss';
+      actions.append(approveBtn, reviseBtn, dismissBtn);
+      card.append(actions);
+
+      const sendDecision = async payload => {
+        for (const btn of card.querySelectorAll('button')) btn.disabled = true;
+        try {
+          await post('decision', { id: dec.id, ...payload });
+          mobileBriefKey = '';
+        } catch (error) {
+          showFeedback(error.message || 'Could not resolve decision.');
+          for (const btn of card.querySelectorAll('button')) btn.disabled = false;
+        }
+      };
+
+      approveBtn.onclick = () => void sendDecision({ action: 'approve', expectedSha256: dec.payloadSha256 });
+      dismissBtn.onclick = () => void sendDecision({ action: 'dismiss' });
+      reviseBtn.onclick = () => {
+        reviseBox.hidden = !reviseBox.hidden;
+        if (!reviseBox.hidden) input.focus();
+      };
+      sendRevise.onclick = () => {
+        const feedback = input.value.trim();
+        if (!feedback) { input.focus(); return; }
+        void sendDecision({ action: 'revise', feedback, rememberRule: remember.checked ? feedback : false });
+      };
+    }
+
+    container.append(card);
+  }
+  return true;
+}
+
 function renderSnapshot(snapshot) {
   const stick = nearBottom() || pendingScroll;
   const previousLast = snapshotState?.messages?.at(-1)?.id;
@@ -1419,6 +1560,7 @@ function renderSnapshot(snapshot) {
   canSend = snapshot.canSend !== false;
   renderChoice();
   renderProjectStatus(snapshot.projectRun);
+  renderMobileBrief(snapshot.brief);
   const list = Array.isArray(snapshot.messages) ? snapshot.messages : [];
   renderMessages(list, { canRegenerate: !projectMode && canSend });
   renderLive(snapshot);

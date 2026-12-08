@@ -31,7 +31,7 @@ test('legacy conversations retain history and runtime settings while removing pe
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('persona settings API is removed and state exposes no roster', async () => {
+test('persona settings API is removed and state seeds no legacy persona roster', async () => {
   const store = { data: seededData(), save() {} };
   const app = createApp({ store, env: {} });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
@@ -40,7 +40,7 @@ test('persona settings API is removed and state exposes no roster', async () => 
     const response = await fetch(base + '/api/settings/agents', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     assert.equal(response.status, 404);
     const state = await (await fetch(base + '/api/state')).json();
-    assert.equal(Object.hasOwn(state, 'teammates'), false);
+    assert.deepEqual(state.teammates, []);
     assert.equal(Object.hasOwn(state.capabilities, 'assignees'), false);
   } finally { await new Promise(resolve => app.close(resolve)); }
 });

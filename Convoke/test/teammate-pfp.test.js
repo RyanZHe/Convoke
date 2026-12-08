@@ -61,6 +61,9 @@ test('the stylesheet animates rings without motion for people who ask for less',
   const css = await readFile(new URL('../public/teammate-pfp.css', import.meta.url), 'utf8');
   for (const state of ['working', 'needs', 'done']) assert.match(css, new RegExp(`data-state="${state}"`));
   assert.match(css, /prefers-reduced-motion: reduce[\s\S]*animation: none/);
+  assert.match(css, /data-interactive="true"\]:hover/, 'interactive hover lift is styled');
+  assert.match(css, /--pfp-look-x/, 'interactive eye glance uses CSS custom properties');
+  assert.match(css, /data-bounce="true"/, 'interactive click bounce is styled');
   assert.match(css, /:root\[data-theme="light"\] \.tm-pfp/, 'follows the app theme');
   assert.match(css, /prefers-color-scheme: light[\s\S]*data-pfp-scheme="system"/, 'and the system theme in avatar windows');
   assert.doesNotMatch(css, /url\(|@import/);
