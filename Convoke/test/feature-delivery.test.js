@@ -289,7 +289,8 @@ test('M5 acceptance: follow a proposal through tested commit, PR, review re-veri
   const claude = { id: 'claude', name: 'Claude', enabled: true, executablePath: process.execPath };
   const start = store => createApp({
     store,
-    env: { DATA_FILE: filename, CONVOKE_DELIVERY_TOKEN: deliveryToken },
+    // The approved check runs `node` through /bin/sh, which needs PATH to find it on macOS.
+    env: { DATA_FILE: filename, CONVOKE_DELIVERY_TOKEN: deliveryToken, PATH: process.env.PATH },
     accessToken: token,
     detectRuntimesImpl: async () => ({ runtimes: [claude] }),
     runLocalAgentImpl: stubAgent,

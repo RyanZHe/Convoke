@@ -832,7 +832,8 @@ console.log('ALL CHECKS PASSED');
   };
 
   const claude = { id: 'claude', name: 'Claude', enabled: true, executablePath: process.execPath };
-  const app = createApp({ store: seed, env: { DATA_FILE: filename }, detectRuntimesImpl: async () => ({ runtimes: [claude] }), runLocalAgentImpl: stubAgent });
+  // The approved check runs `node` through /bin/sh, which needs PATH to find it on macOS.
+  const app = createApp({ store: seed, env: { DATA_FILE: filename, PATH: process.env.PATH }, detectRuntimesImpl: async () => ({ runtimes: [claude] }), runLocalAgentImpl: stubAgent });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await new Promise(resolve => app.close(resolve));

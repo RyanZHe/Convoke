@@ -187,7 +187,8 @@ test('first end-to-end acceptance test: discover -> scope & prioritize -> implem
   const claude = { id: 'claude', name: 'Claude', enabled: true, executablePath: process.execPath };
   const start = store => createApp({
     store,
-    env: { DATA_FILE: filename },
+    // The approved check runs `node` through /bin/sh, which needs PATH to find it on macOS.
+    env: { DATA_FILE: filename, PATH: process.env.PATH },
     accessToken: token,
     detectRuntimesImpl: async () => ({ runtimes: [claude] }),
     runLocalAgentImpl: stubAgent,
