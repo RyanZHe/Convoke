@@ -441,6 +441,11 @@ test('M5 acceptance: follow a proposal through tested commit, PR, review re-veri
   assert.equal(followUp.sources[0].kind, 'outcome');
   assert.equal(followUp.sources[0].featureId, feature.id);
 
+  // Turn execution off before accepting the follow-up. Once accepted it is eligible, and the 1-second
+  // scheduler could start a planner turn that is still writing state after the restart and teardown.
+  const execSettings = current.featureExecution[folder.id];
+  assert.equal((await api(`/api/folders/${folder.id}/execution`, 'PUT', { revision: execSettings.revision, enabled: false })).status, 200);
+
   // 9. Owner accepts and prioritizes the follow-up proposal alongside other proposals on the roadmap.
   const acceptFollow = await api(`/api/features/${followUp.id}/decision`, 'POST', { action: 'accept', revision: followUp.revision });
   assert.equal(acceptFollow.status, 200);
@@ -452,10 +457,6 @@ test('M5 acceptance: follow a proposal through tested commit, PR, review re-veri
   });
   assert.equal(reordered.status, 200);
   assert.deepEqual(reordered.body.roadmap.order, [followUp.id, feature.id]);
-
-  // Turn execution off before restart so the follow-up doesn't launch mid-teardown.
-  const execSettings = reordered.body.state.featureExecution[folder.id];
-  await api(`/api/folders/${folder.id}/execution`, 'PUT', { revision: execSettings.revision, enabled: false });
 
   // 10. Survives restart with PR status, release, outcome, and follow-up linkage intact.
   await restart();
