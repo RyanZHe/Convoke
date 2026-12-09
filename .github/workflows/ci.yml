@@ -137,7 +137,7 @@ jobs:
       - name: Test desktop renderer and API
         run: npm run test:desktop
       # The free GitHub releases are non-commercial, so they keep the CC BY-NC-SA character avatars.
-      # Builds without this flag ship only the first-party built-in pictures (see electron-builder.js).
+      # Builds without this flag ship only the first-party built-in pictures (see electron-builder.cjs).
       - name: Test desktop avatars with character art
         run: npm run test:desktop
         env:

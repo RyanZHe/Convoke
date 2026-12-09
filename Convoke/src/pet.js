@@ -10,7 +10,7 @@ export const DEFAULT_PET_SETTINGS = { enabled: true, size: 'medium', interaction
 
 // Avatar artwork. The built-in profile pictures (public/teammate-pfp.js) are first-party and in every build.
 // The character sprites in public/pet/ are CC BY-NC-SA fan art: only non-commercial builds include them
-// (CONVOKE_AVATAR_ART=characters when packaging; see electron-builder.js). Where they are present,
+// (CONVOKE_AVATAR_ART=characters when packaging; see electron-builder.cjs). Where they are present,
 // CONVOKE_AVATAR_ART=builtin still turns them off.
 export function characterArtIds(spriteIds, env = process.env) {
   return new Set(env.CONVOKE_AVATAR_ART === 'builtin' ? [] : spriteIds);

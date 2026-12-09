@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { buildConfig, NONCOMMERCIAL_ART } from '../electron-builder.js';
+import { readdir, readFile } from 'node:fs/promises';
+import { buildConfig, NONCOMMERCIAL_ART } from '../electron-builder.cjs';
 import { characterArtIds } from '../src/pet.js';
 import { POSES, POSE_PFP } from '../public/pet-mood.js';
 import {
@@ -78,9 +78,22 @@ test('each desktop avatar pose maps to a ring state and a face', () => {
   assert.deepEqual(POSE_PFP.working, ['working', 'active']);
 });
 
+test('no file in the app folder takes the place of an npm script command on Windows', async () => {
+  // npm runs scripts through cmd.exe, which looks in the current folder before PATH and tries each
+  // PATHEXT extension, so electron-builder.js would open in Windows Script Host instead of the CLI.
+  const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const names = (await readdir(new URL('..', import.meta.url))).map(name => name.toLowerCase());
+  const runnable = ['.com', '.exe', '.bat', '.cmd', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.msc'];
+  for (const script of Object.values(pkg.scripts)) {
+    const command = script.trim().split(/\s+/)[0].toLowerCase();
+    const shadow = runnable.map(ext => command + ext).find(name => names.includes(name));
+    assert.equal(shadow, undefined, `${shadow} would run instead of ${command} on Windows`);
+  }
+});
+
 test('packaged builds leave out the non-commercial character art unless a non-commercial build asks for it', async () => {
   const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(pkg.build, undefined, 'electron-builder.js is the only build configuration');
+  assert.equal(pkg.build, undefined, 'electron-builder.cjs is the only build configuration');
   assert.deepEqual(NONCOMMERCIAL_ART, ['public/pet/**']);
   const commercial = buildConfig({});
   assert.ok(commercial.files.includes('!public/pet/**'));

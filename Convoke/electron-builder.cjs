@@ -1,11 +1,15 @@
 // electron-builder configuration (found automatically; package.json has no "build" key).
 //
+// Keep the .cjs extension. On Windows, npm runs scripts through cmd.exe, which looks in the current folder
+// before PATH and treats .js as runnable: a file named electron-builder.js would open in Windows Script Host
+// instead of running electron-builder.
+//
 // The desktop avatar character sprites in public/pet/ are CC BY-NC-SA fan art. Packaged builds leave them
 // out unless CONVOKE_AVATAR_ART=characters is set for a non-commercial build; without them every avatar
 // uses the first-party built-in pictures from public/teammate-pfp.js. See src/pet.js and the README.
-export const NONCOMMERCIAL_ART = ['public/pet/**'];
+const NONCOMMERCIAL_ART = ['public/pet/**'];
 
-export function buildConfig(env = process.env) {
+function buildConfig(env = process.env) {
   const characters = env.CONVOKE_AVATAR_ART === 'characters';
   return {
     appId: 'com.convoke.workspace',
@@ -26,4 +30,6 @@ export function buildConfig(env = process.env) {
   };
 }
 
-export default () => buildConfig();
+module.exports = () => buildConfig();
+module.exports.buildConfig = buildConfig;
+module.exports.NONCOMMERCIAL_ART = NONCOMMERCIAL_ART;
