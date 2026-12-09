@@ -201,10 +201,16 @@ async function openWindow() {
     }
     // Dragging reports no coordinates from the page: the window follows the cursor and its place is saved.
     const dragged = avatarWindows.get('codex');
-    await dragged.webContents.executeJavaScript(`convokeAvatar.dragStart(); convokeAvatar.drag(); convokeAvatar.dragEnd(); new Promise(resolve => setTimeout(resolve, 150))`);
-    const [draggedX, draggedY] = dragged.getPosition();
-    const savedPosition = server.avatars.settings().positions.codex;
-    if (savedPosition?.x !== draggedX || savedPosition?.y !== draggedY) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify(savedPosition));
+    await dragged.webContents.executeJavaScript(`convokeAvatar.dragStart(); convokeAvatar.drag(); convokeAvatar.dragEnd()`);
+    // The drag messages reach this process asynchronously, so wait for the drop to be saved.
+    let windowPosition, savedPosition;
+    for (const deadline = Date.now() + 3000; ;) {
+      windowPosition = dragged.getPosition();
+      savedPosition = server.avatars.settings().positions.codex;
+      if ((savedPosition?.x === windowPosition[0] && savedPosition?.y === windowPosition[1]) || Date.now() > deadline) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (savedPosition?.x !== windowPosition[0] || savedPosition?.y !== windowPosition[1]) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify({ saved: savedPosition, window: windowPosition }));
     const greeting = await dragged.webContents.executeJavaScript(`({ scene: document.body.dataset.scene, text: document.getElementById('bubble').textContent })`);
     if (greeting.scene !== 'wave' || greeting.text !== 'Hello!') throw new Error('Nearby avatars did not greet after dragging: ' + JSON.stringify(greeting));
     // An avatar another agent turned to shows its answer mark and move, even over its own pose.
@@ -1611,7 +1617,8 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (document.getElementById('archiveRoom').textContent !== 'Restore' || !document.querySelector('.compose-area').hidden) throw new Error('Archive did not open read-only');
       document.getElementById('archiveRoom').click();
       await waitFor(() => document.querySelectorAll('#archiveList button').length === 0);
-      if (document.querySelector('.compose-area').hidden) throw new Error('Restore did not enable composer');
+      // A pushed state update can redraw the sidebar before the restore request returns and re-renders the composer.
+      await waitFor(() => !document.querySelector('.compose-area').hidden).catch(() => { throw new Error('Restore did not enable composer'); });
       document.getElementById('deleteRoom').click();
       if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
       document.getElementById('cancelDeleteRoom').click();
