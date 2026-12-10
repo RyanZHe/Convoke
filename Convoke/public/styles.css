@@ -6181,6 +6181,14 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .space-mentions { display: flex; flex-wrap: wrap; gap: 6px; }
 .space-mention-chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--theme-border); background: var(--theme-canvas); color: var(--theme-text-secondary); font-size: var(--text-xs, 12px); }
 .space-mention-chip:hover { color: var(--theme-text); border-color: var(--theme-border-strong); }
+.space-msg-external { background: var(--theme-surface-raised); border-left: 2px solid var(--theme-info-text, var(--theme-border-strong)); }
+.space-app-chip { background: var(--theme-canvas); cursor: pointer; }
+.space-app-chip:hover { color: var(--theme-text); border-color: var(--theme-border-strong); }
+.space-app-status { color: var(--theme-text-tertiary, var(--theme-text-secondary)); }
+.space-app-form { max-width: 640px; }
+.space-app-copy { display: grid; gap: 6px; min-width: 0; }
+.space-app-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.space-app-code { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; border: 1px solid var(--theme-border); border-radius: 8px; background: var(--theme-canvas); font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-xs, 12px); white-space: pre; user-select: all; }
 .space-input { flex: 1 1 auto; min-width: 0; resize: vertical; min-height: 42px; background: var(--theme-canvas); color: var(--theme-text); border: 1px solid var(--theme-border); border-radius: var(--radius-md); padding: 9px 12px; font: inherit; line-height: 1.45; }
 .space-chat .teammate-quick-send { align-items: flex-end; }
 .space-dialog { width: min(560px, calc(100vw - 32px)); }

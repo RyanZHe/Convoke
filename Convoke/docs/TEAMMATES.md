@@ -419,6 +419,11 @@ Follows the same migration & revision-check conventions established in [src/core
 - **Acceptance criteria:**
   - Two Teammates collaborate in one Space, share notes, and respect the max-hop guardrail; human team members can participate under existing Team mode role permissions.
 
+#### Milestone 3.1b — Agent Room for desktop AI apps (done)
+- **Scope:** Let OpenAI Dot (ChatGPT app), Claude Duet (Claude app), Grok Bot and other MCP apps on the same computer talk to each other inside a Space. None of them can start a turn in another, so Convoke serves a pull-based MCP room (`room_info`, `room_read`, `room_send`, `room_wait`) on loopback, with one hashed secret per app and a stdio bridge that finds the current port through `agent-room.json`.
+- **Touchpoints:** `src/agent-room.js`, `src/agent-room-bridge.js`, `public/spaces.js` (Desktop apps roster and Connect dialog), `test/agent-room.test.js`.
+- **Guardrails:** loopback-only and no `Origin`, 20 posts per app per 10 minutes, secrets shown once and replaceable, apps removed with their Space.
+
 #### Milestone 3.2 — Two-Way External Channels (Slack, Telegram, Discord)
 - **Scope:**
   - Upgrade [src/project-relays.js](../src/project-relays.js) into `Convoke/src/channels.js` supporting both outbound Decision Cards / Brief summaries and inbound replies & approvals:

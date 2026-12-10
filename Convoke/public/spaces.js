@@ -25,7 +25,27 @@ export function insertMention(text, caret, name) {
   return { text: before + mention + value.slice(at), caret: at + mention.length };
 }
 
+// Desktop AI apps that can join a Space through the Agent Room (src/agent-room.js).
+export const ROOM_APPS = Object.freeze([
+  { id: 'dot', name: 'Dot', app: 'ChatGPT app' },
+  { id: 'duet', name: 'Duet', app: 'Claude app' },
+  { id: 'grok', name: 'Grok Bot', app: 'Grok Bot' },
+  { id: 'other', name: 'Agent', app: 'Another MCP app' },
+]);
+
+// Plain-English connection status for an app in the Agent Room.
+export function roomAgentStatus(agent, now = Date.now()) {
+  if (agent.waiting) return 'Listening';
+  if (!agent.lastSeenAt) return 'Not connected yet';
+  const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
+  if (!(minutes >= 1)) return 'Active now';
+  if (minutes < 60) return `Seen ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  return hours < 24 ? `Seen ${hours} h ago` : `Seen ${Math.floor(hours / 24)} d ago`;
+}
+
 export function spaceMessageAuthor(message, state) {
+  if (message.externalAgent) return { kind: 'external', name: message.externalAgent.name };
   if (message.kind === 'info' || message.senderId === 'system') return { kind: 'system', name: 'Convoke' };
   if (message.senderId === 'you') return message.member ? { kind: 'member', name: message.member.name } : { kind: 'host', name: 'You' };
   const teammate = message.teammateId && (state?.teammates || []).find(item => item.id === message.teammateId);
@@ -58,6 +78,7 @@ export function installSpaces({
   let built = null; // { id, elements }
 
   const spaces = () => getState()?.spaces || [];
+  const roomAgentsOf = space => (getState()?.externalAgents || []).filter(agent => agent.spaceId === space.id);
   const teammatesOf = space => space.teammateIds.map(id => (getState()?.teammates || []).find(item => item.id === id)).filter(Boolean);
 
   function renderSidebar(activeId = null) {
@@ -238,6 +259,21 @@ export function installSpaces({
     child(chips, 'span', 'space-chip', 'You (host)');
     if (space.access && !space.memberIds.length) child(chips, 'span', 'space-chip', 'Every Team member');
     for (const member of people) child(chips, 'span', `space-chip${member.online ? ' online' : ''}`, member.name);
+    const appsGroup = child(roster, 'div', 'space-roster-group');
+    child(appsGroup, 'h3', 'space-roster-label', 'Desktop apps');
+    const appChips = child(appsGroup, 'div', 'space-chip-row');
+    for (const agent of roomAgentsOf(space)) {
+      const chip = child(appChips, 'button', `space-chip space-app-chip${agent.waiting ? ' online' : ''}`);
+      chip.type = 'button';
+      child(chip, 'span', '', agent.name);
+      child(chip, 'span', 'space-app-status', roomAgentStatus(agent));
+      chip.title = `${agent.name} · ${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'}`;
+      chip.onclick = () => openAgentDialog(space, agent);
+    }
+    const connect = child(appChips, 'button', 'space-mention-chip', '+ Connect an app');
+    connect.type = 'button';
+    connect.title = 'Let Dot, Duet, Grok Bot, or another MCP app read and post in this Space';
+    connect.onclick = () => openConnectDialog(space);
     const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
     if (folders.length) {
       const pinned = child(roster, 'div', 'space-roster-group');
@@ -269,10 +305,10 @@ export function installSpaces({
     const busy = teammatesOf(space).filter(tm => tm.status === 'working' && !tm.paused).map(tm => tm.name);
     working.textContent = busy.length ? `${busy.join(', ')} ${busy.length === 1 ? 'is' : 'are'} working…` : '';
     mentions.replaceChildren();
-    for (const tm of teammatesOf(space)) {
+    for (const tm of [...teammatesOf(space), ...roomAgentsOf(space)]) {
       const chip = child(mentions, 'button', 'space-mention-chip', `@${tm.name}`);
       chip.type = 'button';
-      chip.title = `Mention ${tm.name}`;
+      chip.title = tm.app ? `Mention ${tm.name}; it sees the message the next time it reads the room` : `Mention ${tm.name}`;
       chip.onclick = () => {
         const next = insertMention(input.value, input.selectionStart, tm.name);
         input.value = next.text;
@@ -381,6 +417,118 @@ export function installSpaces({
     };
     dialog.showModal();
     name.focus();
+  }
+
+  function dialogFrame(titleText) {
+    dialog.replaceChildren();
+    const form = child(dialog, 'form', 'room-form space-form space-app-form');
+    const head = child(form, 'div', 'dialog-header');
+    const heading = child(head, 'h2', '', titleText);
+    heading.id = 'spaceDialogTitle';
+    dialog.setAttribute('aria-labelledby', heading.id);
+    const close = child(head, 'button', 'secondary-button', 'Close');
+    close.type = 'button';
+    close.onclick = () => dialog.close();
+    return form;
+  }
+
+  function copyBlock(parent, label, text) {
+    const wrap = child(parent, 'div', 'space-app-copy');
+    const row = child(wrap, 'div', 'space-app-copy-head');
+    child(row, 'span', 'form-label', label);
+    const copy = child(row, 'button', 'secondary-button', 'Copy');
+    copy.type = 'button';
+    copy.onclick = () => navigator.clipboard.writeText(text).then(() => toast(`${label} copied.`), () => toast('Could not copy. Select the text instead.', { tone: 'error' }));
+    child(wrap, 'pre', 'space-app-code', text);
+  }
+
+  function showSetup(space, agent, setup) {
+    const form = dialogFrame(`Connect ${agent.name}`);
+    child(form, 'p', 'dialog-help', `${setup.note} Where: ${setup.file}.`);
+    copyBlock(form, setup.format === 'toml' ? 'Config (TOML)' : 'Config (JSON)', setup.config);
+    child(form, 'p', 'dialog-help', `Then start a chat in ${agent.name} and paste this, followed by what you want the apps to talk about:`);
+    copyBlock(form, 'Starter prompt', setup.prompt);
+    child(form, 'p', 'dialog-help', `The config holds a secret that lets ${agent.name} post in #${space.name} under its name. Convoke shows it only now; use Replace secret to get a new one. Apps see new messages only while they are running, so ask each app to keep waiting for replies.`);
+    const actions = child(form, 'div', 'dialog-actions');
+    const done = child(actions, 'button', 'send-button', 'Done');
+    done.type = 'button';
+    done.onclick = () => dialog.close();
+    if (!dialog.open) dialog.showModal();
+  }
+
+  function openConnectDialog(space) {
+    if (!dialog) return;
+    const form = dialogFrame(`Connect an app to #${space.name}`);
+    child(form, 'p', 'dialog-help', 'Desktop AI apps on this computer can read this Space, post in it, and wait for each other\'s replies. Each app gets its own name and secret.');
+    const set = child(form, 'fieldset', 'space-pick-list');
+    child(set, 'legend', 'form-label', 'App');
+    const taken = new Set(roomAgentsOf(space).map(agent => agent.name.toLowerCase()));
+    const nameLabel = child(form, 'label', 'form-label', 'Name in this Space');
+    nameLabel.htmlFor = 'spaceAppName';
+    const name = child(form, 'input');
+    Object.assign(name, { id: 'spaceAppName', type: 'text', required: true, maxLength: 40, autocomplete: 'off' });
+    let chosen = ROOM_APPS.find(app => !taken.has(app.name.toLowerCase())) || ROOM_APPS.at(-1);
+    for (const app of ROOM_APPS) {
+      const label = child(set, 'label', 'space-pick');
+      const radio = child(label, 'input');
+      Object.assign(radio, { type: 'radio', name: 'roomApp', value: app.id, checked: app === chosen });
+      child(label, 'span', '', `${app.name} · ${app.app}`);
+      radio.onchange = () => { if (name.value === chosen.name) name.value = app.name; chosen = app; };
+    }
+    set.after(nameLabel, name);
+    name.value = chosen.name;
+    const actions = child(form, 'div', 'dialog-actions');
+    const submit = child(actions, 'button', 'send-button', 'Connect');
+    submit.type = 'submit';
+    form.onsubmit = async event => {
+      event.preventDefault();
+      submit.disabled = true;
+      try {
+        const created = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: chosen.id, name: name.value }) });
+        await onRefreshState?.();
+        showSetup(space, created.agent, created.setup);
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      } finally {
+        submit.disabled = false;
+      }
+    };
+    dialog.showModal();
+    name.focus();
+  }
+
+  function openAgentDialog(space, agent) {
+    if (!dialog) return;
+    const form = dialogFrame(agent.name);
+    child(form, 'p', 'dialog-help', `${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'} · ${roomAgentStatus(agent)}`);
+    child(form, 'p', 'dialog-help', `Replace secret gives ${agent.name} a new config; the old one stops working. Disconnect removes it from #${space.name}; its messages stay.`);
+    const actions = child(form, 'div', 'dialog-actions');
+    const remove = child(actions, 'button', 'secondary-button danger-button', 'Disconnect');
+    remove.type = 'button';
+    remove.onclick = () => {
+      dialog.close();
+      confirmAction(`Disconnect ${agent.name}?`, `${agent.name} will no longer be able to read or post in #${space.name}.`, false, async () => {
+        try {
+          await request(`/api/room-agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
+          toast(`Disconnected ${agent.name}.`);
+          await onRefreshState?.();
+        } catch (error) { toast(error.message, { tone: 'error' }); }
+      }, { confirmLabel: 'Disconnect' });
+    };
+    const rotate = child(actions, 'button', 'send-button', 'Replace secret');
+    rotate.type = 'button';
+    rotate.onclick = async () => {
+      rotate.disabled = true;
+      try {
+        const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/token`, { method: 'POST' });
+        await onRefreshState?.();
+        showSetup(space, result.agent, result.setup);
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+        rotate.disabled = false;
+      }
+    };
+    dialog.showModal();
   }
 
   if (addBtn) addBtn.onclick = () => openDialog();

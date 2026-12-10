@@ -90,6 +90,7 @@ import { createTeammateTriggerBus, createTrigger, deleteTrigger, hasTriggerSecre
 import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, teammateMcpServers } from './teammate-mcp.js';
 import { createTeammateBrowserController } from './teammate-browser.js';
 import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
+import { createAgent, createAgentRoom, removeAgent, roomFilePath, rotateAgentToken, setupFor } from './agent-room.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -888,6 +889,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     onEvent: (event, payload) => emitSse(event, payload),
     onStateChange: () => pushState(),
   });
+  // Desktop AI apps (Dot, Duet, Grok Bot) join a Space through a loopback MCP server with their own secret.
+  const agentRoom = createAgentRoom({ store: storage, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
+  const roomFile = storage.filename ? roomFilePath(storage.filename) : null;
+  const roomSetup = (agent, token) => setupFor(agent, token, { roomFile });
   const teammateTriggers = createTeammateTriggerBus({
     store: storage,
     runner: teammateRunner,
@@ -1339,6 +1344,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   const pushState = () => {
     if (opsPushTimer) { clearTimeout(opsPushTimer); opsPushTimer = null; }
     if (sseClients.size) emitSse('state', getState());
+    agentRoom.wake();
     mobile.publish();
     team.publish();
     publishProjectRelays(storage.data, operations);
@@ -1443,7 +1449,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     permissions: PLUGIN_PERMISSIONS,
     examples: EXAMPLE_PLUGINS,
   });
-  const getState = () => ({ ...publicState(), operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
+  const getState = () => ({ ...publicState(), externalAgents: agentRoom.publicState(), operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
   // Each OpenCode provider agent always runs a model from its own provider.
   const openCodeDefaults = runtimes => Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
@@ -1726,6 +1732,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const hostname = new URL(`http://${req.headers.host}`).hostname;
         if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
         return await subagentBroker.handle(req, res, requestPath, readBody);
+      }
+      // Desktop AI apps reach the Agent Room with a per-app bearer secret through the stdio bridge.
+      if (agentRoom.matches(requestPath)) {
+        const hostname = new URL(`http://${req.headers.host}`).hostname;
+        if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
+        return await agentRoom.handle(req, res, readBody);
       }
       if (todoBroker.matches(requestPath)) {
         const hostname = new URL(`http://${req.headers.host}`).hostname;
@@ -2251,6 +2263,38 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, [400, 404, 409, 413].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
+      const roomAgentsMatch = req.method === 'POST' && pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents$/);
+      if (roomAgentsMatch) {
+        try {
+          const { agent, token } = createAgent(storage.data, roomAgentsMatch[1], await readBody(req));
+          storage.save();
+          pushState();
+          return respond(res, 201, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup: roomSetup(agent, token), state: getState() });
+        } catch (error) {
+          return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token)?$/);
+      if (roomAgentMatch) {
+        try {
+          const [, agentId, tokenPath] = roomAgentMatch;
+          if (tokenPath && req.method === 'POST') {
+            const { agent, token } = rotateAgentToken(storage.data, agentId);
+            storage.save();
+            pushState();
+            return respond(res, 200, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup: roomSetup(agent, token), state: getState() });
+          }
+          if (!tokenPath && req.method === 'DELETE') {
+            removeAgent(storage.data, agentId);
+            storage.save();
+            pushState();
+            return respond(res, 200, { deleted: agentId, state: getState() });
+          }
+          return respond(res, 405, { error: 'Method not allowed' });
+        } catch (error) {
+          return respond(res, error.status === 404 ? 404 : 400, { error: error.message });
+        }
+      }
       const spaceMatch = pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})(?:\/(notes|messages))?$/);
       if (spaceMatch) {
         const [, spaceId, sub] = spaceMatch;
@@ -2268,6 +2312,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
           if (!sub && req.method === 'DELETE') {
             deleteSpace(storage.data, spaceRoot, spaceId);
+            storage.data.externalAgents = (storage.data.externalAgents || []).filter(agent => agent.spaceId !== spaceId);
             storage.save();
             pushState();
             return respond(res, 200, { deleted: spaceId, state: getState() });
@@ -4220,6 +4265,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.on('avatars-changed', () => { avatarSettingsRevision++; });
   let scheduleTimer;
   server.once('listening', () => {
+    const address = server.address();
+    if (roomFile && address && typeof address === 'object') {
+      try { agentRoom.writeDiscovery(roomFile, `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}`); }
+      catch (error) { console.warn('Could not write the Agent Room address:', error.message); }
+    }
     if (accessToken) void team.resume();
     for (const room of storage.data.conversations) {
       if (room.goal?.inFlight && room.goal.status === 'active') {
@@ -4275,8 +4325,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.teammateTriggers = teammateTriggers;
   server.teammateBrowser = teammateBrowser;
   server.channels = channels;
-  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
-  server.once('close', () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.once('close', () => { if (roomFile) agentRoom.removeDiscovery(roomFile); channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
