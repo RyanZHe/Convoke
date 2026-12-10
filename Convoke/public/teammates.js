@@ -5,16 +5,8 @@ import { PFP_PRESETS, agentPfpPreset, createPfp } from './teammate-pfp.js';
 import { renderDecisionCard, runtimeHostText } from './brief.js';
 import { renderTeammateComputer } from './teammate-computer.js';
 import {
-  TEAMMATE_TEMPLATES, deriveTeammateSummary, findTeammateTemplate, folderRepoPath, uniqueTeammateName,
+  TEAMMATE_TEMPLATES, deriveTeammateSummary, findTeammateTemplate, folderRepoPath, scheduleTrigger, uniqueTeammateName,
 } from './teammate-templates.js';
-
-const SCHEDULE_PRESETS = Object.freeze({
-  manual: { label: 'Manual only', trigger: { kind: 'manual' } },
-  'weekday-morning': { label: 'Weekday mornings (8:30 AM)', trigger: { kind: 'cron', expr: '30 8 * * 1-5', timezone: 'local' } },
-  daily: { label: 'Daily (9:00 AM)', trigger: { kind: 'cron', expr: '0 9 * * *', timezone: 'local' } },
-  hourly: { label: 'Every hour', trigger: { kind: 'interval', everyMinutes: 60 } },
-  custom: { label: 'Custom cron expression', trigger: null },
-});
 
 function pfpImageUrl(tm) {
   if (!tm?.pfp || tm.pfp.kind !== 'custom' || !tm.pfp.customAsset) return null;
@@ -104,6 +96,7 @@ export function installTeammates({
   const PROVIDER_KEY = 'convoke.teammateProvider';
   const AUTO_PRESET = '';
   let appliedTemplate = null; // values the last template filled in, so a new pick replaces only those
+  let draftRef = null; // the chat draft this dialog finishes, if it was opened from one
   const $d = id => dialog?.querySelector(`#${id}`);
 
   function rememberedProvider() {
@@ -182,6 +175,7 @@ export function installTeammates({
     if (!form) return;
     form.reset();
     appliedTemplate = null;
+    draftRef = prefill.draftRef || null;
 
     const nameEl = $d('tmCreateName');
     const summaryEl = $d('tmCreateSummary');
@@ -198,7 +192,7 @@ export function installTeammates({
     const browseBtn = $d('tmCreateBrowseRepo');
 
     if (more) more.open = false;
-    if (cronEl) cronEl.value = '30 8 * * 1-5';
+    if (cronEl) cronEl.value = prefill.cron || '30 8 * * 1-5';
     if (repoEl) { repoEl.value = prefill.repoPath || ''; repoEl.dataset.auto = 'false'; }
 
     // Populate folders & providers dynamically
@@ -237,7 +231,8 @@ export function installTeammates({
     fillProviders(providerEl, false);
     fillProviders(observeEl, true);
     const lastProvider = rememberedProvider();
-    if (providerEl && lastProvider && runtimes.some(rt => rt.id === lastProvider)) providerEl.value = lastProvider;
+    const wantedProvider = prefill.runtimeId || lastProvider;
+    if (providerEl && wantedProvider && runtimes.some(rt => rt.id === wantedProvider)) providerEl.value = wantedProvider;
 
     if (presetEl) {
       presetEl.replaceChildren();
@@ -325,9 +320,7 @@ export function installTeammates({
         return;
       }
 
-      const trigger = scheduleKey === 'custom'
-        ? { kind: 'cron', expr: customCron, timezone: 'local' }
-        : (SCHEDULE_PRESETS[scheduleKey]?.trigger || { kind: 'manual' });
+      const trigger = scheduleTrigger(scheduleKey, customCron);
 
       const stepOverrides = observeRuntimeId ? { observe: observeRuntimeId, draft: defaultRuntimeId } : {};
       const created = await request('/api/teammates', {
@@ -357,6 +350,14 @@ export function installTeammates({
         }
       }
 
+      if (draftRef && created?.teammate?.id) {
+        const ref = draftRef;
+        await request(`/api/conversations/${encodeURIComponent(ref.conversationId)}/messages/${encodeURIComponent(ref.messageId)}/teammate-draft`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'link', teammateId: created.teammate.id }),
+        }).catch(() => { /* the teammate exists; the chat card just keeps showing the draft */ });
+      }
+      draftRef = null;
       dialog.close();
       toast(`Created teammate ${created.teammate.name}.`);
       await onRefreshState?.();

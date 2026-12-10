@@ -96,6 +96,32 @@ const COMMAND_DEFS = [
     tokens: [{ kind: 'command', text: '/research' }],
   },
   {
+    alias: '/teammate',
+    label: '/teammate',
+    placeholder: '<what it should do>',
+    hint: 'Describe a background teammate and get a draft to create',
+    icon: 'user-plus',
+    tone: 'accent',
+    appendSpace: true,
+    runnableBare: true,
+    section: 'Slash commands',
+    tokens: [{ kind: 'command', text: '/teammate' }],
+  },
+  {
+    alias: '/bot',
+    label: '/bot',
+    placeholder: '<what it should do>',
+    hint: 'Same as /teammate',
+    // Listed only once typed, so the bare "/" menu does not show the same command twice.
+    typedOnly: true,
+    icon: 'user-plus',
+    tone: 'accent',
+    appendSpace: true,
+    runnableBare: true,
+    section: 'Slash commands',
+    tokens: [{ kind: 'command', text: '/bot' }],
+  },
+  {
     alias: '/research setup',
     label: '/research setup',
     hint: 'Configure benchmark, metric, checks, and budget',
@@ -268,7 +294,7 @@ export function parseSlashCommand(text) {
   const source = String(text ?? '');
   const lead = source.match(/^\s*/)[0].length;
   const trimmed = source.slice(lead);
-  const head = /^(\/(?:goal|loop|research))(?=\s|$)/i.exec(trimmed);
+  const head = /^(\/(?:goal|loop|research|teammate|bot))(?=\s|$)/i.exec(trimmed);
   if (!head) return null;
 
   const command = head[1].toLowerCase();
@@ -375,6 +401,19 @@ export function parseSlashCommand(text) {
       warning: null,
       instant: false,
       readyToRun: Boolean(rest.trim()),
+    };
+  }
+
+  if (command === '/teammate' || command === '/bot') {
+    return {
+      command: '/teammate',
+      tokens: [{ kind: 'command', text: command }],
+      prefixLength: rest ? lead + cursor : source.length,
+      body: rest,
+      summary: rest ? 'Draft a background teammate from this description' : 'Open the New teammate dialog',
+      warning: null,
+      instant: !rest,
+      readyToRun: true,
     };
   }
 
@@ -585,7 +624,7 @@ export function commandCandidates(text, { reviewers } = {}) {
   if (/^\/[a-z-]*(?: [a-z-]*)?$/i.test(raw)) {
     const hasSpace = lower.includes(' ');
     return COMMAND_DEFS
-      .filter(def => def.alias.startsWith(lower) && def.alias.includes(' ') === hasSpace)
+      .filter(def => def.alias.startsWith(lower) && def.alias.includes(' ') === hasSpace && (!def.typedOnly || lower.length > 1))
       .map(def => ({ ...def }));
   }
 
@@ -734,6 +773,12 @@ const ICON_PATHS = {
     ['path', { d: 'M16 2v4M8 2v4M3 10h18' }],
     ['path', { d: 'm10 14 4 4m0-4-4 4' }],
   ],
+  'user-plus': [
+    ['path', { d: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2' }],
+    ['circle', { cx: '9', cy: '7', r: '4' }],
+    ['line', { x1: '19', y1: '8', x2: '19', y2: '14' }],
+    ['line', { x1: '22', y1: '11', x2: '16', y2: '11' }],
+  ],
   flask: [
     ['path', { d: 'M10 2v7.31' }],
     ['path', { d: 'M14 9.3V1.99' }],
@@ -808,7 +853,7 @@ export function renderCommandTokens(parent, input, { showIcons = true, placehold
       const pill = document.createElement('span');
       pill.className = 'cmd-pill command-name-token';
       if (showIcons) {
-        const iconName = token.text === '/loop' ? 'repeat' : token.text === '/research' ? 'flask' : 'target';
+        const iconName = token.text === '/loop' ? 'repeat' : token.text === '/research' ? 'flask' : /^\/(?:teammate|bot)$/.test(token.text) ? 'user-plus' : 'target';
         const icon = createSvgIcon(iconName);
         if (icon) pill.append(icon);
       }

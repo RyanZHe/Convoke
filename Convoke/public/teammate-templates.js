@@ -1,6 +1,25 @@
 // Ready-made teammate roles for the New teammate dialog. Picking one fills the
 // name, role and ongoing instruction so creating a teammate takes one click.
-// Pure data and helpers only, so the server tests can import it.
+// Pure data and helpers only, so the server can import it too.
+
+export const SCHEDULE_PRESETS = Object.freeze({
+  manual: { label: 'Only when I ask', trigger: { kind: 'manual' } },
+  'weekday-morning': { label: 'Weekday mornings (8:30 AM)', trigger: { kind: 'cron', expr: '30 8 * * 1-5', timezone: 'local' } },
+  daily: { label: 'Daily (9:00 AM)', trigger: { kind: 'cron', expr: '0 9 * * *', timezone: 'local' } },
+  hourly: { label: 'Every hour', trigger: { kind: 'interval', everyMinutes: 60 } },
+  custom: { label: 'Custom cron expression', trigger: null },
+});
+
+// The trigger a schedule choice stands for: a preset key, or 'custom' with a cron expression.
+export function scheduleTrigger(schedule, cron = '') {
+  if (schedule === 'custom') return { kind: 'cron', expr: String(cron || '').trim(), timezone: 'local' };
+  return SCHEDULE_PRESETS[schedule]?.trigger || { kind: 'manual' };
+}
+
+export function scheduleLabel(schedule, cron = '') {
+  if (schedule === 'custom') return `Cron: ${String(cron || '').trim()}`;
+  return SCHEDULE_PRESETS[schedule]?.label || SCHEDULE_PRESETS.manual.label;
+}
 
 export const TEAMMATE_TEMPLATES = Object.freeze([
   Object.freeze({

@@ -38,6 +38,7 @@ import { normalizeNotificationPrefs, deriveAttentionItems, detectCompletedRuns, 
 import { renderResearchStrip, renderResearchInspector } from './research-panel.js';
 import { installBrief } from './brief.js';
 import { installTeammates, parseTeammateHash } from './teammates.js';
+import { renderTeammateDraftCard, teammateDraftPrefill } from './teammate-draft-card.js';
 import { installMultiRepo } from './multi-repo.js';
 import { installSpaces, parseSpaceHash } from './spaces.js';
 import { installChannelsSettings } from './channels-settings.js';
@@ -3251,6 +3252,26 @@ function renderMessages({ preserveScroll = true } = {}) {
         const bodyEl = child(bubble, 'div', 'chat-command-body');
         bodyEl.append(enhanceRichContent(renderMarkdown(parsedCommand.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
       }
+    } else if (msg.kind === 'teammate-draft' && msg.teammateDraft && bubble) {
+      bubble.classList.add('has-teammate-draft');
+      renderTeammateDraftCard(bubble, msg, {
+        child,
+        runtimeName: id => chatRuntimeNames[id] || id,
+        teammateName: id => state.teammates?.find(tm => tm.id === id)?.name || null,
+        disabled: Boolean(currentRoom.archivedAt),
+        onCreate: createTeammateFromDraft,
+        onEdit: draftMsg => teammatesController.openCreateModal(teammateDraftPrefill(draftMsg.teammateDraft, { conversationId: draftMsg.conversationId, messageId: draftMsg.id })),
+        onRefine: () => {
+          const input = $('draft');
+          if (currentMode !== 'ask') { currentMode = 'ask'; renderModes(); renderInspector(); }
+          input.value = '/teammate ';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+          input.focus();
+          input.setSelectionRange(input.value.length, input.value.length);
+        },
+        onDismiss: draftMsg => settleTeammateDraft(draftMsg, 'dismiss'),
+        onOpen: draftMsg => openTeammateView(draftMsg.teammateDraft.teammateId),
+      });
     } else if (msg.body) {
       bubble?.append(enhanceRichContent(renderMarkdown(msg.body, { conversationId: currentRoomId, project: currentRoom.project }), { key: msg.id, onPreview: openArtifact }));
     }
@@ -5303,6 +5324,12 @@ $('composerForm').addEventListener('submit', async event => {
   const selected = room();
   if ((!body && !attachments) || !selected || selected.archivedAt || (currentMode === 'discuss' && discussionSaves.has(selected.id))) return;
   const replyToMessageId = currentMode === 'discuss' ? composerReplyTo.get(selected.id)?.id : undefined;
+  // A bare /teammate (or /bot) opens the dialog for this chat's folder and repository; with a description it drafts one in chat.
+  if (currentMode === 'ask' && !attachments && /^\/(?:teammate|bot)$/i.test(body)) {
+    if ($('draft').value.trim() === typed) { $('draft').value = ''; saveDraft(); growComposer(); }
+    teammatesController.openCreateModal({ folderId: selected.draft ? null : selected.folderId || null, repoPath: selected.draft ? '' : selected.project?.path || '' });
+    return;
+  }
   if (currentMode === 'ask' && !selected.draft && !attachments && /^\/goal(?:\s+(?:pause|resume|clear))?$/i.test(body)) {
     if (freeOnlyEnabled() && /^\/goal\s+resume$/i.test(body) && selected.goal && !selected.goal.options?.freeOnly) {
       toast('This goal uses its original model settings. Choose Auto to resume it.');
@@ -5407,9 +5434,10 @@ $('composerForm').addEventListener('submit', async event => {
   const conversationId = room().id;
   if (autoFailover) rememberAutoRoute(conversationId, routed);
   $('draft').value = ''; setComposerFiles([]); setComposerQuotes([]); clearReplyTarget(conversationId);
-  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId), autoFailover });
+  await runPromptRequest(conversationId, `/api/conversations/${conversationId}/messages`, payload, { working, label: runLabelFor(mode, working, room(), runtimeId, body), autoFailover });
 });
-function runLabelFor(mode, working, targetRoom, runtimeId) {
+function runLabelFor(mode, working, targetRoom, runtimeId, body = '') {
+  if (mode === 'ask' && /^\/(?:teammate|bot)\s/i.test(String(body).trim())) return 'Drafting a teammate…';
   const activeRuntime = runtimeId === 'auto' ? resolvedRuntime()?.id : runtimeId;
   if (working) return `${chatRuntimeNames[activeRuntime] || 'A local agent'} is starting in ${projectName(targetRoom?.project)}…`;
   if (mode === 'fusion') return 'Comparing local agents and synthesizing…';
@@ -6643,6 +6671,34 @@ $('taskAgentPolicySelector')?.addEventListener('change', async event => {
     syncTaskAgentPolicyUI();
   }
 });
+
+async function createTeammateFromDraft(message, button) {
+  if (button) button.disabled = true;
+  try {
+    const created = await request(`/api/conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/teammate-draft`, {
+      method: 'POST',
+      body: JSON.stringify({ action: 'create' }),
+    });
+    render();
+    const teammate = created.teammate;
+    toast(`Created teammate ${teammate.name}.`, { actionLabel: 'Open', onAction: () => openTeammateView(teammate.id) });
+  } catch (error) {
+    if (button) button.disabled = false;
+    toast(error.message, { tone: 'error' });
+  }
+}
+
+async function settleTeammateDraft(message, action) {
+  try {
+    await request(`/api/conversations/${encodeURIComponent(message.conversationId)}/messages/${encodeURIComponent(message.id)}/teammate-draft`, {
+      method: 'POST',
+      body: JSON.stringify({ action }),
+    });
+    render();
+  } catch (error) {
+    toast(error.message, { tone: 'error' });
+  }
+}
 
 async function decideMessageTodoUpdate(message, updateId, decision) {
   try {

@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { Store, VALID_MODES, MAX_MESSAGE_CHARS, newConversation, newFolder, setConversationFolder, deleteFolder, fileUnderRepoFolder, addMessage, branchConversation, titleFromMessage } from './core.js';
 import { buildAgentMessages, buildProjectMessages, conversationContext, RICH_FORMATTING } from './providers.js';
 import { activeMessages, responseVersions, withResponseVersions } from '../public/response-versions.js';
+import { TEAMMATE_COMMAND, createTeammateFromDraft, draftTeammateFromChat, pendingTeammateDraft, settleTeammateDraft, teammateCommandArgument, teammateDraftBody } from './teammate-chat.js';
 import { normalizeAttentionInbox } from '../public/attention-inbox.js';
 import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEfforts, selectChatRuntime, createLocalRunner, readClaudeDefaultModel } from './local-agents.js';
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable, topProviders } from './synthesis-models.js';
@@ -147,6 +148,7 @@ allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=u
 allowedAssets.set('/brief.js', ['brief.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammates.js', ['teammates.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-templates.js', ['teammate-templates.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/teammate-draft-card.js', ['teammate-draft-card.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/channels-settings.js', ['channels-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);
@@ -3336,6 +3338,32 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         return respond(res, 200, { todoUpdates: result.updates, state: getState() });
       }
+      // A teammate draft from chat: create it as drafted, link a teammate finished in the dialog, or dismiss it.
+      const chatTeammateDraftMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/messages\/([\w-]+)\/teammate-draft$/);
+      if (chatTeammateDraftMatch && req.method === 'POST') {
+        const room = getRoom(storage, chatTeammateDraftMatch[1]);
+        const message = storage.data.messages.find(item => item.id === chatTeammateDraftMatch[2] && item.conversationId === room.id);
+        if (!message) return respond(res, 404, { error: 'Message not found' });
+        if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before using its teammate draft.' });
+        const { action, teammateId } = await readBody(req);
+        try {
+          if (action === 'create') {
+            const created = createTeammateFromDraft(storage.data, teammateRoot, message);
+            storage.save();
+            emitSse('teammate:state', { teammate: created.teammate });
+            emitSse('brief:updated', { reason: 'teammate_created', teammateId: created.teammate.id });
+            pushState();
+            return respond(res, 201, { ...created, state: getState() });
+          }
+          settleTeammateDraft(storage.data, message, { action, teammateId });
+          storage.save();
+          pushState();
+          return respond(res, 200, { teammateDraft: message.teammateDraft, state: getState() });
+        } catch (error) {
+          const status = [400, 404, 409].includes(error.status) ? error.status : 400;
+          return respond(res, status, { error: error.message });
+        }
+      }
       const sessionMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/sessions$/);
       if (sessionMatch && req.method === 'DELETE') {
         const room = getRoom(storage, sessionMatch[1]);
@@ -4084,6 +4112,59 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           saveReply(storage, room.id, 'system', status, 'info');
           pushState();
           return respond(res, 200, { state: publicState() });
+        }
+        // "/teammate <description>" (or /bot) drafts a teammate from the chat; a later one changes the pending draft.
+        if ((match || retryPrompt) && mode === 'ask' && typeof body === 'string' && TEAMMATE_COMMAND.test(body.trim())) {
+          if (editingPrompt) throw new Error('Send a new /teammate message to change the draft.');
+          if (attachments.length || reviewTree) throw new Error('Describe the teammate in text.');
+          if (runningRooms.has(room.id)) return respond(res, 409, { error: 'This conversation already has a running reply. Wait for it to finish.' });
+          const description = teammateCommandArgument(body);
+          const turn = retryPrompt || addMessage(storage.data, room.id, 'you', body, 'message', { mode, requestOptions: { ...costPolicy, mode, runtimeId, model, effort, webSearch: false } });
+          if (!description) {
+            saveReply(storage, room.id, 'system', 'Describe the teammate after /teammate, for example: `/teammate check CI every hour and explain failures`. Send /teammate again to change the draft.', 'info', { replyToId: turn.id });
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          }
+          if (retryPrompt) {
+            for (const message of storage.data.messages) {
+              if (message.conversationId === room.id && message.replyToId === turn.id && message.teammateDraft?.status === 'draft') message.teammateDraft.status = 'replaced';
+            }
+          }
+          if (room.autoTitle && room.title === 'New chat') room.title = titleFromMessage(description);
+          const previous = pendingTeammateDraft(storage.data.messages, room.id);
+          storage.save();
+          const controller = new AbortController();
+          if (!backgroundRuntime) res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+          const operation = { conversationId: room.id, replyToId: turn.id, mode, agents: [] };
+          runningRooms.add(room.id);
+          runControllers.set(room.id, controller);
+          operations.set(room.id, operation);
+          pushState();
+          try {
+            const { draft, revises } = await draftTeammateFromChat({
+              store: storage, room, description, previous: previous?.teammateDraft,
+              history: activeMessages(storage.data.messages.filter(message => message.conversationId === room.id)),
+              runtimeId, freeModel: costPolicy.freeOnly ? model : undefined,
+              detectRuntimesImpl, runLocalAgent: trackedRun, env, signal: controller.signal,
+              onRuntime: runtime => {
+                operation.agents.push({ runtimeId: runtime.id, runtimeName: runtime.name, replyToId: turn.id, phase: 'answer', model: null, requestedModel: runtime.model || null, approvals: [] });
+                pushOperationsNow();
+              },
+            });
+            if (revises) previous.teammateDraft.status = 'replaced';
+            saveReply(storage, room.id, 'system', teammateDraftBody(draft), 'teammate-draft', { replyToId: turn.id, teammateDraft: draft, ...(revises ? { revisesMessageId: previous.id } : {}) });
+            pushState();
+            return respond(res, 200, { state: publicState() });
+          } catch (error) {
+            saveReply(storage, room.id, 'system', `Operation not completed: ${error.message}`, 'error', { replyToId: turn.id });
+            pushState();
+            return respond(res, 424, { error: error.message, state: publicState() });
+          } finally {
+            runningRooms.delete(room.id);
+            runControllers.delete(room.id);
+            operations.delete(room.id);
+            pushOperationsNow();
+          }
         }
         if (runningRooms.has(room.id)) {
           // A message sent into a running discussion joins it: the agents read it on their next turn,

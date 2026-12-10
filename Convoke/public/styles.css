@@ -6247,3 +6247,25 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .tm-repo-row input { flex: 1; }
 .tm-repo-row button { flex: none; padding: 6px 10px; }
 .tm-create-help { margin-top: 14px; font-size: var(--text-sm); }
+.tm-create-help code { font-family: var(--font-mono); font-size: 0.95em; padding: 0 4px; border-radius: var(--radius-sm, 4px); background: var(--theme-surface-raised); }
+
+/* A teammate drafted in chat with /teammate: the card that replaces the reply bubble's text. */
+.bubble.has-teammate-draft { padding: 0; background: transparent; border: 0; }
+.tm-draft-card { display: flex; flex-direction: column; gap: 8px; max-width: 560px; padding: 16px; border: 1px solid var(--theme-accent-border); border-radius: var(--radius-lg); background: var(--theme-surface-card); }
+.tm-draft-card:not(.is-draft) { border-color: var(--theme-border); }
+.tm-draft-card.is-dismissed, .tm-draft-card.is-replaced { opacity: 0.72; }
+.tm-draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.tm-draft-eyebrow { font-size: var(--text-xs, 12px); font-weight: 600; letter-spacing: 0.02em; text-transform: uppercase; color: var(--theme-text-muted); }
+.tm-draft-status { font-size: var(--text-xs, 12px); padding: 1px 8px; border-radius: var(--radius-full); border: 1px solid var(--theme-border); color: var(--theme-text-secondary); }
+.tm-draft-status.is-draft { border-color: var(--theme-accent-border); background: var(--theme-accent-surface); color: var(--theme-accent-text); }
+.tm-draft-status.is-created { border-color: var(--theme-success-border); background: var(--theme-success-surface); color: var(--theme-success-text); }
+.tm-draft-name { margin: 0; font-size: var(--text-lg); font-weight: 600; }
+.tm-draft-summary { margin: 0; color: var(--theme-text-secondary); line-height: 1.5; }
+.tm-draft-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; margin: 4px 0 0; }
+.tm-draft-fact { min-width: 0; }
+.tm-draft-fact dt { font-size: var(--text-xs, 12px); color: var(--theme-text-muted); }
+.tm-draft-fact dd { margin: 2px 0 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.tm-draft-instruction summary { cursor: pointer; font-size: var(--text-sm); font-weight: 600; color: var(--theme-text-secondary); }
+.tm-draft-instruction-text { margin: 6px 0 0; padding: 10px 12px; border-radius: var(--radius-md); background: var(--theme-surface); white-space: pre-wrap; line-height: 1.55; font-size: var(--text-sm); }
+.tm-draft-note { margin: 0; font-size: var(--text-sm); color: var(--theme-text-muted); font-style: italic; }
+.tm-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }

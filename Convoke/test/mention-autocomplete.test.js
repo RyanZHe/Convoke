@@ -154,7 +154,9 @@ test('the server serves the mention autocomplete module for the browser', async 
 
 test('slash commands filter by command, subcommand, and option values while leaving task text alone', () => {
   const options = (text, opts) => commandCandidates(text, opts).map(item => item.alias);
-  assert.deepEqual(options('/'), ['/goal', '/loop', '/research']);
+  assert.deepEqual(options('/'), ['/goal', '/loop', '/research', '/teammate']);
+  assert.deepEqual(options('/b'), ['/bot'], '/bot is listed once typed');
+  assert.deepEqual(options('/teammate watch CI'), []);
   assert.deepEqual(options('/GO'), ['/goal']);
   assert.deepEqual(options('/re'), ['/research']);
   assert.deepEqual(options('/research p'), ['/research pause']);
@@ -335,12 +337,12 @@ test('installMentionAutocomplete navigates command options cleanly across header
       return ev;
     };
 
-    // Typing "/" opens menu with header + 3 options
+    // Typing "/" opens menu with header + 4 options
     type('/');
     assert.equal(controller.isOpen(), true);
     assert.equal(menu.classList.contains('is-command-menu'), true);
     assert.equal(menu.querySelectorAll('.command-menu-header').length, 1);
-    assert.equal(menu.querySelectorAll('.mention-option').length, 3);
+    assert.equal(menu.querySelectorAll('.mention-option').length, 4);
     assert.equal(textarea.getAttribute('aria-activedescendant'), 'composer-option-0');
 
     // ArrowDown moves to /loop (header is not counted as an option)

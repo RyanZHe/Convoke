@@ -82,4 +82,5 @@ test('the New teammate dialog has every field the script looks up, and the serve
   assert.ok(ids.length > 10);
   for (const id of new Set(ids)) assert.match(html, new RegExp(`id="${id}"`), `index.html is missing #${id}`);
   assert.match(server, /allowedAssets\.set\('\/teammate-templates\.js'/);
+  assert.match(server, /allowedAssets\.set\('\/teammate-draft-card\.js'/);
 });
