@@ -2,6 +2,7 @@
 // interrupted runs, overnight quiet digests, Attention Inbox items, and ready Feature Proposals.
 
 import { agentPfpPreset, createPfp } from './teammate-pfp.js';
+import { TEAMMATE_TEMPLATES } from './teammate-templates.js';
 
 function teammatePfpImage(tm) {
   if (!tm?.pfp || tm.pfp.kind !== 'custom' || !tm.pfp.customAsset) return null;
@@ -461,16 +462,17 @@ export function installBrief({
     if (!teammates.length && !actionableTotal) {
       const empty = child(body, 'section', 'brief-empty-card');
       child(empty, 'h3', '', 'Start with a persistent teammate');
-      child(empty, 'p', '', 'Create a teammate like Release Scout with a recurring schedule. It observes quietly in the background, writes drafts locally, remembers rules in RULES.md, and pauses with an exact Decision Card before any external action.');
+      child(empty, 'p', '', 'Pick a role to start. A teammate works quietly in the background on a schedule, writes drafts locally, remembers rules in RULES.md, and pauses with an exact Decision Card before any external action.');
       const cta = child(empty, 'div', 'brief-empty-actions');
-      const scoutBtn = child(cta, 'button', 'send-button', 'Create Release Scout');
-      scoutBtn.type = 'button';
-      scoutBtn.onclick = () => onNewTeammate?.({
-        name: 'Release Scout',
-        summary: 'Tracks user-visible changes and drafts release notes.',
-        instruction: 'Check commits since the last reported checkpoint. Draft user-visible release notes. Stay quiet if nothing user-visible changed.',
-        schedulePreset: 'weekday-morning',
+      TEAMMATE_TEMPLATES.slice(0, 3).forEach((template, index) => {
+        const btn = child(cta, 'button', index === 0 ? 'send-button' : 'secondary-button', template.label);
+        btn.type = 'button';
+        btn.title = template.summary;
+        btn.onclick = () => onNewTeammate?.({ template: template.key });
       });
+      const otherBtn = child(cta, 'button', 'secondary-button', 'Other role…');
+      otherBtn.type = 'button';
+      otherBtn.onclick = () => onNewTeammate?.();
     }
   }
 

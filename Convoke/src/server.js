@@ -146,6 +146,7 @@ allowedAssets.set('/teammate-pfp.js', ['teammate-pfp.js', 'text/javascript; char
 allowedAssets.set('/teammate-pfp.css', ['teammate-pfp.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/brief.js', ['brief.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammates.js', ['teammates.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/teammate-templates.js', ['teammate-templates.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/channels-settings.js', ['channels-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);

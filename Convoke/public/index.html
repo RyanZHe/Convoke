@@ -870,29 +870,21 @@
     </form>
   </dialog>
   <dialog id="teammateDialog" aria-labelledby="teammateDialogTitle">
-    <form id="teammateCreateForm" class="room-form">
+    <form id="teammateCreateForm" class="room-form teammate-create-form">
       <div class="dialog-header"><h2 id="teammateDialogTitle">New teammate</h2><button type="button" class="secondary-button" id="tmCreateCancel">Cancel</button></div>
+      <p class="form-label" id="tmTemplateLabel">Start from a role</p>
+      <div id="tmCreateTemplates" class="tm-template-list" role="group" aria-labelledby="tmTemplateLabel"></div>
       <label class="form-label" for="tmCreateName">Name</label>
       <input id="tmCreateName" type="text" required maxlength="80" placeholder="Release Scout" autocomplete="off" />
-      <label class="form-label" for="tmCreateSummary">Role / summary</label>
-      <input id="tmCreateSummary" type="text" maxlength="240" placeholder="Tracks user-visible changes and drafts release notes." />
-      <label class="form-label" for="tmCreateInstruction">Ongoing instruction</label>
-      <textarea id="tmCreateInstruction" rows="3" maxlength="12000" placeholder="Check commits since last reported tag. Draft user-visible release notes. Stay quiet if nothing changed."></textarea>
+      <label class="form-label" for="tmCreateInstruction">What should it do? <span class="field-optional">(optional)</span></label>
+      <textarea id="tmCreateInstruction" rows="4" maxlength="12000" placeholder="Check commits since last reported tag. Draft user-visible release notes. Stay quiet if nothing changed."></textarea>
       <div class="settings-editor-row">
-        <label class="form-label" for="tmCreateFolder">Project folder
-          <select id="tmCreateFolder"><option value="">No folder</option></select>
-        </label>
-        <label class="form-label" for="tmCreateRepo">Repository path (optional)
-          <input id="tmCreateRepo" type="text" maxlength="500" placeholder="C:/path/to/repo" autocomplete="off" />
-        </label>
-      </div>
-      <div class="settings-editor-row">
-        <label class="form-label" for="tmCreateSchedule">Schedule
+        <label class="form-label" for="tmCreateSchedule">How often
           <select id="tmCreateSchedule">
             <option value="weekday-morning">Weekday mornings (8:30 AM)</option>
             <option value="daily">Daily (9:00 AM)</option>
             <option value="hourly">Every hour</option>
-            <option value="manual">Manual only</option>
+            <option value="manual">Only when I ask</option>
             <option value="custom">Custom cron</option>
           </select>
         </label>
@@ -900,23 +892,41 @@
           <input id="tmCreateCron" type="text" maxlength="120" placeholder="30 8 * * 1-5" />
         </label>
       </div>
-      <div class="settings-editor-row">
-        <label class="form-label" for="tmCreateProvider">Default provider
-          <select id="tmCreateProvider"></select>
-        </label>
-        <label class="form-label" for="tmCreateObserveProvider">Observe step provider (optional)
-          <select id="tmCreateObserveProvider"><option value="">Same as default</option></select>
-        </label>
-      </div>
-      <div class="settings-editor-row">
-        <label class="form-label" for="tmCreatePreset">Avatar face
-          <select id="tmCreatePreset"></select>
-        </label>
-        <label class="form-label" for="tmCreatePhoto">Custom photo (optional)
-          <input id="tmCreatePhoto" type="file" accept="image/png,image/jpeg,image/webp" />
-        </label>
-      </div>
-      <p class="dialog-help">Tier 1 reads and Tier 2 local drafts run automatically. Tier 3 external actions always pause in Today’s Brief for your approval.</p>
+      <details id="tmCreateMore" class="research-advanced tm-create-more">
+        <summary>More options <span id="tmCreateMoreHint" class="field-optional">role, project, provider, avatar</span></summary>
+        <div class="research-advanced-body">
+          <label class="form-label" for="tmCreateSummary">Role <span class="field-optional">(optional · taken from the instruction if empty)</span></label>
+          <input id="tmCreateSummary" type="text" maxlength="240" placeholder="Tracks user-visible changes and drafts release notes." />
+          <div class="settings-editor-row">
+            <label class="form-label" for="tmCreateFolder">Project folder
+              <select id="tmCreateFolder"><option value="">No folder</option></select>
+            </label>
+            <label class="form-label" for="tmCreateRepo">Repository path <span class="field-optional">(optional)</span>
+              <span class="tm-repo-row">
+                <input id="tmCreateRepo" type="text" maxlength="500" placeholder="C:/path/to/repo" autocomplete="off" />
+                <button type="button" class="secondary-button" id="tmCreateBrowseRepo" hidden>Browse…</button>
+              </span>
+            </label>
+          </div>
+          <div class="settings-editor-row">
+            <label class="form-label" for="tmCreateProvider">Default provider
+              <select id="tmCreateProvider"></select>
+            </label>
+            <label class="form-label" for="tmCreateObserveProvider">Observe step provider <span class="field-optional">(optional)</span>
+              <select id="tmCreateObserveProvider"><option value="">Same as default</option></select>
+            </label>
+          </div>
+          <div class="settings-editor-row">
+            <label class="form-label" for="tmCreatePreset">Avatar face
+              <select id="tmCreatePreset"></select>
+            </label>
+            <label class="form-label" for="tmCreatePhoto">Custom photo <span class="field-optional">(optional)</span>
+              <input id="tmCreatePhoto" type="file" accept="image/png,image/jpeg,image/webp" />
+            </label>
+          </div>
+        </div>
+      </details>
+      <p class="dialog-help tm-create-help">Reads and local drafts run on their own. Anything that leaves your computer waits in Today’s Brief for your approval. You can change all of this later.</p>
       <div class="dialog-actions">
         <button type="submit" class="send-button" id="tmCreateSubmit">Create teammate</button>
       </div>

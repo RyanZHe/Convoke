@@ -1,9 +1,12 @@
 // Persistent Teammates UI: sidebar roster with live Basic Interactive Pfp,
-// 1-click Teammate creation modal, and Teammate Home (Chat, Activity, Memory & Rules, Computer).
+// role-template Teammate creation modal, and Teammate Home (Chat, Activity, Memory & Rules, Computer).
 
 import { PFP_PRESETS, agentPfpPreset, createPfp } from './teammate-pfp.js';
 import { renderDecisionCard, runtimeHostText } from './brief.js';
 import { renderTeammateComputer } from './teammate-computer.js';
+import {
+  TEAMMATE_TEMPLATES, deriveTeammateSummary, findTeammateTemplate, folderRepoPath, uniqueTeammateName,
+} from './teammate-templates.js';
 
 const SCHEDULE_PRESETS = Object.freeze({
   manual: { label: 'Manual only', trigger: { kind: 'manual' } },
@@ -97,32 +100,106 @@ export function installTeammates({
     }
   }
 
-  // 1-click Teammate creation modal
+  // 1-click Teammate creation modal: pick a role, check the name, create.
+  const PROVIDER_KEY = 'convoke.teammateProvider';
+  const AUTO_PRESET = '';
+  let appliedTemplate = null; // values the last template filled in, so a new pick replaces only those
+  const $d = id => dialog?.querySelector(`#${id}`);
+
+  function rememberedProvider() {
+    try { return localStorage.getItem(PROVIDER_KEY) || ''; } catch { return ''; }
+  }
+  function rememberProvider(id) {
+    try { if (id) localStorage.setItem(PROVIDER_KEY, id); } catch { /* storage unavailable */ }
+  }
+
+  function syncCronField() {
+    const cronWrap = $d('tmCreateCronWrap');
+    if (cronWrap) cronWrap.hidden = $d('tmCreateSchedule')?.value !== 'custom';
+  }
+
+  function renderTemplateChips(activeKey) {
+    const list = $d('tmCreateTemplates');
+    if (!list) return;
+    list.replaceChildren();
+    const options = [{ key: '', label: 'Blank' }, ...TEAMMATE_TEMPLATES];
+    for (const template of options) {
+      const chip = child(list, 'button', 'tm-template-chip', template.label);
+      chip.type = 'button';
+      chip.dataset.template = template.key;
+      chip.setAttribute('aria-pressed', String(template.key === (activeKey || '')));
+      if (template.summary) chip.title = template.summary;
+      chip.onclick = () => applyTemplate(template.key);
+    }
+  }
+
+  // Fills the role fields from a template. A field the person already edited is kept;
+  // an empty field, or one still holding the previous template's text, is replaced.
+  function applyTemplate(key) {
+    const template = findTeammateTemplate(key);
+    const existingNames = (getState()?.teammates || []).map(tm => tm.name);
+    const next = template ? {
+      name: uniqueTeammateName(template.name, existingNames),
+      summary: template.summary,
+      instruction: template.instruction,
+      schedule: template.schedulePreset,
+    } : { name: '', summary: '', instruction: '', schedule: 'weekday-morning' };
+    const fields = { name: $d('tmCreateName'), summary: $d('tmCreateSummary'), instruction: $d('tmCreateInstruction') };
+    for (const [field, el] of Object.entries(fields)) {
+      if (!el) continue;
+      const untouched = !el.value.trim() || el.value === appliedTemplate?.[field];
+      if (untouched) el.value = next[field];
+    }
+    const scheduleEl = $d('tmCreateSchedule');
+    if (scheduleEl && scheduleEl.value === appliedTemplate?.schedule) scheduleEl.value = next.schedule;
+    syncCronField();
+    appliedTemplate = next;
+    renderTemplateChips(template?.key || '');
+
+    // Code-focused roles need a repository; open the options so the person sees where it goes.
+    const more = $d('tmCreateMore');
+    if (template?.wantsRepo && more && !$d('tmCreateRepo')?.value.trim()) more.open = true;
+    if (template?.instruction.includes('TOPIC')) {
+      const inst = fields.instruction;
+      const at = inst?.value.indexOf('TOPIC') ?? -1;
+      if (inst && at >= 0) { inst.focus(); inst.setSelectionRange(at, at + 'TOPIC'.length); return; }
+    }
+    fields.name?.focus();
+    fields.name?.select();
+  }
+
+  function fillFolderRepo() {
+    const repoEl = $d('tmCreateRepo');
+    if (!repoEl || repoEl.value.trim() && repoEl.dataset.auto !== 'true') return;
+    const path = folderRepoPath(getState()?.conversations, $d('tmCreateFolder')?.value || null);
+    repoEl.value = path || '';
+    repoEl.dataset.auto = path ? 'true' : 'false';
+  }
+
   function openCreateModal(prefill = {}) {
     if (!dialog) return;
-    const form = dialog.querySelector('#teammateCreateForm');
+    const form = $d('teammateCreateForm');
     if (!form) return;
     form.reset();
+    appliedTemplate = null;
 
-    const nameEl = dialog.querySelector('#tmCreateName');
-    const summaryEl = dialog.querySelector('#tmCreateSummary');
-    const instEl = dialog.querySelector('#tmCreateInstruction');
-    const repoEl = dialog.querySelector('#tmCreateRepo');
-    const folderEl = dialog.querySelector('#tmCreateFolder');
-    const scheduleEl = dialog.querySelector('#tmCreateSchedule');
-    const cronWrap = dialog.querySelector('#tmCreateCronWrap');
-    const cronEl = dialog.querySelector('#tmCreateCron');
-    const providerEl = dialog.querySelector('#tmCreateProvider');
-    const observeEl = dialog.querySelector('#tmCreateObserveProvider');
-    const presetEl = dialog.querySelector('#tmCreatePreset');
-    const photoEl = dialog.querySelector('#tmCreatePhoto');
+    const nameEl = $d('tmCreateName');
+    const summaryEl = $d('tmCreateSummary');
+    const instEl = $d('tmCreateInstruction');
+    const repoEl = $d('tmCreateRepo');
+    const folderEl = $d('tmCreateFolder');
+    const scheduleEl = $d('tmCreateSchedule');
+    const cronEl = $d('tmCreateCron');
+    const providerEl = $d('tmCreateProvider');
+    const observeEl = $d('tmCreateObserveProvider');
+    const presetEl = $d('tmCreatePreset');
+    const photoEl = $d('tmCreatePhoto');
+    const more = $d('tmCreateMore');
+    const browseBtn = $d('tmCreateBrowseRepo');
 
-    if (nameEl) nameEl.value = prefill.name || '';
-    if (summaryEl) summaryEl.value = prefill.summary || '';
-    if (instEl) instEl.value = prefill.instruction || '';
-    if (scheduleEl) scheduleEl.value = prefill.schedulePreset || 'weekday-morning';
+    if (more) more.open = false;
     if (cronEl) cronEl.value = '30 8 * * 1-5';
-    if (cronWrap) cronWrap.hidden = scheduleEl?.value !== 'custom';
+    if (repoEl) { repoEl.value = prefill.repoPath || ''; repoEl.dataset.auto = 'false'; }
 
     // Populate folders & providers dynamically
     const folders = getState()?.folders || [];
@@ -134,7 +211,10 @@ export function installTeammates({
         const opt = child(folderEl, 'option', '', f.name);
         opt.value = f.id;
       }
+      if (prefill.folderId && folders.some(f => f.id === prefill.folderId)) folderEl.value = prefill.folderId;
+      folderEl.onchange = fillFolderRepo;
     }
+    if (repoEl) repoEl.oninput = () => { repoEl.dataset.auto = 'false'; };
 
     const runtimes = (getRuntimes?.() || []).filter(r => r.enabled);
     const fillProviders = (select, includeSame = false) => {
@@ -156,44 +236,94 @@ export function installTeammates({
     };
     fillProviders(providerEl, false);
     fillProviders(observeEl, true);
+    const lastProvider = rememberedProvider();
+    if (providerEl && lastProvider && runtimes.some(rt => rt.id === lastProvider)) providerEl.value = lastProvider;
 
     if (presetEl) {
       presetEl.replaceChildren();
+      const auto = child(presetEl, 'option', '', 'Auto (a different face for each teammate)');
+      auto.value = AUTO_PRESET;
       for (const key of Object.keys(PFP_PRESETS)) {
         const opt = child(presetEl, 'option', '', key.replace('-', ' · '));
         opt.value = key;
       }
-      presetEl.value = prefill.preset || 'circle-blue';
+      presetEl.value = prefill.preset && Object.hasOwn(PFP_PRESETS, prefill.preset) ? prefill.preset : AUTO_PRESET;
     }
 
-    if (scheduleEl) {
-      scheduleEl.onchange = () => {
-        if (cronWrap) cronWrap.hidden = scheduleEl.value !== 'custom';
+    if (scheduleEl) scheduleEl.onchange = syncCronField;
+    if (browseBtn) {
+      const canBrowse = Boolean(globalThis.convokeFiles?.pickFolder || getState()?.capabilities?.folderPicker);
+      browseBtn.hidden = !canBrowse;
+      browseBtn.onclick = async () => {
+        browseBtn.disabled = true;
+        try {
+          const picked = globalThis.convokeFiles?.pickFolder
+            ? await globalThis.convokeFiles.pickFolder()
+            : (await request('/api/project/pick', { method: 'POST', body: '{}' })).path;
+          if (picked && repoEl) { repoEl.value = picked; repoEl.dataset.auto = 'false'; }
+        } catch (error) {
+          toast(error.message || 'Could not open the folder picker.', { tone: 'error' });
+        } finally {
+          browseBtn.disabled = false;
+        }
       };
     }
 
     if (photoEl) photoEl.value = '';
+    if (folderEl?.value) fillFolderRepo();
+
+    if (prefill.template && findTeammateTemplate(prefill.template)) {
+      if (scheduleEl) scheduleEl.value = 'weekday-morning';
+      appliedTemplate = { name: '', summary: '', instruction: '', schedule: scheduleEl?.value || '' };
+      dialog.showModal();
+      applyTemplate(prefill.template);
+      return;
+    }
+    if (nameEl) nameEl.value = prefill.name || '';
+    if (summaryEl) summaryEl.value = prefill.summary || '';
+    if (instEl) instEl.value = prefill.instruction || '';
+    if (scheduleEl) scheduleEl.value = prefill.schedulePreset || 'weekday-morning';
+    syncCronField();
+    // What the dialog opened with counts as untouched, so picking a role can replace it.
+    appliedTemplate = {
+      name: nameEl?.value || '', summary: summaryEl?.value || '', instruction: instEl?.value || '', schedule: scheduleEl?.value || '',
+    };
+    renderTemplateChips('');
     dialog.showModal();
     nameEl?.focus();
   }
 
-  dialog?.querySelector('#tmCreateCancel')?.addEventListener('click', () => dialog.close());
-  dialog?.querySelector('#teammateCreateForm')?.addEventListener('submit', async event => {
+  $d('tmCreateCancel')?.addEventListener('click', () => dialog.close());
+  $d('teammateCreateForm')?.addEventListener('submit', async event => {
     event.preventDefault();
-    const submitBtn = dialog.querySelector('#tmCreateSubmit');
+    const submitBtn = $d('tmCreateSubmit');
     if (submitBtn) submitBtn.disabled = true;
     try {
-      const name = dialog.querySelector('#tmCreateName')?.value.trim() || '';
-      const summary = dialog.querySelector('#tmCreateSummary')?.value.trim() || '';
-      const instruction = dialog.querySelector('#tmCreateInstruction')?.value.trim() || '';
-      const repoPath = dialog.querySelector('#tmCreateRepo')?.value.trim() || null;
-      const folderId = dialog.querySelector('#tmCreateFolder')?.value || null;
-      const scheduleKey = dialog.querySelector('#tmCreateSchedule')?.value || 'manual';
-      const customCron = dialog.querySelector('#tmCreateCron')?.value.trim() || '';
-      const defaultRuntimeId = dialog.querySelector('#tmCreateProvider')?.value || 'codex';
-      const observeRuntimeId = dialog.querySelector('#tmCreateObserveProvider')?.value || '';
-      const preset = dialog.querySelector('#tmCreatePreset')?.value || 'circle-blue';
-      const photoFile = dialog.querySelector('#tmCreatePhoto')?.files?.[0] || null;
+      const name = $d('tmCreateName')?.value.trim() || '';
+      const instruction = $d('tmCreateInstruction')?.value.trim() || '';
+      const summary = $d('tmCreateSummary')?.value.trim() || deriveTeammateSummary(instruction);
+      const repoPath = $d('tmCreateRepo')?.value.trim() || null;
+      const folderId = $d('tmCreateFolder')?.value || null;
+      const scheduleKey = $d('tmCreateSchedule')?.value || 'manual';
+      const customCron = $d('tmCreateCron')?.value.trim() || '';
+      const defaultRuntimeId = $d('tmCreateProvider')?.value || 'codex';
+      const observeRuntimeId = $d('tmCreateObserveProvider')?.value || '';
+      const preset = $d('tmCreatePreset')?.value || AUTO_PRESET;
+      const photoFile = $d('tmCreatePhoto')?.files?.[0] || null;
+
+      if (instruction.includes('TOPIC')) {
+        const inst = $d('tmCreateInstruction');
+        const at = instruction.indexOf('TOPIC');
+        inst?.focus();
+        inst?.setSelectionRange(at, at + 'TOPIC'.length);
+        toast('Replace TOPIC with what this teammate should research.', { tone: 'error' });
+        return;
+      }
+      if (scheduleKey === 'custom' && !customCron) {
+        $d('tmCreateCron')?.focus();
+        toast('Enter a cron expression, or pick another schedule.', { tone: 'error' });
+        return;
+      }
 
       const trigger = scheduleKey === 'custom'
         ? { kind: 'cron', expr: customCron, timezone: 'local' }
@@ -209,9 +339,10 @@ export function installTeammates({
           trigger,
           workspace: { repoPath, folderId, useWorktree: true },
           routing: { defaultRuntimeId, stepOverrides, executionMode: 'api-or-pty' },
-          pfp: { preset },
+          ...(preset ? { pfp: { preset } } : {}),
         }),
       });
+      rememberProvider(defaultRuntimeId);
 
       if (photoFile && created?.teammate?.id) {
         const bytes = await photoFile.arrayBuffer();

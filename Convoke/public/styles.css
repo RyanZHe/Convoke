@@ -6084,7 +6084,7 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .brief-empty-card { background: var(--theme-surface-card); border: 1px dashed var(--theme-border-strong); border-radius: var(--radius-lg); padding: 24px; display: flex; flex-direction: column; gap: 10px; }
 .brief-empty-card h3 { margin: 0; font-size: var(--text-lg); }
 .brief-empty-card p { margin: 0; color: var(--theme-text-secondary); line-height: 1.5; max-width: 60ch; }
-.brief-empty-actions { display: flex; gap: 8px; margin-top: 4px; }
+.brief-empty-actions { display: flex; gap: 8px; margin-top: 4px; flex-wrap: wrap; }
 
 /* Teammate Home */
 .teammate-home-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
@@ -6231,3 +6231,19 @@ html.desktop-frame .terminal-resizer { -webkit-app-region: no-drag; app-region: 
 .channels-brief-schedule { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--theme-border); }
 .channels-config-details { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--theme-border); }
 .channels-config-details summary { cursor: pointer; font-weight: 500; font-size: var(--text-sm); }
+
+/* New teammate dialog: role templates up top, the rest behind More options. */
+#teammateDialog .teammate-create-form { width: min(560px, 92vw); max-height: min(88vh, 900px); overflow-y: auto; }
+#tmTemplateLabel { margin-top: 0; }
+.tm-template-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.tm-template-chip { display: inline-flex; align-items: center; min-height: 30px; padding: 4px 12px; border: 1px solid var(--theme-border); border-radius: var(--radius-full); background: transparent; color: var(--theme-text-secondary); font: inherit; font-size: var(--text-sm); cursor: pointer; transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
+.tm-template-chip:hover { background: var(--theme-surface-raised); color: var(--theme-text); }
+.tm-template-chip:focus-visible { outline: 2px solid var(--theme-accent-border); outline-offset: 1px; }
+.tm-template-chip[aria-pressed="true"] { background: var(--theme-accent-surface); border-color: var(--theme-accent-border); color: var(--theme-accent-text); }
+.tm-create-more { margin-top: 16px; }
+.tm-create-more summary .field-optional { font-weight: 400; margin-left: 6px; }
+.tm-create-more .research-advanced-body .form-label:first-child { margin-top: 4px; }
+.tm-repo-row { display: flex; gap: 6px; margin-top: 8px; font-weight: 400; }
+.tm-repo-row input { flex: 1; }
+.tm-repo-row button { flex: none; padding: 6px 10px; }
+.tm-create-help { margin-top: 14px; font-size: var(--text-sm); }
