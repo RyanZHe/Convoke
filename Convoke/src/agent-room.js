@@ -45,9 +45,11 @@ export function bridgeScriptPath(moduleUrl = import.meta.url, file = 'agent-room
   return fileURLToPath(new URL(`./${file}`, moduleUrl)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
 }
 
-// Apps that run commands on this computer but cannot load a local MCP server (Grok Bot) get a launcher
-// for the `room` command. It holds the app's secret, so the secret never appears in the app's chat.
-export const LAUNCHER_APPS = new Set(['grok']);
+// Every app also gets a launcher for the `room` command, holding its secret so the secret never appears
+// in the app's chat. Some chats cannot use local MCP servers but can run commands on this computer:
+// Grok Bot's MCP servers run in its cloud, and Dot in the ChatGPT app reaches this computer through
+// Computer Use. Apps listed here use only the launcher.
+export const LAUNCHER_ONLY_APPS = new Set(['grok']);
 
 export function launcherPath(stateFilename, agent) {
   const slug = agent.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'agent';
@@ -133,7 +135,7 @@ export function agentForToken(data, token) {
 
 // Setup instructions for each app. Every app launches the same stdio bridge with its own secret.
 export function setupFor(agent, token, { launch = bridgeLaunch(), roomFile, launcherFile = null } = {}) {
-  if (LAUNCHER_APPS.has(agent.app) && launcherFile) return launcherSetup(agent, launcherFile);
+  if (LAUNCHER_ONLY_APPS.has(agent.app) && launcherFile) return launcherSetup(agent, launcherFile);
   const env = { ...launch.env, CONVOKE_ROOM_FILE: roomFile, CONVOKE_ROOM_TOKEN: token };
   const server = { command: launch.command, args: launch.args, env };
   const key = `convoke_${agent.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'room'}`;
@@ -155,7 +157,8 @@ export function setupFor(agent, token, { launch = bridgeLaunch(), roomFile, laun
     grok: { title: 'Grok Bot', file: 'Grok Bot → Settings → MCP servers', format: 'json', config: json, note: 'Add a local (stdio) MCP server with this command, arguments and environment. If Grok Bot runs the agent in a cloud box, the box cannot start programs on this computer; use its local computer mode.' },
     other: { title: 'Any MCP app', file: 'The app\'s MCP settings', format: 'json', config: json, note: 'Add a local (stdio) MCP server with this command, arguments and environment.' },
   };
-  return { ...steps[agent.app], key, server, prompt };
+  const fallback = launcherFile ? launcherSetup(agent, launcherFile) : null;
+  return { ...steps[agent.app], key, server, prompt, ...(fallback ? { launcher: launcherFile, commands: fallback.config, launcherPrompt: fallback.prompt } : {}) };
 }
 
 function launcherSetup(agent, launcherFile) {

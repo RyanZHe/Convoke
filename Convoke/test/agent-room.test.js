@@ -147,6 +147,9 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     const dot = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'dot' }) });
     assert.equal(dot.status, 201);
     assert.equal(dot.data.setup.server.env.CONVOKE_ROOM_FILE, roomFile);
+    assert.ok(fs.existsSync(dot.data.setup.launcher), 'apps that load MCP servers also get a launcher, for chats that only run commands');
+    assert.match(dot.data.setup.launcherPrompt, /dot-xa_[a-z0-9]{12}\.cmd' send/);
+    assert.doesNotMatch(dot.data.setup.launcherPrompt, /cvk_room_/);
     assert.equal(dot.data.state.externalAgents[0].name, 'Dot');
     const grok = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'duet' }) });
 

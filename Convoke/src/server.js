@@ -90,7 +90,7 @@ import { createTeammateTriggerBus, createTrigger, deleteTrigger, hasTriggerSecre
 import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, teammateMcpServers } from './teammate-mcp.js';
 import { createTeammateBrowserController } from './teammate-browser.js';
 import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
-import { LAUNCHER_APPS, createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
+import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -892,8 +892,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   // Desktop AI apps (Dot, Duet, Grok Bot) join a Space through a loopback MCP server with their own secret.
   const agentRoom = createAgentRoom({ store: storage, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
   const roomFile = storage.filename ? roomFilePath(storage.filename) : null;
-  // Apps that run commands instead of MCP servers (Grok Bot) get a launcher file holding their secret.
-  const roomLauncher = agent => (roomFile && LAUNCHER_APPS.has(agent.app) ? launcherPath(storage.filename, agent) : null);
+  // Every app gets a launcher file holding its secret, for chats that run commands instead of MCP servers.
+  const roomLauncher = agent => (roomFile ? launcherPath(storage.filename, agent) : null);
   const roomSetup = (agent, token) => {
     const launcherFile = roomLauncher(agent);
     if (launcherFile) writeLauncher(launcherFile, launcherScript({ roomFile, token, name: agent.name }));
