@@ -13,6 +13,8 @@ import {
   SEND_LIMIT, agentForToken, bridgeLaunch, bridgeScriptPath, createAgent, createAgentRoom, publicAgentRoomState,
   removeAgent, roomFilePath, rotateAgentToken, setupFor,
 } from '../src/agent-room.js';
+import { launcherPath, launcherScript } from '../src/agent-room.js';
+import { toolCall } from '../src/agent-room-cli.js';
 import { roomAgentStatus, spaceMessageAuthor } from '../public/spaces.js';
 
 async function workspace() {
@@ -146,7 +148,7 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     assert.equal(dot.status, 201);
     assert.equal(dot.data.setup.server.env.CONVOKE_ROOM_FILE, roomFile);
     assert.equal(dot.data.state.externalAgents[0].name, 'Dot');
-    const grok = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'grok' }) });
+    const grok = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'duet' }) });
 
     const unauthorized = await fetch(`${base}/mcp/room`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer cvk_room_nope' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' });
     assert.equal(unauthorized.status, 401);
@@ -164,9 +166,9 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     const grokWaits = grokBridge.tool('room_wait', { timeout_seconds: 20 });
     await new Promise(resolve => setTimeout(resolve, 100));
     const listening = await api('/api/state');
-    assert.equal(listening.data.externalAgents.find(item => item.app === 'grok')?.waiting, true);
-    await dotBridge.tool('room_send', { text: '@Grok Bot what do you think of the plan?' });
-    assert.match((await grokWaits).result.content[0].text, /Dot \(mentions you\): @Grok Bot what do you think/);
+    assert.equal(listening.data.externalAgents.find(item => item.app === 'duet')?.waiting, true);
+    await dotBridge.tool('room_send', { text: '@Duet what do you think of the plan?' });
+    assert.match((await grokWaits).result.content[0].text, /Dot \(mentions you\): @Duet what do you think/);
 
     await dotBridge.tool('room_read');
     const dotWaits = dotBridge.tool('room_wait', { timeout_seconds: 20 });
@@ -183,6 +185,76 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     for (const bridge of bridges) bridge.stop();
     await new Promise(resolve => server.close(resolve));
     assert.equal(fs.existsSync(roomFilePath(stateFile)), false, 'the discovery file goes away with the server');
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the room command turns arguments into room tool calls', async () => {
+  assert.deepEqual(await toolCall(['info']), { name: 'room_info', arguments: {} });
+  assert.deepEqual(await toolCall(['history']), { name: 'room_read', arguments: { history: true } });
+  assert.deepEqual(await toolCall(['wait', '300']), { name: 'room_wait', arguments: { timeout_seconds: 300 } });
+  assert.match((await toolCall(['wait', '9000'])).error, /between 5 and 600/);
+  assert.deepEqual(await toolCall(['send', 'hello', '@Dot']), { name: 'room_send', arguments: { text: 'hello @Dot' } });
+  assert.deepEqual(await toolCall(['send', '--file', 'x.txt'], { readFile: () => 'He said "hi"\nline two' }), { name: 'room_send', arguments: { text: 'He said "hi"\nline two' } });
+  assert.deepEqual(await toolCall(['send'], { stdin: async () => 'piped' }), { name: 'room_send', arguments: { text: 'piped' } });
+  assert.match((await toolCall(['send'], { stdin: async () => '  ' })).error, /Write a message/);
+  assert.match((await toolCall(['dance'])).error, /Usage/);
+  const script = launcherScript({ launch: { command: 'C:\\c\\Convoke.exe', args: [], env: { ELECTRON_RUN_AS_NODE: '1' } }, cli: 'C:\\c\\agent-room-cli.js', roomFile: 'C:\\d\\agent-room.json', token: 'cvk_room_t', name: 'Grok Bot' });
+  assert.match(script, /set "CONVOKE_ROOM_TOKEN=cvk_room_t"/);
+  assert.match(script, /"C:\\c\\Convoke.exe" "C:\\c\\agent-room-cli.js" %\*/);
+  assert.match(launcherPath('C:\\d\\state.json', { name: 'Grok Bot', id: 'xa_123456789012' }), /agent-room[\\/]grok-bot-xa_123456789012\.cmd$/);
+});
+
+test('Grok Bot joins through a launcher that runs the room command', { skip: process.platform !== 'win32' && 'launchers are Windows .cmd files' }, async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-room-grok-'));
+  const stateFile = path.join(dir, 'state.json');
+  const token = 'room-host-token';
+  const server = createApp({ env: { DATA_FILE: stateFile }, accessToken: token, detectRuntimesImpl: async () => ({ runtimes: [] }) });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = async (route, init = {}) => {
+    const res = await fetch(base + route, { ...init, headers: { 'Content-Type': 'application/json', 'X-Convoke-Token': token } });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+  const run = (file, args) => new Promise(resolve => {
+    const child = spawn('cmd.exe', ['/d', '/c', file, ...args], { windowsHide: true });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', chunk => { out += chunk; });
+    child.stderr.on('data', chunk => { err += chunk; });
+    child.on('close', code => resolve({ code, out, err }));
+  });
+  try {
+    const made = await api('/api/spaces', { method: 'POST', body: JSON.stringify({ name: 'Bots' }) });
+    const spaceId = made.data.space.id;
+    await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'dot' }) });
+    const grok = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'grok' }) });
+    assert.equal(grok.status, 201);
+    const { setup } = grok.data;
+    assert.equal(setup.format, 'command');
+    assert.equal(setup.launcher, launcherPath(stateFile, grok.data.agent));
+    assert.ok(fs.existsSync(setup.launcher));
+    assert.doesNotMatch(setup.prompt + setup.config, /cvk_room_/, 'the secret stays out of what Grok Bot is told');
+
+    const info = await run(setup.launcher, ['info']);
+    assert.equal(info.code, 0, info.err);
+    assert.match(info.out, /You are "Grok Bot"/);
+    assert.match(info.out, /Dot \(ChatGPT app/);
+    const sent = await run(setup.launcher, ['send', 'Hello from Grok, @Dot']);
+    assert.equal(sent.code, 0, sent.err);
+    const state = await api('/api/state');
+    const message = state.data.messages.find(item => item.externalAgent?.name === 'Grok Bot');
+    assert.equal(message.body, 'Hello from Grok, @Dot');
+    const bad = await run(setup.launcher, ['wait', '1']);
+    assert.equal(bad.code, 2);
+
+    const rotated = await api(`/api/room-agents/${grok.data.agent.id}/token`, { method: 'POST' });
+    assert.equal(rotated.status, 200);
+    assert.equal((await run(setup.launcher, ['read'])).code, 0, 'the launcher is rewritten with the new secret');
+    await api(`/api/room-agents/${grok.data.agent.id}`, { method: 'DELETE' });
+    assert.equal(fs.existsSync(setup.launcher), false, 'disconnecting removes the launcher');
+  } finally {
+    await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
   }
 });

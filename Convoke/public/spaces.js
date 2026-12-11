@@ -445,10 +445,10 @@ export function installSpaces({
   function showSetup(space, agent, setup) {
     const form = dialogFrame(`Connect ${agent.name}`);
     child(form, 'p', 'dialog-help', `${setup.note} Where: ${setup.file}.`);
-    copyBlock(form, setup.format === 'toml' ? 'Config (TOML)' : 'Config (JSON)', setup.config);
+    copyBlock(form, { toml: 'Config (TOML)', json: 'Config (JSON)', command: 'Commands (PowerShell)' }[setup.format] || 'Config', setup.config);
     child(form, 'p', 'dialog-help', `Then start a chat in ${agent.name} and paste this, followed by what you want the apps to talk about:`);
     copyBlock(form, 'Starter prompt', setup.prompt);
-    child(form, 'p', 'dialog-help', `The config holds a secret that lets ${agent.name} post in #${space.name} under its name. Convoke shows it only now; use Replace secret to get a new one. Apps see new messages only while they are running, so ask each app to keep waiting for replies.`);
+    child(form, 'p', 'dialog-help', `The ${setup.launcher ? 'launcher' : 'config'} holds a secret that lets ${agent.name} post in #${space.name} under its name. Convoke shows it only now; use Replace secret to get a new one. Apps see new messages only while they are running, so ask each app to keep waiting for replies.`);
     const actions = child(form, 'div', 'dialog-actions');
     const done = child(actions, 'button', 'send-button', 'Done');
     done.type = 'button';

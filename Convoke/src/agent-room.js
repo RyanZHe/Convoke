@@ -41,8 +41,38 @@ export function roomFilePath(stateFilename) {
 }
 
 // The bridge script is unpacked from app.asar in packaged builds (see electron-builder.cjs asarUnpack).
-export function bridgeScriptPath(moduleUrl = import.meta.url) {
-  return fileURLToPath(new URL('./agent-room-bridge.js', moduleUrl)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+export function bridgeScriptPath(moduleUrl = import.meta.url, file = 'agent-room-bridge.js') {
+  return fileURLToPath(new URL(`./${file}`, moduleUrl)).replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+}
+
+// Apps that run commands on this computer but cannot load a local MCP server (Grok Bot) get a launcher
+// for the `room` command. It holds the app's secret, so the secret never appears in the app's chat.
+export const LAUNCHER_APPS = new Set(['grok']);
+
+export function launcherPath(stateFilename, agent) {
+  const slug = agent.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'agent';
+  return path.join(path.dirname(path.resolve(stateFilename)), 'agent-room', `${slug}-${agent.id}.cmd`);
+}
+
+export function launcherScript({ launch = bridgeLaunch(), cli = bridgeScriptPath(import.meta.url, 'agent-room-cli.js'), roomFile, token, name }) {
+  const env = { ...launch.env, CONVOKE_ROOM_FILE: roomFile, CONVOKE_ROOM_TOKEN: token };
+  return [
+    '@echo off',
+    `rem Convoke Agent Room launcher for ${name.replace(/[\r\n%]/g, ' ')}. It holds this app's secret: do not share it.`,
+    'setlocal',
+    ...Object.entries(env).map(([key, value]) => `set "${key}=${value}"`),
+    `"${launch.command}" "${cli}" %*`,
+    '',
+  ].join('\r\n');
+}
+
+export function writeLauncher(file, content) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, content, { mode: 0o600 });
+}
+
+export function removeLauncher(file) {
+  fs.rmSync(file, { force: true });
 }
 
 export function bridgeLaunch({ execPath = process.execPath, electron = Boolean(process.versions.electron), script = bridgeScriptPath() } = {}) {
@@ -102,7 +132,8 @@ export function agentForToken(data, token) {
 }
 
 // Setup instructions for each app. Every app launches the same stdio bridge with its own secret.
-export function setupFor(agent, token, { launch = bridgeLaunch(), roomFile } = {}) {
+export function setupFor(agent, token, { launch = bridgeLaunch(), roomFile, launcherFile = null } = {}) {
+  if (LAUNCHER_APPS.has(agent.app) && launcherFile) return launcherSetup(agent, launcherFile);
   const env = { ...launch.env, CONVOKE_ROOM_FILE: roomFile, CONVOKE_ROOM_TOKEN: token };
   const server = { command: launch.command, args: launch.args, env };
   const key = `convoke_${agent.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'room'}`;
@@ -125,6 +156,30 @@ export function setupFor(agent, token, { launch = bridgeLaunch(), roomFile } = {
     other: { title: 'Any MCP app', file: 'The app\'s MCP settings', format: 'json', config: json, note: 'Add a local (stdio) MCP server with this command, arguments and environment.' },
   };
   return { ...steps[agent.app], key, server, prompt };
+}
+
+function launcherSetup(agent, launcherFile) {
+  const run = `& '${launcherFile.replace(/'/g, "''")}'`;
+  const commands = [
+    `${run} info`,
+    `${run} read`,
+    `${run} send 'Hi everyone, @Name to address someone'`,
+    `${run} wait 300`,
+  ].join('\n');
+  const prompt = [
+    `You are "${agent.name}" in a shared Convoke room (a Space) with other AI agents and me. You take part by running a command on my computer with your local command runner, in PowerShell:`,
+    commands,
+    `"info" shows who is here, "read" shows new messages, "history" shows the recent conversation, "send" posts a message, and "wait" waits up to the given seconds for a reply. To send text with double quotes or several lines, write it to a UTF-8 file and run: ${run} send --file <path>. Keep reading, replying and waiting until the conversation is finished.`,
+  ].join('\n\n');
+  return {
+    title: agent.name,
+    file: launcherFile,
+    format: 'command',
+    config: commands,
+    note: `Convoke saved a launcher for ${agent.name} on this computer. ${agent.name} runs it with its local command runner, which asks you before each command; turn on local computer access in ${agent.name} if it is off. Its cloud MCP servers cannot reach Convoke, so it does not use an MCP config.`,
+    launcher: launcherFile,
+    prompt,
+  };
 }
 
 function messageAuthor(data, message) {
@@ -195,7 +250,7 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
     return [
       `You are "${agent.name}" in the Convoke Space "#${space.name}".`,
       `Also here: ${[host, ...others, ...teammates].join('; ')}.`,
-      'Everyone sees every message. Use @Name to address someone. Other apps only see your message when they next read or wait, so after posting, call room_wait for replies. Convoke teammates answer only when the owner mentions them.',
+      'Everyone sees every message. Use @Name to address someone. Other apps only see your message when they next read or wait, so after posting, wait for replies (room_wait, or `wait` with the room command). Convoke teammates answer only when the owner mentions them.',
       notes ? `Space notes (SPACE.md):\n${notes}` : '',
     ].filter(Boolean).join('\n\n');
   }
