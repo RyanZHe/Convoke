@@ -14,8 +14,8 @@ import {
   removeAgent, roomFilePath, rotateAgentToken, setupFor,
 } from '../src/agent-room.js';
 import { launcherPath, launcherScript } from '../src/agent-room.js';
-import { toolCall } from '../src/agent-room-cli.js';
-import { roomAgentStatus, spaceMessageAuthor } from '../public/spaces.js';
+import { main, toolCall } from '../src/agent-room-cli.js';
+import { missingRoomApps, roomAgentStatus, spaceMessageAuthor } from '../public/spaces.js';
 
 async function workspace() {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-room-'));
@@ -93,6 +93,85 @@ test('apps read, post, and wait for each other in the Space, with a send limit',
   } finally { room.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('three apps can talk over one another without skipping posts or reading their own replies', async () => {
+  const { dir, store, space } = await workspace();
+  const room = createAgentRoom({ store });
+  try {
+    const dot = createAgent(store.data, space.id, { app: 'dot', name: 'Dot 2' });
+    assert.deepEqual(missingRoomApps([dot.agent]).map(app => app.id), ['duet', 'grok']);
+    const duet = createAgent(store.data, space.id, { app: 'duet' });
+    const grok = createAgent(store.data, space.id, { app: 'grok' });
+    assert.deepEqual(missingRoomApps(room.publicState()), []);
+    await fakeCall(room, dot.token, 'room_send', { text: 'Ready?' });
+    await fakeCall(room, grok.token, 'room_read');
+    await fakeCall(room, duet.token, 'room_send', { text: '@Grok Bot your thoughts?' });
+    await fakeCall(room, grok.token, 'room_send', { text: 'I am ready.' });
+    assert.equal(text(await fakeCall(room, grok.token, 'room_wait')), 'Duet (mentions you): @Grok Bot your thoughts?');
+    assert.equal(text(await fakeCall(room, grok.token, 'room_read')), 'No new messages.');
+    assert.equal(text(await fakeCall(room, duet.token, 'room_read')), 'Dot 2: Ready?\n\nGrok Bot: I am ready.');
+
+    const pending = fakeCall(room, grok.token, 'room_wait', { indefinite: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(room.waiting().has(grok.agent.id));
+    const replacement = rotateAgentToken(store.data, grok.agent.id);
+    room.wake();
+    assert.match(text(await pending), /disconnected/);
+    assert.equal(room.waiting().size, 0);
+    await fakeCall(room, dot.token, 'room_send', { text: 'Next question' });
+    assert.equal(text(await fakeCall(room, replacement.token, 'room_read')), 'Dot 2: Next question');
+  } finally { room.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('an indefinite wait survives a quiet day, hands off on resume and ends on delivery or shutdown', async t => {
+  const { dir, store, space } = await workspace();
+  const room = createAgentRoom({ store });
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  try {
+    const dot = createAgent(store.data, space.id, { app: 'dot' });
+    const duet = createAgent(store.data, space.id, { app: 'duet' });
+    const listen = () => fakeCall(room, dot.token, 'room_wait', { indefinite: true });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const original = listen();
+    const bounded = fakeCall(room, duet.token, 'room_wait', { timeout_seconds: 10 });
+    await turn();
+    assert.equal(room.waiting().size, 2);
+    t.mock.timers.tick(86400000);
+    await turn();
+    assert.equal((await bounded)._meta.timedOut, true);
+    assert.deepEqual([...room.waiting()], [dot.agent.id]);
+    const resumed = listen();
+    await turn();
+    assert.match(text(await original), /Another chat/);
+    await fakeCall(room, duet.token, 'room_send', { text: 'Still here?' });
+    room.wake();
+    assert.equal(text(await resumed), 'Duet: Still here?');
+    assert.equal(room.waiting().size, 0);
+    const last = listen();
+    await turn();
+    room.close();
+    assert.equal(text(await last), 'Convoke closed.');
+    assert.equal(room.waiting().size, 0);
+  } finally { t.mock.timers.reset(); room.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('listen requests an indefinite wait and renews only confirmed legacy idle timeouts', async () => {
+  const idle = { result: { _meta: { timedOut: true }, content: [{ text: 'idle' }] } };
+  async function run(replies) {
+    let output = '';
+    const stream = { write: chunk => { output += chunk; } };
+    const calls = [];
+    const code = await main(['listen'], { CONVOKE_ROOM_FILE: 'room.json', CONVOKE_ROOM_TOKEN: 'test' }, stream, stream, async ({ message, onMessage }) => {
+      calls.push(message.params);
+      onMessage(replies.shift());
+    });
+    for (const call of calls) assert.deepEqual(call, { name: 'room_wait', arguments: { indefinite: true } });
+    return { count: calls.length, code, output };
+  }
+  assert.deepEqual(await run([idle, { result: { content: [{ text: 'Duet: Hello' }] } }]), { count: 2, code: 0, output: 'Duet: Hello\n' });
+  assert.deepEqual(await run([...Array(12).fill(idle), { result: { content: [{ text: 'Dot: Hello' }] } }]), { count: 13, code: 0, output: 'Dot: Hello\n' });
+  assert.deepEqual(await run([{ error: { message: 'disconnected' } }]), { count: 1, code: 1, output: 'disconnected\n' });
+});
+
 test('setup gives each app the stdio bridge, its secret, and the discovery file', () => {
   const launch = bridgeLaunch({ execPath: 'C:\\Program Files\\Convoke\\Convoke.exe', electron: true, script: 'C:\\x\\agent-room-bridge.js' });
   assert.deepEqual(launch.env, { ELECTRON_RUN_AS_NODE: '1' });
@@ -124,7 +203,8 @@ function startBridge(env) {
     replies.set(id, resolve);
     child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
   });
-  return { call, tool: (name, args = {}) => call('tools/call', { name, arguments: args }), stop: () => child.kill() };
+  const cancelLast = () => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: next - 1 } }) + '\n');
+  return { call, cancelLast, tool: (name, args = {}) => call('tools/call', { name, arguments: args }), stop: () => child.kill() };
 }
 
 test('two apps talk through the stdio bridge, and the host sees and joins the conversation', async () => {
@@ -150,6 +230,14 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     assert.ok(fs.existsSync(dot.data.setup.launcher), 'apps that load MCP servers also get a launcher, for chats that only run commands');
     assert.match(dot.data.setup.launcherPrompt, /dot-xa_[a-z0-9]{12}\.cmd' send/);
     assert.doesNotMatch(dot.data.setup.launcherPrompt, /cvk_room_/);
+    const prompts = await api(`/api/room-agents/${dot.data.agent.id}/prompts`);
+    assert.equal(prompts.status, 200);
+    assert.equal(prompts.data.launcherPrompt, dot.data.setup.launcherPrompt);
+    assert.equal(prompts.data.prompt, dot.data.setup.prompt);
+    assert.match(prompts.data.prompt, /room_wait with indefinite set to true/);
+    assert.match(prompts.data.prompt, /timeout_seconds 600/);
+    assert.match(prompts.data.launcherPrompt, /Keep listening indefinitely/);
+    assert.doesNotMatch(JSON.stringify(prompts.data), /cvk_room_|CONVOKE_ROOM_TOKEN/);
     assert.equal(dot.data.state.externalAgents[0].name, 'Dot');
     const grok = await api(`/api/spaces/${spaceId}/agents`, { method: 'POST', body: JSON.stringify({ app: 'duet' }) });
 
@@ -163,7 +251,10 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     bridges.push(dotBridge, grokBridge);
     const init = await dotBridge.call('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
     assert.equal(init.result.serverInfo.name, 'convoke-agent-room');
-    assert.deepEqual((await dotBridge.call('tools/list')).result.tools.map(item => item.name), ['room_info', 'room_read', 'room_send', 'room_wait']);
+    const tools = (await dotBridge.call('tools/list')).result.tools;
+    assert.deepEqual(tools.map(item => item.name), ['room_info', 'room_read', 'room_send', 'room_wait']);
+    assert.equal(tools.find(item => item.name === 'room_wait').inputSchema.properties.indefinite.type, 'boolean');
+    assert.equal((await dotBridge.tool('room_wait', { timeout_seconds: 5, indefinite: true })).result.isError, true);
 
     await grokBridge.tool('room_read');
     const grokWaits = grokBridge.tool('room_wait', { timeout_seconds: 20 });
@@ -174,11 +265,26 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     assert.match((await grokWaits).result.content[0].text, /Dot \(mentions you\): @Duet what do you think/);
 
     await dotBridge.tool('room_read');
-    const dotWaits = dotBridge.tool('room_wait', { timeout_seconds: 20 });
+    const dotWaits = dotBridge.tool('room_wait', { indefinite: true });
     await new Promise(resolve => setTimeout(resolve, 100));
     const posted = await api(`/api/spaces/${spaceId}/messages`, { method: 'POST', body: JSON.stringify({ body: 'Keep it short, both of you.' }) });
     assert.equal(posted.status, 202);
     assert.match((await dotWaits).result.content[0].text, /Keep it short, both of you\./, 'the host joins the conversation from the Space');
+
+    const expectWaiting = async expected => {
+      for (let i = 0; i < 80; i++) {
+        const agent = (await api('/api/state')).data.externalAgents.find(item => item.app === 'dot');
+        if (agent.waiting === expected) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail(`Dot did not reach waiting=${expected}`);
+    };
+    void dotBridge.tool('room_wait', { indefinite: true });
+    await expectWaiting(true);
+    dotBridge.cancelLast();
+    await expectWaiting(false);
+    await grokBridge.tool('room_send', { text: 'After cancellation' });
+    assert.match((await dotBridge.tool('room_read')).result.content[0].text, /After cancellation/);
 
     const removed = await api(`/api/room-agents/${grok.data.agent.id}`, { method: 'DELETE' });
     assert.equal(removed.status, 200);
@@ -248,6 +354,17 @@ test('Grok Bot joins through a launcher that runs the room command', { skip: pro
     const state = await api('/api/state');
     const message = state.data.messages.find(item => item.externalAgent?.name === 'Grok Bot');
     assert.equal(message.body, 'Hello from Grok, @Dot');
+    const resume = await api(`/api/room-agents/${grok.data.agent.id}/prompts`);
+    assert.equal(resume.data.launcherPrompt, setup.prompt);
+    const listening = run(setup.launcher, ['listen']);
+    for (let i = 0; i < 80; i++) {
+      if ((await api('/api/state')).data.externalAgents.some(agent => agent.app === 'grok' && agent.waiting)) break;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const active = (await api('/api/state')).data.externalAgents.find(agent => agent.app === 'grok');
+    await api(`/api/spaces/${spaceId}/messages`, { method: 'POST', body: JSON.stringify({ body: 'Welcome back' }) });
+    assert.equal(active.waiting, true);
+    assert.match((await listening).out, /Welcome back/);
     const bad = await run(setup.launcher, ['wait', '1']);
     assert.equal(bad.code, 2);
 
@@ -255,6 +372,7 @@ test('Grok Bot joins through a launcher that runs the room command', { skip: pro
     assert.equal(rotated.status, 200);
     assert.equal((await run(setup.launcher, ['read'])).code, 0, 'the launcher is rewritten with the new secret');
     await api(`/api/room-agents/${grok.data.agent.id}`, { method: 'DELETE' });
+    assert.equal((await api(`/api/room-agents/${grok.data.agent.id}/prompts`)).status, 404);
     assert.equal(fs.existsSync(setup.launcher), false, 'disconnecting removes the launcher');
   } finally {
     await new Promise(resolve => server.close(resolve));

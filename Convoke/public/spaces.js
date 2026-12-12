@@ -1,7 +1,9 @@
-// Shared Spaces UI: a sidebar list, a Space page (roster, members, pinned folders, the shared
-// conversation, and SPACE.md), and the dialog that creates or edits a Space.
+// Shared Spaces UI: a sidebar list, a Space page laid out as a chat room (the conversation with
+// the composer pinned under it, and a side rail with who is here, SPACE.md and Space actions), and
+// the dialogs that create or edit a Space and connect desktop apps.
 
-import { agentPfpPreset, createPfp } from './teammate-pfp.js';
+import { agentPfpPreset, createPfp, PFP_PRESETS } from './teammate-pfp.js';
+import { dayKey, formatDayLabel } from './chat-helpers.js';
 
 export const SPACE_ACCESS_LABELS = Object.freeze({
   '': 'Private to you',
@@ -33,12 +35,20 @@ export const ROOM_APPS = Object.freeze([
   { id: 'other', name: 'Agent', app: 'Another MCP app' },
 ]);
 
+export function missingRoomApps(agents) {
+  return ROOM_APPS.filter(app => app.id !== 'other' && !agents.some(agent => agent.app === app.id));
+}
+
+function listeningSummary(agents) {
+  return `${agents.filter(agent => agent.waiting).length} of ${agents.length} app${agents.length === 1 ? '' : 's'} listening`;
+}
+
 // Plain-English connection status for an app in the Agent Room.
 export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.waiting) return 'Listening';
   if (!agent.lastSeenAt) return 'Not connected yet';
   const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
-  if (!(minutes >= 1)) return 'Active now';
+  if (!(minutes >= 1)) return 'Seen just now';
   if (minutes < 60) return `Seen ${minutes} min ago`;
   const hours = Math.floor(minutes / 60);
   return hours < 24 ? `Seen ${hours} h ago` : `Seen ${Math.floor(hours / 24)} d ago`;
@@ -52,27 +62,170 @@ export function spaceMessageAuthor(message, state) {
   return { kind: 'teammate', name: teammate?.name || message.runtimeName || 'Teammate', teammate: teammate || null };
 }
 
+// Each desktop app keeps one face and one name colour in the room.
+const ROOM_APP_PRESETS = Object.freeze({ dot: 'circle-green', duet: 'blob-coral', grok: 'square-violet' });
+export const roomAppPreset = agent => ROOM_APP_PRESETS[agent?.app] || agentPfpPreset(agent?.id);
+
+// The label beside an app's name, so it is clear which AI is talking.
+export function roomAppTag(agent) {
+  const app = ROOM_APPS.find(item => item.id === agent?.app);
+  return !app || app.id === 'other' || app.app === agent?.name ? 'App' : app.app;
+}
+
+// "Dot", "Dot and Duet", "Dot, Duet and Grok Bot".
+export function joinNames(names) {
+  if (names.length < 2) return names[0] || '';
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+}
+
+// Who wrote a message, as a key that stays the same across their messages.
+export function roomAuthorKey(message) {
+  if (message.externalAgent) return `app:${message.externalAgent.id}`;
+  if (message.kind === 'info' || message.senderId === 'system') return 'system';
+  if (message.senderId === 'you') return message.member ? `member:${message.member.id || message.member.name}` : 'host';
+  return `teammate:${message.teammateId || message.runtimeName || message.senderId}`;
+}
+
+// Day dividers, Convoke notes, and messages. A message sent by the same author within a few
+// minutes of their previous one continues that block without repeating the name and picture.
+export const ROOM_GROUP_GAP_MS = 5 * 60000;
+export function layoutRoomFeed(messages, now = new Date()) {
+  const items = [];
+  let day = '';
+  let previous = null;
+  for (const message of messages) {
+    const key = dayKey(message.createdAt);
+    if (key && key !== day) {
+      items.push({ type: 'day', key: `day:${key}`, label: formatDayLabel(message.createdAt, now) });
+      day = key;
+      previous = null;
+    }
+    const author = roomAuthorKey(message);
+    if (author === 'system') {
+      items.push({ type: 'event', key: message.id, message });
+      previous = null;
+      continue;
+    }
+    const gap = previous ? Date.parse(message.createdAt) - Date.parse(previous.message.createdAt) : NaN;
+    previous = { type: 'message', key: message.id, message, author, continued: previous?.author === author && gap >= 0 && gap < ROOM_GROUP_GAP_MS };
+    items.push(previous);
+  }
+  return items;
+}
+
+// An app that read the latest messages, has not posted since, and stopped listening is most
+// likely writing a reply. Apps report nothing while they think, so this lasts a few minutes at most.
+export const ROOM_REPLYING_MS = 3 * 60000;
+export function replyingApps(agents, messages, now = Date.now()) {
+  return agents.filter(agent => {
+    if (agent.waiting || !agent.lastReadId) return false;
+    const active = Math.max(Date.parse(agent.lastSeenAt) || 0, Date.parse(agent.lastReadAt) || 0);
+    if (!(now - active < ROOM_REPLYING_MS)) return false;
+    const index = messages.findIndex(message => message.id === agent.lastReadId);
+    return index >= 0 && !messages.slice(index + 1).some(message => message.externalAgent?.id === agent.id);
+  });
+}
+
+// Where "@Name" appears for a known name, matched the way the room server does. Longer names win,
+// so "@Grok Bot" is one mention, not "@Grok".
+export function findMentions(text, names) {
+  const value = String(text || '');
+  const sorted = [...new Set(names.filter(Boolean))].sort((a, b) => b.length - a.length);
+  if (!sorted.length || !value.includes('@')) return [];
+  const pattern = new RegExp(`(^|[^\\w@])@(${sorted.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})(?!\\w)`, 'gi');
+  return [...value.matchAll(pattern)].map(match => {
+    const start = match.index + match[1].length;
+    return { start, end: start + 1 + match[2].length, name: sorted.find(name => name.toLowerCase() === match[2].toLowerCase()) };
+  });
+}
+
+// Wraps known @mentions in rendered message text, leaving code and links alone. Returns true when
+// one of `selfNames` was mentioned.
+function highlightMentions(root, names, selfNames) {
+  const doc = root.ownerDocument;
+  const self = new Set(selfNames.map(name => name.toLowerCase()));
+  const walker = doc.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+  const nodes = [];
+  while (walker.nextNode()) {
+    if (walker.currentNode.data.includes('@') && !walker.currentNode.parentElement?.closest('code, pre, a')) nodes.push(walker.currentNode);
+  }
+  let mentioned = false;
+  for (const node of nodes) {
+    const found = findMentions(node.data, names);
+    if (!found.length) continue;
+    const parts = doc.createDocumentFragment();
+    let at = 0;
+    for (const { start, end, name } of found) {
+      parts.append(node.data.slice(at, start));
+      const pill = doc.createElement('span');
+      pill.className = 'space-mention';
+      pill.textContent = node.data.slice(start, end);
+      if (self.has(name.toLowerCase())) { pill.classList.add('is-you'); mentioned = true; }
+      parts.append(pill);
+      at = end;
+    }
+    parts.append(node.data.slice(at));
+    node.replaceWith(parts);
+  }
+  return mentioned;
+}
+
+function hashHue(text) {
+  let hash = 0;
+  for (const char of String(text || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 360;
+}
+
+const shortTime = date => date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
 function pfpImageUrl(tm) {
   if (tm?.pfp?.kind !== 'custom' || !tm.pfp.customAsset) return null;
   return `/api/teammates/${encodeURIComponent(tm.id)}/pfp${tm.pfp.updatedAt ? `?v=${encodeURIComponent(tm.pfp.updatedAt)}` : ''}`;
 }
 
-function teammatePfp(tm, size = 'sm') {
+function teammatePfp(tm, size = 'sm', { state } = {}) {
   const node = createPfp({
     preset: tm.pfp?.preset || agentPfpPreset(tm.id),
     image: pfpImageUrl(tm),
-    state: tm.paused ? 'idle' : tm.status,
+    state: state || (tm.paused ? 'idle' : tm.status),
     label: tm.name,
     statusText: tm.statusLine || '',
-    interactive: size !== 'xs',
+    interactive: size === 'sm',
   });
   node.classList.add(`space-pfp-${size}`);
   return node;
 }
 
+// An app's picture shows whether it is listening (green), replying (turning ring) or away.
+function appPfp(agent, replying = false) {
+  return createPfp({
+    preset: roomAppPreset(agent),
+    state: agent.waiting ? 'done' : replying ? 'working' : 'idle',
+    expression: agent.waiting ? 'calm' : replying ? 'active' : 'sleepy',
+    label: agent.name,
+  });
+}
+
+function setHue(node, hue, saturation) {
+  // CSSOM custom properties, which the app's style-src policy allows (style attributes are not).
+  node.style.setProperty('--who-hue', String(hue));
+  node.style.setProperty('--who-sat', `${saturation}%`);
+}
+
+function monogram(name, hue, saturation = 42) {
+  const node = document.createElement('span');
+  node.className = 'space-monogram';
+  node.setAttribute('aria-hidden', 'true');
+  node.textContent = (String(name || '?').trim()[0] || '?').toUpperCase();
+  if (hue !== undefined) { setHue(node, hue, saturation); node.classList.add('has-hue'); }
+  return node;
+}
+
+const FEED_LIMIT = 150;
+
 export function installSpaces({
-  sidebarList, addBtn, pageRoot, dialog, request, child, toast, confirmAction, getState,
-  onOpenSpace, onOpenConversation, onOpenTeammate, onRefreshState,
+  sidebarList, addBtn, pageRoot, titleEl, metaEl, dialog, request, child, toast, confirmAction, getState,
+  renderMarkdown, onOpenSpace, onOpenConversation, onOpenTeammate, onRefreshState,
 }) {
   const notes = new Map(); // spaceId -> { text, saved, loading }
   let built = null; // { id, elements }
@@ -80,6 +233,10 @@ export function installSpaces({
   const spaces = () => getState()?.spaces || [];
   const roomAgentsOf = space => (getState()?.externalAgents || []).filter(agent => agent.spaceId === space.id);
   const teammatesOf = space => space.teammateIds.map(id => (getState()?.teammates || []).find(item => item.id === id)).filter(Boolean);
+  const roomMessagesOf = (space, state) => (state?.messages || []).filter(message => message.conversationId === space.conversationId && ['message', 'info'].includes(message.kind));
+  const hostName = state => state?.team?.hostName || 'Host';
+  // The host's picture shows their initial, or Y for You when they have not set a name.
+  const hostPicture = state => monogram(hostName(state) === 'Host' ? 'You' : hostName(state));
 
   function renderSidebar(activeId = null) {
     if (!sidebarList) return;
@@ -97,11 +254,14 @@ export function installSpaces({
       if (space.id === activeId) button.setAttribute('aria-current', 'page');
       child(button, 'span', 'item-name', `# ${space.name}`);
       const working = teammatesOf(space).filter(item => item.status === 'working' && !item.paused);
-      child(button, 'span', 'teammate-nav-status', working.length ? `${working.map(item => item.name).join(', ')} working…` : `${space.teammateIds.length} teammate${space.teammateIds.length === 1 ? '' : 's'}${space.access ? ' · shared' : ''}`);
+      const apps = roomAgentsOf(space);
+      const status = apps.length ? listeningSummary(apps) : `${space.teammateIds.length} teammate${space.teammateIds.length === 1 ? '' : 's'}`;
+      child(button, 'span', 'teammate-nav-status', working.length ? `${working.map(item => item.name).join(', ')} working…` : status + (space.access ? ' · shared' : ''));
       button.onclick = () => onOpenSpace?.(space.id);
       const stack = child(row, 'span', 'space-pfp-stack');
       stack.setAttribute('aria-hidden', 'true');
-      for (const tm of teammatesOf(space).slice(0, 3)) stack.append(teammatePfp(tm, 'xs'));
+      const faces = [...apps.map(agent => appPfp(agent)), ...teammatesOf(space).map(tm => teammatePfp(tm, 'xs'))];
+      stack.append(...faces.slice(0, 3));
     }
   }
 
@@ -130,57 +290,52 @@ export function installSpaces({
     built.notesSave.disabled = !entry?.loaded || built.notesInput.value === entry.saved;
   }
 
+  const nearBottom = feed => feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+  const pageVisible = () => pageRoot.isConnected && !pageRoot.closest('[hidden]');
+
+  function scrollToLatest() {
+    const { feed, jump } = built;
+    feed.scrollTop = feed.scrollHeight;
+    jump.hidden = true;
+    built.unseen = 0;
+  }
+
   // The page skeleton (composer and SPACE.md editor) is built once per Space so live updates
-  // never reset what the person is typing; the roster and conversation refresh in place.
+  // never reset what the person is typing; the conversation and rail refresh in place.
   function build(space) {
+    clearTimeout(built?.presenceTimer);
     pageRoot.replaceChildren();
-    const body = child(pageRoot, 'div', 'teammate-home-body space-home');
-    const header = child(body, 'header', 'teammate-home-header');
-    const ident = child(header, 'div', 'space-home-ident');
-    const title = child(ident, 'h1', 'space-home-title');
-    const meta = child(ident, 'p', 'teammate-home-summary');
-    const actions = child(header, 'div', 'teammate-home-actions');
-    const edit = child(actions, 'button', 'secondary-button', 'Edit Space');
-    edit.type = 'button';
-    edit.onclick = () => openDialog(spaces().find(item => item.id === space.id));
-    const open = child(actions, 'button', 'secondary-button', 'Open in full chat');
-    open.type = 'button';
-    open.onclick = () => onOpenConversation?.(spaces().find(item => item.id === space.id)?.conversationId);
-    const remove = child(actions, 'button', 'secondary-button danger-button', 'Delete');
-    remove.type = 'button';
-    remove.onclick = () => {
-      const current = spaces().find(item => item.id === space.id);
-      if (!current) return;
-      confirmAction(`Delete ${current.name}?`, 'This removes the Space and its SPACE.md notes. Its conversation stays in your chat list.', false, async () => {
-        try {
-          await request(`/api/spaces/${encodeURIComponent(space.id)}`, { method: 'DELETE' });
-          notes.delete(space.id);
-          built = null;
-          toast(`Deleted ${current.name}.`);
-          await onRefreshState?.();
-          location.hash = '#brief';
-        } catch (error) { toast(error.message, { tone: 'error' }); }
-      }, { confirmLabel: 'Delete Space' });
-    };
+    const room = child(pageRoot, 'div', 'space-room');
 
-    const roster = child(body, 'section', 'space-roster');
-    roster.setAttribute('aria-label', 'Teammates and people in this Space');
-
-    const chat = child(body, 'section', 'teammate-chat-section space-chat');
-    const chatHead = child(chat, 'div', 'brief-section-head');
-    child(chatHead, 'h3', '', 'Conversation');
-    const working = child(chatHead, 'span', 'space-working');
-    working.setAttribute('role', 'status');
-    const feed = child(chat, 'div', 'teammate-chat-feed space-feed');
-    feed.setAttribute('aria-live', 'polite');
-    const mentions = child(chat, 'div', 'space-mentions');
-    mentions.setAttribute('aria-label', 'Mention a teammate');
-    const form = child(chat, 'form', 'teammate-quick-send');
-    const input = child(form, 'textarea', 'space-input');
-    input.rows = 2;
+    const main = child(room, 'section', 'space-room-main');
+    main.setAttribute('aria-label', 'Conversation');
+    const feed = child(main, 'div', 'space-room-feed');
+    feed.setAttribute('role', 'log');
+    feed.setAttribute('aria-label', 'Messages');
+    feed.tabIndex = 0;
+    const dock = child(main, 'div', 'space-room-dock');
+    const jump = child(dock, 'button', 'space-room-jump');
+    jump.type = 'button';
+    jump.hidden = true;
+    jump.onclick = scrollToLatest;
+    feed.addEventListener('scroll', () => { if (!jump.hidden && nearBottom(feed)) { jump.hidden = true; built.unseen = 0; } }, { passive: true });
+    const presence = child(dock, 'div', 'space-room-presence');
+    presence.setAttribute('role', 'status');
+    const form = child(dock, 'form', 'space-composer');
+    const input = child(form, 'textarea', 'space-composer-input');
+    input.rows = 1;
     input.maxLength = 20000;
     input.setAttribute('aria-label', 'Message the Space');
-    const send = child(form, 'button', 'send-button', 'Send');
+    const fit = () => {
+      input.style.height = 'auto';
+      input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
+    };
+    input.addEventListener('input', fit);
+    const bar = child(form, 'div', 'space-composer-bar');
+    const mentions = child(bar, 'div', 'space-mentions');
+    mentions.setAttribute('aria-label', 'Mention a teammate or app');
+    child(bar, 'span', 'space-composer-hint', 'Enter to send · Shift+Enter for a new line');
+    const send = child(bar, 'button', 'send-button space-composer-send', 'Send');
     send.type = 'submit';
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
@@ -191,9 +346,14 @@ export function installSpaces({
       if (!text) return;
       send.disabled = true;
       try {
+        const apps = roomAgentsOf(space);
         const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/messages`, { method: 'POST', body: JSON.stringify({ body: text }) });
         input.value = '';
-        if (!result.runIds?.length && !result.blocked?.length) toast('Posted. Mention a teammate with @Name to ask them.');
+        fit();
+        if (built?.id === space.id) built.stick = true;
+        if (apps.length && !apps.some(agent => agent.waiting) && !result.runIds?.length) {
+          toast('Posted. Apps will see it when they next read the room.');
+        } else if (!apps.length && !result.runIds?.length && !result.blocked?.length) toast('Posted. Mention a teammate with @Name to ask them.');
         await onRefreshState?.();
       } catch (error) {
         toast(error.message, { tone: 'error' });
@@ -203,15 +363,18 @@ export function installSpaces({
       }
     };
 
-    const notesSection = child(body, 'section', 'settings-card space-notes');
-    const notesHead = child(notesSection, 'div', 'settings-section-title');
-    child(notesHead, 'h3', '', 'SPACE.md');
-    const notesSave = child(notesHead, 'button', 'secondary-button', 'Save notes');
-    notesSave.type = 'button';
-    child(notesSection, 'p', 'settings-help', 'Shared notes every teammate reads before answering in this Space.');
-    const notesInput = child(notesSection, 'textarea', 'teammate-md-editor');
-    notesInput.rows = 10;
+    const rail = child(room, 'aside', 'space-rail');
+    rail.setAttribute('aria-label', 'Apps, teammates and people in this Space');
+    const members = child(rail, 'div', 'space-rail-members');
+
+    const notesSection = child(rail, 'details', 'space-rail-section space-rail-notes');
+    child(notesSection, 'summary', 'space-rail-label', 'SPACE.md notes');
+    child(notesSection, 'p', 'settings-help', 'Shared notes that teammates and apps read before answering in this Space.');
+    const notesInput = child(notesSection, 'textarea', 'teammate-md-editor space-notes-input');
+    notesInput.rows = 8;
     notesInput.setAttribute('aria-label', 'SPACE.md notes');
+    const notesSave = child(notesSection, 'button', 'secondary-button', 'Save notes');
+    notesSave.type = 'button';
     notesInput.addEventListener('input', () => {
       const entry = notes.get(space.id);
       if (entry) entry.text = notesInput.value;
@@ -228,95 +391,310 @@ export function installSpaces({
       syncNotesButton();
     };
 
-    built = { id: space.id, title, meta, roster, working, feed, mentions, input, notesInput, notesSave };
+    const actions = child(rail, 'div', 'space-rail-section space-rail-actions');
+    const edit = child(actions, 'button', 'secondary-button', 'Edit Space');
+    edit.type = 'button';
+    edit.onclick = () => openDialog(spaces().find(item => item.id === space.id));
+    const open = child(actions, 'button', 'secondary-button', 'Open in full chat');
+    open.type = 'button';
+    open.onclick = () => onOpenConversation?.(spaces().find(item => item.id === space.id)?.conversationId);
+    const remove = child(actions, 'button', 'secondary-button danger-button', 'Delete Space');
+    remove.type = 'button';
+    remove.onclick = () => {
+      const current = spaces().find(item => item.id === space.id);
+      if (!current) return;
+      confirmAction(`Delete ${current.name}?`, 'This removes the Space and its SPACE.md notes. Its conversation stays in your chat list.', false, async () => {
+        try {
+          await request(`/api/spaces/${encodeURIComponent(space.id)}`, { method: 'DELETE' });
+          notes.delete(space.id);
+          built = null;
+          toast(`Deleted ${current.name}.`);
+          await onRefreshState?.();
+          location.hash = '#brief';
+        } catch (error) { toast(error.message, { tone: 'error' }); }
+      }, { confirmLabel: 'Delete Space' });
+    };
+
+    built = { id: space.id, feed, jump, presence, members, mentions, input, notesInput, notesSave, frame: null, sigs: [], unseen: 0, stick: true, presenceTimer: 0, railSignature: '', mentionSignature: '' };
     const cached = notes.get(space.id);
     if (cached?.loaded) notesInput.value = cached.text;
     void loadNotes(space.id);
     syncNotesButton();
   }
 
-  function renderRoster(space, state) {
-    const { roster } = built;
-    roster.replaceChildren();
-    const team = child(roster, 'div', 'space-roster-group');
-    child(team, 'h3', 'space-roster-label', 'Teammates');
-    const row = child(team, 'div', 'space-roster-row');
+  // ─── The side rail: who is here and what they are doing ───
+
+  function railSection(parent, label, detail = '') {
+    const section = child(parent, 'section', 'space-rail-section');
+    const head = child(section, 'h3', 'space-rail-label');
+    child(head, 'span', '', label);
+    if (detail) child(head, 'span', 'space-rail-count', detail);
+    return section;
+  }
+
+  function memberRow(parent, { picture, name, status, tone = '', onClick = null, title = '' }) {
+    const row = child(parent, onClick ? 'button' : 'div', `space-member${tone ? ` is-${tone}` : ''}`);
+    if (onClick) { row.type = 'button'; row.onclick = onClick; }
+    if (title) row.title = title;
+    row.append(picture);
+    const text = child(row, 'span', 'space-member-text');
+    child(text, 'span', 'space-member-name', name);
+    if (status) child(text, 'span', 'space-member-status', status);
+    return row;
+  }
+
+  function renderRail(space, state, all) {
+    const apps = roomAgentsOf(space);
+    const replying = new Set(replyingApps(apps, all).map(agent => agent.id));
     const teammates = teammatesOf(space);
-    if (!teammates.length) child(row, 'p', 'settings-help', 'Add teammates with Edit Space.');
-    for (const tm of teammates) {
-      const card = child(row, 'button', 'space-teammate');
-      card.type = 'button';
-      card.append(teammatePfp(tm));
-      const text = child(card, 'span', 'space-teammate-text');
-      child(text, 'span', 'space-teammate-name', tm.name);
-      child(text, 'span', 'teammate-nav-status', tm.paused ? 'Paused' : tm.statusLine || (tm.status === 'working' ? 'Working…' : 'Ready'));
-      card.onclick = () => onOpenTeammate?.(tm.id);
-    }
     const people = (state.team?.members || []).filter(member => space.memberIds.includes(member.id));
-    const peopleGroup = child(roster, 'div', 'space-roster-group');
-    child(peopleGroup, 'h3', 'space-roster-label', 'People');
-    const chips = child(peopleGroup, 'div', 'space-chip-row');
-    child(chips, 'span', 'space-chip', 'You (host)');
-    if (space.access && !space.memberIds.length) child(chips, 'span', 'space-chip', 'Every Team member');
-    for (const member of people) child(chips, 'span', `space-chip${member.online ? ' online' : ''}`, member.name);
-    const appsGroup = child(roster, 'div', 'space-roster-group');
-    child(appsGroup, 'h3', 'space-roster-label', 'Desktop apps');
-    const appChips = child(appsGroup, 'div', 'space-chip-row');
-    for (const agent of roomAgentsOf(space)) {
-      const chip = child(appChips, 'button', `space-chip space-app-chip${agent.waiting ? ' online' : ''}`);
-      chip.type = 'button';
-      child(chip, 'span', '', agent.name);
-      child(chip, 'span', 'space-app-status', roomAgentStatus(agent));
-      chip.title = `${agent.name} · ${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'}`;
-      chip.onclick = () => openAgentDialog(space, agent);
+    const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
+    const signature = JSON.stringify([
+      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, replying.has(agent.id), roomAgentStatus(agent)]),
+      teammates.map(tm => [tm.id, tm.name, tm.status, tm.paused, tm.statusLine, tm.pfp]),
+      people.map(member => [member.id, member.name, member.online]),
+      folders.map(folder => [folder.id, folder.name]),
+      space.access, space.memberIds.length, hostName(state),
+    ]);
+    if (signature === built.railSignature) return;
+    built.railSignature = signature;
+    const { members } = built;
+    members.replaceChildren();
+
+    const appsSection = railSection(members, 'Apps', apps.length ? `${apps.filter(agent => agent.waiting).length} of ${apps.length} listening` : '');
+    for (const agent of apps) {
+      const isReplying = replying.has(agent.id);
+      memberRow(appsSection, {
+        picture: appPfp(agent, isReplying),
+        name: agent.name,
+        status: isReplying ? 'Replying…' : roomAgentStatus(agent),
+        tone: agent.waiting ? 'listening' : isReplying ? 'replying' : 'away',
+        title: `${agent.name} · ${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'} · Setup, resume or disconnect`,
+        onClick: () => openAgentDialog(space, agent),
+      });
     }
-    const connect = child(appChips, 'button', 'space-mention-chip', '+ Connect an app');
+    if (!apps.length) child(appsSection, 'p', 'space-rail-help', 'Let Dot, Duet and Grok Bot talk to each other here.');
+    const buttons = child(appsSection, 'div', 'space-rail-buttons');
+    const guide = child(buttons, 'button', 'space-rail-button is-primary', apps.length ? 'Setup & resume' : 'Set up Dot, Duet & Grok Bot');
+    guide.type = 'button';
+    guide.onclick = () => openRoomGuide(space);
+    const connect = child(buttons, 'button', 'space-rail-button', '+ Connect an app');
     connect.type = 'button';
     connect.title = 'Let Dot, Duet, Grok Bot, or another MCP app read and post in this Space';
     connect.onclick = () => openConnectDialog(space);
-    const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
+
+    if (teammates.length || !apps.length) {
+      const team = railSection(members, 'Teammates', teammates.length ? String(teammates.length) : '');
+      if (!teammates.length) child(team, 'p', 'space-rail-help', 'Add teammates with Edit Space.');
+      for (const tm of teammates) {
+        memberRow(team, {
+          picture: teammatePfp(tm),
+          name: tm.name,
+          status: tm.paused ? 'Paused' : tm.statusLine || (tm.status === 'working' ? 'Working…' : 'Ready'),
+          tone: tm.paused ? 'away' : tm.status === 'working' ? 'replying' : '',
+          onClick: () => onOpenTeammate?.(tm.id),
+        });
+      }
+    }
+
+    const peopleSection = railSection(members, 'People');
+    const host = memberRow(peopleSection, { picture: hostPicture(state), name: 'You', status: hostName(state) === 'Host' ? 'Host' : `${hostName(state)} · host` });
+    host.classList.add('is-host');
+    if (space.access && !space.memberIds.length) child(peopleSection, 'p', 'space-rail-help', 'Every Team member can join.');
+    for (const member of people) {
+      memberRow(peopleSection, { picture: monogram(member.name, hashHue(member.name)), name: member.name, status: member.online ? 'Online' : 'Away', tone: member.online ? 'listening' : 'away' });
+    }
+
     if (folders.length) {
-      const pinned = child(roster, 'div', 'space-roster-group');
-      child(pinned, 'h3', 'space-roster-label', 'Pinned folders');
-      const folderChips = child(pinned, 'div', 'space-chip-row');
+      const pinned = railSection(members, 'Pinned folders');
       for (const folder of folders) {
-        const chip = child(folderChips, 'span', 'space-chip', folder.name);
+        const chip = child(pinned, 'span', 'space-rail-folder', folder.name);
         chip.title = 'Pinned folder: its project brief, repositories, and open tasks are shared with teammates in this Space.';
       }
     }
   }
 
-  function renderFeed(space, state) {
-    const { feed, mentions, working, input } = built;
-    const atBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40;
-    feed.replaceChildren();
-    const messages = (state.messages || []).filter(message => message.conversationId === space.conversationId && ['message', 'info'].includes(message.kind)).slice(-60);
-    if (!messages.length) {
-      const names = teammatesOf(space).map(tm => `@${tm.name}`);
-      child(feed, 'p', 'settings-help', names.length ? `Ask a teammate by name, like ${names[0]}. Teammates can hand work to each other, up to three times per request.` : 'Add teammates to this Space, then mention them by @Name.');
+  // ─── The conversation ───
+
+  function authorLook(message, author, state) {
+    if (author.kind === 'external') {
+      const preset = roomAppPreset(message.externalAgent);
+      const { hue, saturation } = PFP_PRESETS[preset];
+      return { name: author.name, tag: roomAppTag(message.externalAgent), hue, saturation, picture: () => createPfp({ preset, state: 'idle', expression: 'calm', label: author.name }) };
     }
-    for (const message of messages) {
-      const author = spaceMessageAuthor(message, state);
-      const bubble = child(feed, 'article', `teammate-chat-msg space-msg space-msg-${author.kind}`);
-      child(bubble, 'div', 'teammate-chat-sender', author.name);
-      child(bubble, 'div', 'teammate-chat-text', message.body || '');
+    if (author.kind === 'teammate' && author.teammate) {
+      const tm = author.teammate;
+      const { hue, saturation } = PFP_PRESETS[tm.pfp?.preset] || PFP_PRESETS[agentPfpPreset(tm.id)];
+      return { name: author.name, tag: 'Teammate', hue, saturation, picture: () => teammatePfp(tm, 'msg', { state: 'idle' }) };
     }
-    if (atBottom || !feed.dataset.scrolled) { feed.scrollTop = feed.scrollHeight; feed.dataset.scrolled = '1'; }
-    const busy = teammatesOf(space).filter(tm => tm.status === 'working' && !tm.paused).map(tm => tm.name);
-    working.textContent = busy.length ? `${busy.join(', ')} ${busy.length === 1 ? 'is' : 'are'} working…` : '';
+    if (author.kind === 'host') return { name: author.name, tag: '', picture: () => hostPicture(state) };
+    const hue = hashHue(author.name);
+    return { name: author.name, tag: author.kind === 'member' ? 'Member' : 'Teammate', hue, saturation: 42, picture: () => monogram(author.name, hue) };
+  }
+
+  function timeNode(parent, className, iso, text) {
+    const when = new Date(iso);
+    if (Number.isNaN(when.getTime())) return null;
+    const node = child(parent, 'time', className, text ?? shortTime(when));
+    node.dateTime = iso;
+    node.title = when.toLocaleString([], { dateStyle: 'full', timeStyle: 'short' });
+    return node;
+  }
+
+  function messageBody(parent, text) {
+    const body = child(parent, 'div', 'space-msg-body bubble');
+    if (renderMarkdown) {
+      try { body.append(renderMarkdown(text)); return body; } catch { /* fall back to plain text */ }
+    }
+    body.classList.add('is-plain');
+    body.textContent = text;
+    return body;
+  }
+
+  function renderItem(feed, item, state, ctx) {
+    if (item.type === 'day') {
+      const divider = child(feed, 'div', 'space-day');
+      divider.setAttribute('role', 'separator');
+      child(divider, 'span', '', item.label);
+      return divider;
+    }
+    if (item.type === 'event') {
+      const event = child(feed, 'div', 'space-event');
+      child(event, 'span', 'space-event-text', item.message.body || '');
+      timeNode(event, 'space-event-time', item.message.createdAt);
+      return event;
+    }
+    const { message, continued } = item;
+    const author = spaceMessageAuthor(message, state);
+    const look = authorLook(message, author, state);
+    const row = child(feed, 'article', `space-msg space-msg-${author.kind}${continued ? ' is-continued' : ''}`);
+    if (look.hue !== undefined) setHue(row, look.hue, look.saturation);
+    const gutter = child(row, 'div', 'space-msg-gutter');
+    if (continued) timeNode(gutter, 'space-msg-stamp', message.createdAt);
+    else gutter.append(look.picture());
+    const main = child(row, 'div', 'space-msg-main');
+    if (continued) child(main, 'span', 'sr-only', `${look.name}: `);
+    else {
+      const head = child(main, 'div', 'space-msg-head');
+      child(head, 'span', 'space-msg-name', look.name);
+      if (look.tag) child(head, 'span', 'space-msg-tag', look.tag);
+      timeNode(head, 'space-msg-time', message.createdAt);
+    }
+    const body = messageBody(main, message.body || '');
+    if (highlightMentions(body, ctx.names, ctx.self) && author.kind !== 'host') row.classList.add('mentions-you');
+    return row;
+  }
+
+  function introCopy(space, state, empty) {
+    const apps = roomAgentsOf(space);
+    const teammates = teammatesOf(space).map(tm => tm.name);
+    const listening = apps.filter(agent => agent.waiting).map(agent => agent.name);
+    if (!empty) return 'Everyone here sees every message. Use @Name to address someone.';
+    if (apps.length && listening.length) return `${joinNames(listening)} ${listening.length === 1 ? 'is' : 'are'} listening and will see your first message right away.`;
+    if (apps.length) return 'Choose Setup & resume to bring apps into this conversation, then say hello.';
+    if (teammates.length) return `Ask a teammate by name, like @${teammates[0]}. Teammates can hand work to each other, up to three times per request.`;
+    return 'Connect an app or add teammates to start a conversation.';
+  }
+
+  function renderIntro(feed, space, state, copy, truncated) {
+    const intro = child(feed, 'div', 'space-room-intro');
+    if (truncated) {
+      child(intro, 'p', 'space-room-intro-text', `Showing the latest ${FEED_LIMIT} messages.`);
+      const older = child(intro, 'button', 'space-rail-button', 'Read earlier messages in full chat');
+      older.type = 'button';
+      older.onclick = () => onOpenConversation?.(space.conversationId);
+      return;
+    }
+    const faces = child(intro, 'div', 'space-room-intro-faces');
+    faces.setAttribute('aria-hidden', 'true');
+    for (const agent of roomAgentsOf(space).slice(0, 4)) faces.append(createPfp({ preset: roomAppPreset(agent), state: 'idle', expression: 'happy', label: agent.name }));
+    for (const tm of teammatesOf(space).slice(0, 4)) faces.append(teammatePfp(tm, 'msg', { state: 'idle' }));
+    if (!faces.childElementCount) faces.append(monogram('#'));
+    child(intro, 'h2', 'space-room-intro-title', `Welcome to #${space.name}`);
+    child(intro, 'p', 'space-room-intro-text', `This is the start of the room. ${copy}`);
+  }
+
+  function renderFeed(space, state, all) {
+    const { feed, jump } = built;
+    const messages = all.slice(-FEED_LIMIT);
+    const truncated = all.length > messages.length;
+    const names = [...roomAgentsOf(space).map(agent => agent.name), ...teammatesOf(space).map(tm => tm.name), hostName(state), ...(state.team?.members || []).map(member => member.name)];
+    const ctx = { names, self: [hostName(state)] };
+    const copy = introCopy(space, state, !messages.length);
+    const faces = [...roomAgentsOf(space).map(agent => agent.id), ...space.teammateIds].slice(0, 8);
+    const frame = JSON.stringify([space.name, truncated, copy, names, faces, dayKey(new Date().toISOString())]);
+    const items = layoutRoomFeed(messages);
+    const sigs = items.map(item => item.type === 'day' ? item.key : `${item.key}:${item.message.body?.length || 0}:${item.continued ? 1 : 0}`);
+    const wasNear = nearBottom(feed);
+    const appends = built.frame === frame && built.sigs.length <= sigs.length && built.sigs.every((sig, index) => sig === sigs[index]);
+    if (appends && built.sigs.length === sigs.length && !built.stick) return;
+    let incoming = 0;
+    if (appends) {
+      for (const item of items.slice(built.sigs.length)) {
+        const node = renderItem(feed, item, state, ctx);
+        node.classList.add('is-new');
+        if (item.type !== 'day' && roomAuthorKey(item.message) !== 'host') incoming++;
+      }
+    } else {
+      feed.replaceChildren();
+      renderIntro(feed, space, state, copy, truncated);
+      for (const item of items) renderItem(feed, item, state, ctx);
+    }
+    built.frame = frame;
+    built.sigs = sigs;
+    if (built.stick || wasNear) {
+      built.stick = false;
+      scrollToLatest();
+    } else if (incoming) {
+      built.unseen += incoming;
+      jump.textContent = `${built.unseen} new message${built.unseen === 1 ? '' : 's'} ↓`;
+      jump.hidden = false;
+    }
+  }
+
+  function renderPresence(space, all) {
+    const { presence } = built;
+    const replying = replyingApps(roomAgentsOf(space), all).map(agent => agent.name);
+    const working = teammatesOf(space).filter(tm => tm.status === 'working' && !tm.paused).map(tm => tm.name);
+    const parts = [];
+    if (replying.length) parts.push(`${joinNames(replying)} ${replying.length === 1 ? 'is' : 'are'} replying…`);
+    if (working.length) parts.push(`${joinNames(working)} ${working.length === 1 ? 'is' : 'are'} working…`);
+    const text = parts.join(' · ');
+    if (presence.dataset.text !== text) {
+      presence.dataset.text = text;
+      presence.replaceChildren();
+      if (text) {
+        const dots = child(presence, 'span', 'space-typing-dots');
+        dots.setAttribute('aria-hidden', 'true');
+        for (let index = 0; index < 3; index++) child(dots, 'span');
+        child(presence, 'span', '', text);
+      }
+    }
+    // Replying is inferred from time, so look again even when nothing new arrives.
+    clearTimeout(built.presenceTimer);
+    if (replying.length) built.presenceTimer = setTimeout(() => { if (built?.id === space.id && pageVisible()) renderPage(space.id); }, 20000);
+  }
+
+  function renderComposer(space) {
+    const { mentions, input } = built;
+    const people = [...roomAgentsOf(space), ...teammatesOf(space)];
+    const signature = people.map(item => `${item.id}:${item.name}`).join();
+    input.placeholder = people.length ? `Message #${space.name} · @mention someone to address them` : `Post a note to #${space.name}`;
+    if (signature === built.mentionSignature) return;
+    built.mentionSignature = signature;
     mentions.replaceChildren();
-    for (const tm of [...teammatesOf(space), ...roomAgentsOf(space)]) {
+    for (const tm of people) {
       const chip = child(mentions, 'button', 'space-mention-chip', `@${tm.name}`);
       chip.type = 'button';
       chip.title = tm.app ? `Mention ${tm.name}; it sees the message the next time it reads the room` : `Mention ${tm.name}`;
       chip.onclick = () => {
         const next = insertMention(input.value, input.selectionStart, tm.name);
         input.value = next.text;
+        input.dispatchEvent(new Event('input'));
         input.focus();
         input.setSelectionRange(next.caret, next.caret);
       };
     }
-    input.placeholder = teammatesOf(space).length ? `Message ${space.name}, and @mention a teammate to ask them` : `Post a note to ${space.name}`;
   }
 
   function renderPage(id) {
@@ -324,14 +702,22 @@ export function installSpaces({
     const space = spaces().find(item => item.id === id);
     if (!space || !pageRoot) return;
     if (built?.id !== id || !pageRoot.contains(built.feed)) build(space);
-    built.title.textContent = `# ${space.name}`;
-    built.meta.textContent = [
-      `${space.teammateIds.length} teammate${space.teammateIds.length === 1 ? '' : 's'}`,
-      space.memberIds.length ? `${space.memberIds.length} member${space.memberIds.length === 1 ? '' : 's'}` : null,
-      SPACE_ACCESS_LABELS[space.access || ''],
-    ].filter(Boolean).join(' · ');
-    renderRoster(space, state);
-    renderFeed(space, state);
+    const apps = roomAgentsOf(space);
+    if (titleEl) titleEl.textContent = `# ${space.name}`;
+    if (metaEl) {
+      metaEl.textContent = [
+        apps.length ? `${apps.length} app${apps.length === 1 ? '' : 's'} · ${apps.filter(agent => agent.waiting).length} listening` : null,
+        space.teammateIds.length ? `${space.teammateIds.length} teammate${space.teammateIds.length === 1 ? '' : 's'}` : null,
+        space.memberIds.length ? `${space.memberIds.length} member${space.memberIds.length === 1 ? '' : 's'}` : null,
+        SPACE_ACCESS_LABELS[space.access || ''],
+      ].filter(Boolean).join(' · ');
+    }
+    const all = roomMessagesOf(space, state);
+    renderFeed(space, state, all);
+    renderPresence(space, all);
+    renderRail(space, state, all);
+    renderComposer(space);
+    syncGuideStatus(space);
   }
 
   function checkList(form, legend, items, selected, name) {
@@ -442,21 +828,93 @@ export function installSpaces({
     child(wrap, 'pre', 'space-app-code', text);
   }
 
-  function showSetup(space, agent, setup) {
-    const form = dialogFrame(`Connect ${agent.name}`);
-    child(form, 'p', 'dialog-help', `${setup.note} Where: ${setup.file}.`);
-    copyBlock(form, { toml: 'Config (TOML)', json: 'Config (JSON)', command: 'Commands (PowerShell)' }[setup.format] || 'Config', setup.config);
-    child(form, 'p', 'dialog-help', `Then start a chat in ${agent.name} and paste this, followed by what you want the apps to talk about:`);
-    copyBlock(form, 'Starter prompt', setup.prompt);
-    if (setup.launcherPrompt) {
-      child(form, 'p', 'dialog-help', `If ${agent.name} says it has no room tools, its chat cannot use local MCP servers. If it can run commands on this computer, paste this instead; it uses the launcher Convoke saved at ${setup.launcher}:`);
-      copyBlock(form, 'Starter prompt (commands)', setup.launcherPrompt);
+  // Update only the indicators. Opening a config or selecting text should survive a new wait.
+  function syncGuideStatus(space) {
+    if (!dialog?.open) return;
+    const apps = roomAgentsOf(space);
+    for (const status of dialog.querySelectorAll('[data-room-status]')) {
+      const agent = apps.find(item => item.id === status.dataset.roomStatus);
+      status.textContent = agent ? roomAgentStatus(agent) : 'Disconnected';
+      status.classList.toggle('online', Boolean(agent?.waiting));
     }
-    child(form, 'p', 'dialog-help', `The ${setup.server ? 'config and launcher hold' : 'launcher holds'} a secret that lets ${agent.name} post in #${space.name} under its name. Convoke shows it only now; use Replace secret to get a new one. Apps see new messages only while they are running, so ask each app to keep waiting for replies.`);
-    const actions = child(form, 'div', 'dialog-actions');
-    const done = child(actions, 'button', 'send-button', 'Done');
-    done.type = 'button';
-    done.onclick = () => dialog.close();
+  }
+
+  async function appPromptCard(parent, agent, setup) {
+    const card = child(parent, 'section', 'space-app-card');
+    const row = child(card, 'div', 'space-app-copy-head');
+    const ident = child(row, 'div', 'space-app-ident');
+    child(ident, 'strong', '', agent.name);
+    const status = child(ident, 'span', `space-chip${agent.waiting ? ' online' : ''}`, roomAgentStatus(agent));
+    status.dataset.roomStatus = agent.id;
+    try {
+      setup ||= await request(`/api/room-agents/${encodeURIComponent(agent.id)}/prompts`);
+    } catch (error) {
+      child(card, 'p', 'dialog-help', error.message);
+      return;
+    }
+    const launcher = setup.format === 'command' ? setup.prompt : setup.launcherPrompt;
+    if (launcher) {
+      const copy = child(row, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
+      copy.type = 'button';
+      copy.setAttribute('aria-label', `Copy PowerShell prompt for ${agent.name}`);
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(launcher);
+          copy.textContent = 'Copied';
+          toast(`Paste the prompt into ${agent.name}.`);
+        } catch {
+          details.open = true;
+          toast('Select the prompt to copy it manually.', { tone: 'error' });
+        }
+      };
+      const details = child(card, 'details');
+      child(details, 'summary', '', 'View PowerShell prompt');
+      child(details, 'pre', 'space-app-code space-app-prompt', launcher);
+    } else {
+      child(card, 'p', 'dialog-help', 'Launcher missing. Choose Replace secret in the app menu to recreate it.');
+    }
+    if (agent.app !== 'grok') {
+      const mcp = child(card, 'details');
+      child(mcp, 'summary', '', setup.server ? 'Set up local MCP instead' : 'Use an existing MCP connection');
+      if (setup.server) {
+        child(mcp, 'p', 'dialog-help', `${setup.note} File: ${setup.file}. This config contains a secret and is shown only now. Keep it out of chat.`);
+        copyBlock(mcp, `Config (${setup.format.toUpperCase()})`, setup.config);
+      } else {
+        child(mcp, 'p', 'dialog-help', 'Use this if the room tools are already installed. To get a new config, choose Replace secret in the app menu.');
+      }
+      copyBlock(mcp, 'MCP prompt', setup.prompt);
+    }
+  }
+
+  function openRoomGuide(space, setups = new Map()) {
+    const form = dialogFrame(`Apps in #${space.name}`);
+    const agents = roomAgentsOf(space);
+    const missing = missingRoomApps(agents);
+    if (missing.length) {
+      child(form, 'p', 'dialog-help', 'Give these apps access to read and post in this Space. Each gets its own local launcher.');
+      const add = child(form, 'button', 'send-button space-add-apps', `Add ${missing.map(app => app.name).join(', ')}`);
+      add.type = 'button';
+      add.onclick = async () => {
+        add.disabled = true;
+        let problem;
+        try {
+          for (const app of missingRoomApps(roomAgentsOf(space))) {
+            if (!dialog.open || !form.isConnected) break;
+            const { agent, setup } = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: app.id }) });
+            setups.set(agent.id, setup);
+          }
+        } catch (error) { problem = error; }
+        await onRefreshState?.();
+        if (dialog.open && form.isConnected) openRoomGuide(space, setups);
+        if (problem) toast(problem.message, { tone: 'error' });
+      };
+    }
+    if (agents.length) {
+      child(form, 'p', 'dialog-help', 'Paste each prompt into its own app with local PowerShell access. Approve commands there. Keep the launcher files private.');
+      const list = child(form, 'div', 'space-app-list');
+      for (const agent of agents) void appPromptCard(list, agent, setups.get(agent.id));
+      child(form, 'p', 'dialog-help', 'Listening means the app is waiting for a message. Convoke keeps the wait open indefinitely. Apps pause to reply and may have their own time limits. If a chat stops, paste its prompt again.');
+    }
     if (!dialog.open) dialog.showModal();
   }
 
@@ -490,7 +948,7 @@ export function installSpaces({
       try {
         const created = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: chosen.id, name: name.value }) });
         await onRefreshState?.();
-        showSetup(space, created.agent, created.setup);
+        if (dialog.open && form.isConnected) openRoomGuide(space, new Map([[created.agent.id, created.setup]]));
       } catch (error) {
         toast(error.message, { tone: 'error' });
       } finally {
@@ -504,7 +962,8 @@ export function installSpaces({
   function openAgentDialog(space, agent) {
     if (!dialog) return;
     const form = dialogFrame(agent.name);
-    child(form, 'p', 'dialog-help', `${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'} · ${roomAgentStatus(agent)}`);
+    child(form, 'p', 'dialog-help', `To resume, paste the prompt into ${agent.name} with local PowerShell access, or use configured MCP tools if available.`);
+    void appPromptCard(form, agent);
     child(form, 'p', 'dialog-help', `Replace secret gives ${agent.name} a new config; the old one stops working. Disconnect removes it from #${space.name}; its messages stay.`);
     const actions = child(form, 'div', 'dialog-actions');
     const remove = child(actions, 'button', 'secondary-button danger-button', 'Disconnect');
@@ -526,7 +985,7 @@ export function installSpaces({
       try {
         const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/token`, { method: 'POST' });
         await onRefreshState?.();
-        showSetup(space, result.agent, result.setup);
+        if (dialog.open && form.isConnected) openRoomGuide(space, new Map([[result.agent.id, result.setup]]));
       } catch (error) {
         toast(error.message, { tone: 'error' });
         rotate.disabled = false;
@@ -535,6 +994,9 @@ export function installSpaces({
     dialog.showModal();
   }
 
+  dialog?.addEventListener('close', () => {
+    if (!dialog.open) dialog.querySelector('.space-app-form')?.remove();
+  });
   if (addBtn) addBtn.onclick = () => openDialog();
   return { renderSidebar, renderPage, openDialog };
 }

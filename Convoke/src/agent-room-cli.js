@@ -7,6 +7,7 @@
 //   room history              the recent conversation
 //   room send <text...>       post a message (or: room send --file <utf-8 file>, or pipe text in)
 //   room wait [seconds]       wait for someone else to post (default 45, at most 600)
+//   room listen               wait indefinitely for the next message (Ctrl+C to stop)
 //
 // Convoke writes a launcher (.cmd) for each app that sets CONVOKE_ROOM_FILE and CONVOKE_ROOM_TOKEN.
 
@@ -20,6 +21,7 @@ export const ROOM_USAGE = `Usage:
   room read                 new messages
   room history              the recent conversation
   room send <text>          post a message (or --file <path>, or pipe text in)
+  room listen               get new messages or wait indefinitely (Ctrl+C to stop)
   room wait [seconds]       wait for replies (default 45, at most 600)`;
 
 async function readStdin() {
@@ -35,6 +37,7 @@ export async function toolCall(argv, { readFile = path => readFileSync(path, 'ut
   if (command === 'info') return { name: 'room_info', arguments: {} };
   if (command === 'read') return { name: 'room_read', arguments: {} };
   if (command === 'history') return { name: 'room_read', arguments: { history: true } };
+  if (command === 'listen') return { name: 'room_wait', arguments: { indefinite: true } };
   if (command === 'wait') {
     const seconds = rest.length ? Number(rest[0]) : 45;
     if (!Number.isInteger(seconds) || seconds < 5 || seconds > 600) return { error: 'Wait between 5 and 600 seconds.' };
@@ -54,7 +57,7 @@ export async function toolCall(argv, { readFile = path => readFileSync(path, 'ut
   return { error: ROOM_USAGE };
 }
 
-export async function main(argv = process.argv.slice(2), env = process.env, out = process.stdout, err = process.stderr) {
+export async function main(argv = process.argv.slice(2), env = process.env, out = process.stdout, err = process.stderr, post = postRoom) {
   if (!env.CONVOKE_ROOM_FILE || !env.CONVOKE_ROOM_TOKEN) {
     err.write('Set CONVOKE_ROOM_FILE and CONVOKE_ROOM_TOKEN, or run the launcher Convoke saved for this app.\n');
     return 2;
@@ -63,7 +66,14 @@ export async function main(argv = process.argv.slice(2), env = process.env, out 
   if (call.error) { err.write(call.error + '\n'); return 2; }
   let answer;
   try {
-    await postRoom({ roomFile: env.CONVOKE_ROOM_FILE, token: env.CONVOKE_ROOM_TOKEN, message: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: call }, onMessage: message => { answer = message; } });
+    // Older running runtimes can still return a timed wait. Only renew a confirmed
+    // idle timeout, never a disconnect, an error or a message that looks like one.
+    for (let id = 1; ; id++) {
+      answer = null;
+      await post({ roomFile: env.CONVOKE_ROOM_FILE, token: env.CONVOKE_ROOM_TOKEN, message: { jsonrpc: '2.0', id, method: 'tools/call', params: call }, onMessage: message => { answer = message; } });
+      if (!answer) throw new Error('Convoke stopped responding. Check the room and try again.');
+      if (argv[0] !== 'listen' || answer.error || answer.result?.isError || answer.result?._meta?.timedOut !== true) break;
+    }
   } catch (error) {
     err.write(`${error.message}\n`);
     return 1;

@@ -21,13 +21,24 @@ if (!roomFile || !token) {
 }
 
 const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
+const waits = new Map();
 lines.on('line', line => {
   if (!line.trim()) return;
   let message;
   try { message = JSON.parse(line); }
   catch { return write({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }); }
-  // Requests run concurrently, so a long room_wait does not hold up other calls.
-  postRoom({ roomFile, token, message, onMessage: write }).catch(error => fail(message?.id, String(error.message || error)));
+  // A client timeout must release the wait. Otherwise it still shows as listening and
+  // can consume the next message on behalf of a chat that is no longer there.
+  if (message?.method === 'notifications/cancelled') {
+    waits.get(message.params?.requestId)?.abort();
+    return;
+  }
+  const waiting = message?.method === 'tools/call' && message.params?.name === 'room_wait';
+  const controller = waiting ? new AbortController() : null;
+  if (controller) waits.set(message.id, controller);
+  postRoom({ roomFile, token, message, onMessage: write, signal: controller?.signal })
+    .catch(error => { if (!controller?.signal.aborted) fail(message?.id, String(error.message || error)); })
+    .finally(() => { if (controller && waits.get(message.id) === controller) waits.delete(message.id); });
 });
 // The app closes stdin to stop the server; a pending room_wait is abandoned.
 lines.on('close', () => process.exit(0));

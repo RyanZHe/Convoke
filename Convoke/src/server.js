@@ -90,7 +90,7 @@ import { createTeammateTriggerBus, createTrigger, deleteTrigger, hasTriggerSecre
 import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, teammateMcpServers } from './teammate-mcp.js';
 import { createTeammateBrowserController } from './teammate-browser.js';
 import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
-import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
+import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, roomPrompts, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -2281,17 +2281,23 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
-      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token)?$/);
+      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts)?$/);
       if (roomAgentMatch) {
         try {
-          const [, agentId, tokenPath] = roomAgentMatch;
-          if (tokenPath && req.method === 'POST') {
+          const [, agentId, action] = roomAgentMatch;
+          if (action === '/prompts' && req.method === 'GET') {
+            const agent = findAgent(storage.data, agentId);
+            if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
+            const file = roomLauncher(agent);
+            return respond(res, 200, roomPrompts(agent, file && existsSync(file) ? file : null));
+          }
+          if (action === '/token' && req.method === 'POST') {
             const { agent, token } = rotateAgentToken(storage.data, agentId);
             storage.save();
             pushState();
             return respond(res, 200, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup: roomSetup(agent, token), state: getState() });
           }
-          if (!tokenPath && req.method === 'DELETE') {
+          if (!action && req.method === 'DELETE') {
             const agent = findAgent(storage.data, agentId);
             removeAgent(storage.data, agentId);
             if (agent) forgetRoomAgents([agent]);

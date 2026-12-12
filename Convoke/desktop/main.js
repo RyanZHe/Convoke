@@ -741,6 +741,16 @@ Also \(x_i^2\) and \[y = x + 1\].
       const sidebar = [...document.querySelectorAll('#spaceList .item-name')].some(node => node.textContent === '# Smoke Space');
       const mention = document.querySelector('#spacePage .space-mention-chip')?.textContent;
       const input = document.querySelector('#spacePage .space-input');
+      document.querySelector('#spacePage .space-app-guide').click();
+      const guide = document.getElementById('spaceDialog');
+      guide.querySelector('.space-add-apps').click();
+      await wait(() => guide.querySelectorAll('.space-copy-prompt').length === 3, 'all three app prompts');
+      if (guide.querySelectorAll('.space-app-prompt').length !== 3 || [...guide.querySelectorAll('.space-app-prompt')].some(node => !node.textContent.includes(' listen') || node.textContent.includes('cvk_room_'))) throw new Error('Invalid app prompts');
+      guide.close();
+      document.querySelector('#spacePage .space-app-guide').click();
+      await wait(() => guide.querySelectorAll('.space-copy-prompt').length === 3, 'reusable app prompts');
+      if (guide.textContent.includes('cvk_room_') || guide.querySelector('.space-add-apps')) throw new Error('Room setup exposed a secret or offered duplicate apps');
+      guide.close();
       input.value = 'Smoke note for the Space';
       input.closest('form').requestSubmit();
       await wait(() => [...document.querySelectorAll('#spacePage .space-msg .teammate-chat-text')].some(node => node.textContent === 'Smoke note for the Space'), 'Space message in the feed');
