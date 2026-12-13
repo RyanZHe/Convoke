@@ -891,9 +891,7 @@ export function installSpaces({
     const detail = child(fields, 'p', 'dialog-help space-wake-detail', saved.detail);
     detail.dataset.wakeDetail = agent.id;
     detail.setAttribute('role', 'status');
-    child(fields, 'p', 'dialog-help', agent.remote && agent.app === 'dot'
-      ? 'Ask Dot to subscribe using the remote instructions. Events signal new messages and may use your plan allowance.'
-      : 'Only wake for unread messages after at least 60 seconds away. Allow three minutes to reply and five minutes between wake cycles. Runs may use your plan allowance.');
+    const summaryNote = child(fields, 'p', 'dialog-help');
     const method = child(fields, 'select');
     method.setAttribute('aria-label', `Wake method for ${agent.name}`);
     for (const [value, label] of Object.entries(labels)) {
@@ -944,6 +942,13 @@ export function installSpaces({
       const scheduled = mode === 'routine';
       const webhook = mode === 'webhook';
       source.hidden = !agent.remote || !(webhook || scheduled);
+      summaryNote.textContent = mode === 'events'
+        ? 'Ask Dot to subscribe using the remote instructions. Events signal new messages right away and may use your plan allowance.'
+        : webhook && !source.hidden && remote.checked
+          ? 'Signals new messages right away with a 5-second debounce while allowing three minutes to reply. Runs may use your plan allowance.'
+          : mode === 'desktop'
+            ? 'Wakes after 10 seconds away when no live listener is active, with a 30-second cooldown and three minutes to reply.'
+            : 'Only wake for unread messages after at least 60 seconds away. Allow three minutes to reply and five minutes between wake cycles. Runs may use your plan allowance.';
       save.disabled = mode === 'events' && current.method === 'events';
       hook.hidden = !webhook;
       hint.textContent = 'Only a fixed unread signal goes to Grok. Keep the webhook private.' + (current.method === 'webhook' ? ' Leave both fields empty to keep the saved values.' : '');

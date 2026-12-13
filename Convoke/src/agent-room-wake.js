@@ -3,7 +3,10 @@ import { clearHook, loadHook, storeHook } from './agent-room-secrets.js';
 import { deliverEvent, manageEvents } from './agent-room-events.js';
 
 export const WAKE_GRACE = 60_000;
+export const DESKTOP_WAKE_GRACE = 10_000;
 const COOLDOWN = 5 * 60_000;
+const DESKTOP_COOLDOWN = 30_000;
+const REMOTE_WEBHOOK_COOLDOWN = 5_000;
 const JOIN_WINDOW = 2 * 60_000;
 const ROUTINE_WINDOW = 12 * 60_000;
 const REPLY_GRACE = 3 * 60_000;
@@ -71,22 +74,73 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
   const editing = new Set();
   let remoteOnline = false;
   let timer;
+  let soonTimer;
+  let started = false;
   let closed = false;
 
-  function eligible(agent) {
+  function cooldownFor(cfg, channel) {
+    if (channel === 'events') return 0;
+    if (channel === 'webhook' && cfg.remote) return REMOTE_WEBHOOK_COOLDOWN;
+    if (channel === 'desktop' && cfg.method === 'desktop') return DESKTOP_COOLDOWN;
+    return COOLDOWN;
+  }
+
+  function readiness(agent) {
     const cfg = agent.wakeConfig;
     if (!cfg || closed || editing.has(agent.id) || waiting().has(agent.id)) return null;
     if (cfg.remote && (!agent.remote || !remoteOnline)) return null;
     const events = cfg.method === 'events';
+    const remoteWebhook = cfg.method === 'webhook' && Boolean(cfg.remote);
+    const realtime = events || remoteWebhook;
     if (events && (cfg.expiresAt <= now() || !(agent.remote?.refreshUntil > now()))) return null;
-    if (events && agent.remote.replyId && agent.replyStartedAt + REPLY_GRACE > now()) return null;
-    const messages = pending(agent, cfg.remote).filter(message => !events || Date.parse(message.createdAt) >= cfg.enabledAt);
+    if (realtime && agent.remote?.replyId && agent.replyStartedAt + REPLY_GRACE > now()) return null;
+    const messages = pending(agent, cfg.remote).filter(message => !realtime || Date.parse(message.createdAt) >= cfg.enabledAt);
     const first = messages[0];
     if (!first) return null;
-    const due = Math.max(cfg.enabledAt, Date.parse(first.createdAt) || 0, Date.parse(agent.lastSeenAt) || 0) + WAKE_GRACE;
-    const readyAt = events ? cfg.enabledAt : Math.max(due, (agent.replyStartedAt || 0) + REPLY_GRACE);
+    const grace = cfg.method === 'desktop' ? DESKTOP_WAKE_GRACE : WAKE_GRACE;
+    const due = Math.max(cfg.enabledAt, Date.parse(first.createdAt) || 0, Date.parse(agent.lastSeenAt) || 0) + grace;
+    const readyAt = realtime ? cfg.enabledAt : Math.max(due, (agent.replyStartedAt || 0) + REPLY_GRACE);
     const last = messages.at(-1);
-    return now() >= readyAt ? { id: last.id, createdAt: last.createdAt, readyAt } : null;
+    return { id: last.id, createdAt: last.createdAt, readyAt };
+  }
+
+  function eligible(agent) {
+    const work = readiness(agent);
+    return work && now() >= work.readyAt ? work : null;
+  }
+
+  function scheduleSoon(delayMs = 0) {
+    if (!started || closed) return;
+    clearTimeout(soonTimer);
+    soonTimer = setTimeout(() => {
+      soonTimer = null;
+      void tick().catch(() => {});
+    }, Math.max(0, Math.min(10_000, delayMs)));
+    soonTimer.unref?.();
+  }
+
+  function scheduleUpcoming() {
+    if (!started || closed || soonTimer) return;
+    let soonest = Infinity;
+    const current = now();
+    for (const agent of store.data.externalAgents || []) {
+      const cfg = agent.wakeConfig;
+      if (!cfg || active.has(agent.id)) continue;
+      if (cfg.method === 'routine' && !cfg.fallback) continue;
+      const work = readiness(agent);
+      if (!work) continue;
+      let target = work.readyAt;
+      if (!cfg.attempt && cfg.cooldownUntil > target) target = cfg.cooldownUntil;
+      const previous = cfg.attempt;
+      if (previous && previous.id === work.id) continue;
+      if (previous && previous.id !== work.id) {
+        const cd = cooldownFor(cfg, cfg.method);
+        if (cd > 0) target = Math.max(target, previous.at + cd);
+      }
+      const delta = target - current;
+      if (delta > 0 && delta <= 10_000 && delta < soonest) soonest = delta;
+    }
+    if (Number.isFinite(soonest)) scheduleSoon(soonest + 25);
   }
 
   function cancel(agent) {
@@ -153,19 +207,22 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
       channel = 'desktop';
     }
     const retry = previous?.id === work.id && (previous.result === 'retry' ||
-      (previous.channel === 'events' && previous.result === 'starting' && now() - previous.at >= 30_000));
+      ((previous.channel === 'events' || (previous.channel === 'webhook' && cfg.remote)) && previous.result === 'starting' && now() - previous.at >= 30_000));
     if (retry) {
       if (now() - previous.at < (previous.count || 1) * 30_000) return;
     } else if (previous?.channel === 'webhook' && cfg.fallback && now() - previous.at >= JOIN_WINDOW) {
       channel = 'desktop';
-    } else if (previous && (previous.id === work.id || (channel !== 'events' && now() - previous.at < COOLDOWN))) return;
+    } else if (previous) {
+      const cd = cooldownFor(cfg, channel);
+      if (previous.id === work.id || (cd > 0 && now() - previous.at < cd)) return;
+    }
 
     // Persist the claim before making an external call, including across restarts.
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
     const attempt = { channel, at: now(), id: work.id, result: 'starting', count: retry ? (previous.count || 1) + 1 : 1 };
     cfg.attempt = attempt;
-    cfg.cooldownUntil = now() + (channel === 'events' ? 0 : COOLDOWN);
+    cfg.cooldownUntil = now() + cooldownFor(cfg, channel);
     active.set(agent.id, controller);
     try {
       store.save();
@@ -195,10 +252,12 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
         onStateChange();
       }
     }
+    scheduleUpcoming();
   }
 
   return {
     configure, forget, cancel, tick, events, remoteOnline: () => remoteOnline,
+    nudge() { scheduleSoon(0); },
     setRemoteOnline(online) {
       remoteOnline = online;
       if (!online) for (const agent of store.data.externalAgents || []) {
@@ -207,12 +266,15 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
     },
     canCheck: agent => Boolean(eligible(agent)),
     start() {
+      started = true;
       if (!timer) timer = setInterval(() => { void tick().catch(() => {}); }, 10000);
       timer.unref?.();
     },
     close() {
       closed = true;
+      started = false;
       clearInterval(timer);
+      clearTimeout(soonTimer);
       for (const controller of active.values()) controller.abort();
     },
   };

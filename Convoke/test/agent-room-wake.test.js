@@ -174,3 +174,32 @@ test('turning off auto-wake cancels in-flight desktop attempts', windows, async 
   assert.equal(signal.aborted, true);
   await pending;
 });
+
+test('desktop wake waits ten seconds away, respects thirty-second cooldown, and skips active listeners', windows, async t => {
+  const { configure, tick, advance, post, sent, call } = fixture(t, 'duet');
+  await configure({ method: 'desktop' });
+  post('First message');
+  advance(9);
+  await tick();
+  assert.equal(sent.length, 0);
+  advance(1);
+  await tick();
+  assert.equal(sent.length, 1);
+  assert.match(await call('room_read'), /First message/);
+  await call('room_send', { text: 'Reply 1' });
+  post('Second message');
+  advance(29);
+  await tick();
+  assert.equal(sent.length, 1, 'thirty-second cooldown holds off immediate second desktop nudge');
+  advance(1);
+  await tick();
+  assert.equal(sent.length, 2);
+  assert.match(await call('room_read'), /Second message/);
+  const waiting = call('room_wait', { indefinite: true });
+  await new Promise(resolve => setImmediate(resolve));
+  post('Live while waiting');
+  assert.match(await waiting, /Live while waiting/);
+  advance(60);
+  await tick();
+  assert.equal(sent.length, 2, 'active local listener prevents redundant desktop wake');
+});

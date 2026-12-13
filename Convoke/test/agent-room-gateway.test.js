@@ -430,3 +430,60 @@ test('a Dot verification racing remote revocation cannot restore the subscriptio
   assert.ok(!f.agents.dot.remote && !f.agents.dot.wakeConfig);
   assert.equal(fs.existsSync(path.join(path.dirname(f.store.filename), 'agent-room', f.agents.dot.id + '.hook')), false);
 });
+
+test('remote Grok webhook dispatches immediately on room.wake(), holds during reply, and debounces by five seconds', async t => {
+  const bodies = [];
+  let onPush;
+  const f = await fixture(t);
+  const { store, room, agents, keys, port, advance, now } = f;
+  // Rebind a fresh room+gateway with an instrumented fetchImpl and autoWake.start().
+  f.gateway.close();
+  f.room.close();
+  const fastRoom = createAgentRoom({
+    store, now,
+    fetchImpl: async (_url, init) => {
+      bodies.push(JSON.parse(init.body));
+      onPush?.();
+      return new Response(null, { status: 200 });
+    },
+  });
+  const fastPort = await portNumber();
+  const fastGateway = createRoomGateway({ store, room: fastRoom, now });
+  t.after(() => { fastGateway.close(); fastRoom.close(); });
+  store.data.roomGateway.port = fastPort;
+  await fastGateway.resume();
+  fastRoom.autoWake.start();
+  const grok = agents.grok;
+  await fastRoom.autoWake.configure(grok, {
+    method: 'webhook', remote: true, url: 'https://api.x.ai/routine/realtime', key: 'test-only',
+  });
+  const firstPush = new Promise(resolve => { onPush = resolve; });
+  addMessage(store.data, f.space.conversationId, 'you', '@Grok Bot immediate ping', 'message', { createdAt: new Date(now()).toISOString() });
+  fastRoom.wake();
+  await Promise.race([firstPush, new Promise((_, reject) => setTimeout(() => reject(new Error('Expected immediate wake')), 1500))]);
+  assert.equal(bodies.length, 1);
+  // Reading sets replyId so a message posted mid-reply does not trigger a second webhook yet.
+  const read1 = await rpc(fastPort, grok, keys.grok, 'tools/call', { name: 'room_read', arguments: { if_needed: true } });
+  assert.match(read1.text, /immediate ping/);
+  advance(6_000);
+  addMessage(store.data, f.space.conversationId, 'you', '@Grok Bot follow up', 'message', { createdAt: new Date(now()).toISOString() });
+  await fastRoom.autoWake.tick();
+  assert.equal(bodies.length, 1, 'waits until current reply finishes');
+  // Posting the reply clears replyId; a fresh wake fires immediately since >5s passed since first push.
+  const send1 = await rpc(fastPort, grok, keys.grok, 'tools/call', { name: 'room_send', arguments: { text: 'Got it' } });
+  assert.match(send1.text, /Posted/);
+  const secondPush = new Promise(resolve => { onPush = resolve; });
+  fastRoom.wake();
+  await Promise.race([secondPush, new Promise((_, reject) => setTimeout(() => reject(new Error('Expected follow-up wake')), 1500))]);
+  assert.equal(bodies.length, 2);
+  // Back-to-back within 5s is debounced until 5s elapse.
+  await rpc(fastPort, grok, keys.grok, 'tools/call', { name: 'room_read', arguments: { if_needed: true } });
+  await rpc(fastPort, grok, keys.grok, 'tools/call', { name: 'room_send', arguments: { text: 'Follow up done' } });
+  advance(3_000);
+  addMessage(store.data, f.space.conversationId, 'you', '@Grok Bot third', 'message', { createdAt: new Date(now()).toISOString() });
+  await fastRoom.autoWake.tick();
+  assert.equal(bodies.length, 2, '5-second debounce blocks rapid consecutive webhooks');
+  advance(2_000);
+  await fastRoom.autoWake.tick();
+  assert.equal(bodies.length, 3);
+});

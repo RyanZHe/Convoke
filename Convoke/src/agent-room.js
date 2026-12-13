@@ -511,7 +511,10 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
       } finally { clearInterval(keepalive); res.end(); }
     },
     // Called whenever Convoke state changes, so waiting apps see new Space messages right away.
-    wake() { for (const waiter of [...waiters]) waiter.check?.(); },
+    wake() {
+      for (const waiter of [...waiters]) waiter.check?.();
+      autoWake.nudge();
+    },
     waiting: waitingIds,
     autoWake,
     async probe(agent) {
