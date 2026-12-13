@@ -6307,6 +6307,16 @@ button.space-member:hover { background: var(--theme-surface-hover); }
 .space-app-card summary { color: var(--theme-text-secondary); font-size: var(--text-sm, 13px); cursor: pointer; }
 .space-app-card details > :not(summary) { margin-top: 8px; }
 .space-app-card .space-app-prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+.space-gateway { background: var(--theme-surface); }
+.space-gateway summary, .space-remote summary { font-weight: 600; }
+.space-gateway .gateway-error { color: var(--theme-danger-text); }
+.space-gateway .gateway-error:empty { display: none; }
+.space-gateway-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.space-gateway-actions a { text-decoration: none; }
+.space-remote .space-app-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.space-remote .space-app-copy-head button { flex: none; }
+.space-remote .form-label { margin: 0; }
+.space-remote .space-gateway-actions button { white-space: normal; }
 .space-app-copy { display: grid; gap: 6px; min-width: 0; }
 .space-app-copy-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .space-app-code { margin: 0; padding: 10px 12px; max-height: 220px; overflow: auto; border: 1px solid var(--theme-border); border-radius: 8px; background: var(--theme-canvas); font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--text-xs, 12px); white-space: pre; user-select: all; }

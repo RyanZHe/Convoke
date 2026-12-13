@@ -51,5 +51,5 @@ The Node suite includes regression checks that:
 - official CLI, interactive SDK, and API-billed unattended paths remain available;
 - delegated work preserves the parent run's unattended policy;
 - old account measurements are not exposed after a configuration identity change;
-- no module in `src/`, `desktop/`, `public/`, or `plugins/` reads provider sign-in stores, renews tokens, or calls private usage endpoints, and Claude's credential file is only checked for its modification time;
+- no module in `src/`, `desktop/`, `public/`, or `plugins/` reads provider sign-in stores, renews provider tokens, or calls private usage endpoints. Claude's credential file is only checked for its modification time. The Agent Room OAuth server issues credentials for Convoke Spaces and has no provider client or outbound network access.
 - Team members cannot start agent replies until the host confirms shared-use eligibility, and lose that ability as soon as the host withdraws it.

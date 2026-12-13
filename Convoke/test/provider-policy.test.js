@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { autonomousProviderProblem, canRunAutonomousTeammate } from '../src/provider-capabilities.js';
 import { createProviderHub } from '../src/provider-hub.js';
 import { seededData } from './fixtures.js';
@@ -64,10 +65,17 @@ test('no app module extracts provider credentials, renews tokens, or calls priva
     }
   }
   assert.ok(sources.length > 100, 'the scan covers the app');
-  const forbidden = /state\.vscdb|cursorAuth\/|WorkosCursorSessionToken|refresh_token|grant_type|api\/oauth\/|oauth\/token|cursor\.com\/api\/usage|safeStorage|find-generic-password|refreshToken:\s*true/;
+  const forbidden = /state\.vscdb|cursorAuth\/|WorkosCursorSessionToken|api\/oauth\/|cursor\.com\/api\/usage|safeStorage|find-generic-password|refreshToken:\s*true/;
+  const roomIssuer = fileURLToPath(new URL('../src/agent-room-oauth.js', import.meta.url));
   for (const file of sources) {
     const source = await readFile(file, 'utf8');
     assert.doesNotMatch(source, forbidden, file);
+    if (file === roomIssuer) {
+      // Convoke issues and rotates only its own Space grants. Keep this module free of
+      // provider clients, file readers and outbound requests, including token exchanges.
+      assert.deepEqual([...source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(match => match[1]), ['node:crypto']);
+      assert.doesNotMatch(source, /\b(?:fetch|request|require|import|WebSocket|XMLHttpRequest)\s*\(|process\.|readFile|https?:\/\/[^\s'"]+\/oauth\/token/, file);
+    } else assert.doesNotMatch(source, /refresh_token|grant_type|oauth\/token/, file);
     // A provider's own sign-in file may be stat()ed to notice an account change, never opened.
     for (const line of source.split('\n').filter(text => /\.credentials\.json/.test(text))) {
       assert.equal(path.basename(file), 'provider-hub.js', `${file} mentions Claude's credential file`);

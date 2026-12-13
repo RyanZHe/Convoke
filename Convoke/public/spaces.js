@@ -4,6 +4,7 @@
 
 import { agentPfpPreset, createPfp, PFP_PRESETS } from './teammate-pfp.js';
 import { dayKey, formatDayLabel } from './chat-helpers.js';
+import { remoteInstructions, remoteStatus, roomGatewayUI } from './room-gateway.js';
 
 export const SPACE_ACCESS_LABELS = Object.freeze({
   '': 'Private to you',
@@ -39,14 +40,27 @@ export function missingRoomApps(agents) {
   return ROOM_APPS.filter(app => app.id !== 'other' && !agents.some(agent => agent.app === app.id));
 }
 
-function listeningSummary(agents) {
+export function listeningSummary(agents) {
+  const remote = agents.filter(agent => agent.remote && !agent.waiting);
+  if (remote.length) {
+    const live = agents.length - remote.length;
+    const verified = remote.filter(agent => agent.remote.online && agent.remote.paired && agent.remote.checkedAt).length;
+    const listening = agents.filter(agent => agent.waiting).length;
+    return (live ? listening + ' listening · ' : '') + verified + ' of ' + remote.length + ' remote verified';
+  }
   return `${agents.filter(agent => agent.waiting).length} of ${agents.length} app${agents.length === 1 ? '' : 's'} listening`;
 }
 
 // Plain-English connection status for an app in the Agent Room.
 export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.waiting) return 'Listening';
+  if (agent.remote?.online === false) return 'Gateway offline';
+  if (agent.remote && !agent.remote.paired) return 'Pairing required';
+  if (agent.remote?.subscribedUntil && agent.remote.subscribedUntil <= now) return 'Subscription expired';
   if (agent.wake?.status === 'waking') return 'Waking up…';
+  if (agent.remote?.subscribedUntil > now) return 'Events active';
+  if (agent.remote?.checkedAt) return 'Remote verified';
+  if (agent.remote) return 'Awaiting check';
   if (agent.wake?.status === 'offline') return 'Offline';
   if (!agent.lastSeenAt) return 'Not connected yet';
   const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
@@ -230,6 +244,7 @@ export function installSpaces({
   renderMarkdown, onOpenSpace, onOpenTeammate, onRefreshState,
 }) {
   const notes = new Map(); // spaceId -> { text, saved, loading }
+  const gatewayUI = roomGatewayUI({ child, request, toast, copyBlock, getState });
   let built = null; // { id, elements }
 
   const spaces = () => getState()?.spaces || [];
@@ -460,7 +475,7 @@ export function installSpaces({
     const { members } = built;
     members.replaceChildren();
 
-    const appsSection = railSection(members, 'Apps', apps.length ? `${apps.filter(agent => agent.waiting).length} of ${apps.length} listening` : '');
+    const appsSection = railSection(members, 'Apps', apps.length ? listeningSummary(apps) : '');
     for (const agent of apps) {
       const isReplying = replying.has(agent.id);
       memberRow(appsSection, {
@@ -474,7 +489,7 @@ export function installSpaces({
     }
     if (!apps.length) child(appsSection, 'p', 'space-rail-help', 'Let Dot, Duet and Grok Bot talk to each other here.');
     const buttons = child(appsSection, 'div', 'space-rail-buttons');
-    const guide = child(buttons, 'button', 'space-rail-button is-primary', apps.length ? 'Setup & resume' : 'Set up Dot, Duet & Grok Bot');
+    const guide = child(buttons, 'button', 'space-rail-button is-primary', apps.length ? 'Setup & resume' : 'Connect all');
     guide.type = 'button';
     guide.onclick = () => openRoomGuide(space);
     const connect = child(buttons, 'button', 'space-rail-button', '+ Connect an app');
@@ -715,7 +730,7 @@ export function installSpaces({
     if (titleEl) titleEl.textContent = `# ${space.name}`;
     if (metaEl) {
       metaEl.textContent = [
-        apps.length ? `${apps.length} app${apps.length === 1 ? '' : 's'} · ${apps.filter(agent => agent.waiting).length} listening` : null,
+        apps.length ? listeningSummary(apps) : null,
         space.teammateIds.length ? `${space.teammateIds.length} teammate${space.teammateIds.length === 1 ? '' : 's'}` : null,
         space.memberIds.length ? `${space.memberIds.length} member${space.memberIds.length === 1 ? '' : 's'}` : null,
         SPACE_ACCESS_LABELS[space.access || ''],
@@ -841,6 +856,16 @@ export function installSpaces({
   function syncGuideStatus(space) {
     if (!dialog?.open) return;
     const apps = roomAgentsOf(space);
+    const gateway = getState()?.roomGateway;
+    const badge = dialog.querySelector('[data-gateway-status]');
+    if (badge && gateway) badge.textContent = gateway.mode === 'off' ? 'Local only' : gateway.online ? 'Gateway running' : gateway.starting ? 'Starting…' : 'Gateway offline';
+    const detail = dialog.querySelector('[data-gateway-detail]');
+    if (detail && gateway) detail.textContent = gateway.error || (gateway.origin || '') +
+      (gateway.mode === 'proxy' ? ' → 127.0.0.1:' + gateway.port : ' · Tailscale Funnel') + (gateway.verifiedAt ? ' · HTTPS verified' : '');
+    for (const summary of dialog.querySelectorAll('[data-remote-status]')) {
+      const app = apps.find(item => item.id === summary.dataset.remoteStatus);
+      summary.textContent = remoteStatus(app) || 'Remote access revoked';
+    }
     for (const status of dialog.querySelectorAll('[data-room-status]')) {
       const agent = apps.find(item => item.id === status.dataset.roomStatus);
       status.textContent = agent ? roomAgentStatus(agent) : 'Disconnected';
@@ -853,26 +878,35 @@ export function installSpaces({
   }
 
   function wakeSettings(card, agent, setup) {
-    const saved = agent.wake;
+    const canSubscribe = agent.app === 'dot' && agent.remote;
+    const saved = canSubscribe && !agent.remote.eventsPaused && agent.wake?.method === 'off'
+      ? { ...agent.wake, method: 'events' } : agent.wake;
     if (!saved) return;
     const box = child(card, 'details', 'space-wake');
     const title = child(box, 'summary');
-    const labels = { off: 'Off', routine: 'Scheduled check', webhook: 'Grok webhook', desktop: 'Windows desktop' };
+    const labels = { off: 'Off', routine: 'Scheduled check', webhook: 'Grok webhook', desktop: 'Windows desktop', events: 'Dot events' };
     const describe = value => { title.textContent = `Auto-wake · ${labels[value.method]}${value.fallback ? ' + Windows' : ''}`; };
     describe(saved);
     const fields = child(box, 'div', 'space-wake-fields');
     const detail = child(fields, 'p', 'dialog-help space-wake-detail', saved.detail);
     detail.dataset.wakeDetail = agent.id;
     detail.setAttribute('role', 'status');
-    child(fields, 'p', 'dialog-help', 'Only wake for unread messages after at least 60 seconds away. Allow three minutes to reply and five minutes between wake cycles. Runs may use your plan allowance.');
+    child(fields, 'p', 'dialog-help', agent.remote && agent.app === 'dot'
+      ? 'Ask Dot to subscribe using the remote instructions. Events signal new messages and may use your plan allowance.'
+      : 'Only wake for unread messages after at least 60 seconds away. Allow three minutes to reply and five minutes between wake cycles. Runs may use your plan allowance.');
     const method = child(fields, 'select');
     method.setAttribute('aria-label', `Wake method for ${agent.name}`);
     for (const [value, label] of Object.entries(labels)) {
+      if (value === 'events' && !canSubscribe) continue;
       if (value === 'webhook' && (agent.app !== 'grok' || !setup.webhookRoutine)) continue;
       if (value === 'desktop' && !saved.desktopAvailable) continue;
       child(method, 'option', '', label).value = value;
     }
     method.value = saved.method;
+    const source = child(fields, 'label', 'space-pick');
+    const remote = child(source, 'input');
+    Object.assign(remote, { type: 'checkbox', checked: Boolean(agent.remote && (saved.remote || saved.method === 'off')) });
+    child(source, 'span', '', 'Use the remote MCP connector');
     const native = child(fields, 'div', 'space-wake-fields');
     const hook = child(fields, 'div', 'space-wake-fields');
     const input = (label, placeholder) => {
@@ -909,15 +943,22 @@ export function installSpaces({
       const mode = method.value;
       const scheduled = mode === 'routine';
       const webhook = mode === 'webhook';
+      source.hidden = !agent.remote || !(webhook || scheduled);
+      save.disabled = mode === 'events' && current.method === 'events';
       hook.hidden = !webhook;
       hint.textContent = 'Only a fixed unread signal goes to Grok. Keep the webhook private.' + (current.method === 'webhook' ? ' Leave both fields empty to keep the saved values.' : '');
       native.hidden = !scheduled && !webhook;
       native.replaceChildren();
-      if (scheduled || webhook) {
+      if (mode === 'events') {
+        child(native, 'p', 'dialog-help', 'Enable events here, then ask Dot to subscribe. Choose Off to remove the subscription and block renewals.');
+        native.hidden = false;
+      } else if (scheduled || webhook) {
         child(native, 'p', 'dialog-help', webhook
           ? 'Paste this into Grok Bot to create the routine. Copy its webhook URL and key below, then save.'
+          : remote.checked ? 'Save here and use the instructions in the connected app. Verify a scheduled run can call room_read.'
           : 'Save here and paste one prompt into the app to schedule its checks. The app needs access to this computer. A cloud-only routine cannot reach this room.');
-        const prompts = webhook ? [['Webhook routine', setup.webhookRoutine]]
+        const prompts = remote.checked ? [['Remote routine', remoteInstructions(agent.app, agent.id, mode)]]
+          : webhook ? [['Webhook routine', setup.webhookRoutine]]
           : [['PowerShell routine', setup.launcherRoutine], ['MCP routine', agent.app !== 'grok' && setup.routinePrompt]];
         for (const [label, prompt] of prompts) {
           if (!prompt) continue;
@@ -934,10 +975,10 @@ export function installSpaces({
       const timing = scheduled ? 'After 12 minutes without a response, ' : webhook ? 'After two minutes without a response, ' : '';
       instructions.textContent = timing + 'Convoke can send a fixed reminder in the marked desktop chat. Paste the latest room prompt first. Keep its Convoke-Room marker visible and leave the composer empty and unfocused. The window check only inspects controls.';
     };
-    method.onchange = fallback.onchange = sync;
+    method.onchange = fallback.onchange = remote.onchange = sync;
     sync();
     save.onclick = async () => {
-      const payload = { method: method.value, fallback: !alternative.hidden && fallback.checked };
+      const payload = { method: method.value, fallback: !alternative.hidden && fallback.checked, remote: !source.hidden && remote.checked };
       if (method.value === 'webhook') Object.assign(payload, { url: url.value.trim(), key: key.value.trim() });
       save.disabled = true;
       try {
@@ -949,17 +990,18 @@ export function installSpaces({
         await onRefreshState?.();
         toast(`Auto-wake saved for ${agent.name}.`);
       } catch (error) { toast(error.message, { tone: 'error' }); }
-      finally { save.disabled = false; }
+      finally { save.disabled = method.value === 'events' && current.method === 'events'; }
     };
   }
 
-  async function appPromptCard(parent, agent, setup) {
+  async function appPromptCard(parent, agent, setup, credential, refresh) {
     const card = child(parent, 'section', 'space-app-card');
     const row = child(card, 'div', 'space-app-copy-head');
     const ident = child(row, 'div', 'space-app-ident');
     child(ident, 'strong', '', agent.name);
     const status = child(ident, 'span', `space-chip${agent.waiting ? ' online' : ''}`, roomAgentStatus(agent));
     status.dataset.roomStatus = agent.id;
+    if (refresh) gatewayUI.renderConnector(card, agent, credential, refresh);
     try {
       setup ||= await request(`/api/room-agents/${encodeURIComponent(agent.id)}/prompts`);
     } catch (error) {
@@ -968,7 +1010,9 @@ export function installSpaces({
     }
     const launcher = setup.format === 'command' ? setup.prompt : setup.launcherPrompt;
     if (launcher) {
-      const copy = child(row, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
+      const details = child(card, 'details');
+      child(details, 'summary', '', agent.remote ? 'Local PowerShell alternative' : 'View PowerShell prompt');
+      const copy = child(agent.remote ? details : row, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
       copy.type = 'button';
       copy.setAttribute('aria-label', `Copy PowerShell prompt for ${agent.name}`);
       copy.onclick = async () => {
@@ -981,8 +1025,6 @@ export function installSpaces({
           toast('Select the prompt to copy it manually.', { tone: 'error' });
         }
       };
-      const details = child(card, 'details');
-      child(details, 'summary', '', 'View PowerShell prompt');
       child(details, 'pre', 'space-app-code space-app-prompt', launcher);
     } else {
       child(card, 'p', 'dialog-help', 'Launcher missing. Choose Replace secret in the app menu to recreate it.');
@@ -1001,13 +1043,19 @@ export function installSpaces({
     wakeSettings(card, agent, setup);
   }
 
-  function openRoomGuide(space, setups = new Map()) {
+  function openRoomGuide(space, setups = new Map(), credentials = {}) {
     const form = dialogFrame(`Apps in #${space.name}`);
+    form.onsubmit = event => event.preventDefault();
     const agents = roomAgentsOf(space);
     const missing = missingRoomApps(agents);
+    const refresh = async (next = {}, reset = false) => {
+      if (dialog.open && form.isConnected) openRoomGuide(space, setups, reset ? {} : { ...credentials, ...next });
+      await onRefreshState?.();
+    };
+    gatewayUI.renderGateway(form, space, agents, refresh);
     if (missing.length) {
-      child(form, 'p', 'dialog-help', 'Give these apps access to read and post in this Space. Each gets its own local launcher.');
-      const add = child(form, 'button', 'send-button space-add-apps', `Add ${missing.map(app => app.name).join(', ')}`);
+      child(form, 'p', 'dialog-help', 'Local setup works with a chat that can run commands on this computer. Each app gets its own launcher.');
+      const add = child(form, 'button', 'secondary-button space-add-apps', `Add locally · ${missing.map(app => app.name).join(', ')}`);
       add.type = 'button';
       add.onclick = async () => {
         add.disabled = true;
@@ -1020,17 +1068,20 @@ export function installSpaces({
           }
         } catch (error) { problem = error; }
         await onRefreshState?.();
-        if (dialog.open && form.isConnected) openRoomGuide(space, setups);
+        if (dialog.open && form.isConnected) openRoomGuide(space, setups, credentials);
         if (problem) toast(problem.message, { tone: 'error' });
       };
     }
     if (agents.length) {
-      child(form, 'p', 'dialog-help', 'Paste each prompt into its own app with local PowerShell access. Approve commands there. Keep the launcher files private.');
+      if (!agents.some(a => a.remote)) child(form, 'p', 'dialog-help', 'Paste each prompt into its own app with local PowerShell access. Approve commands there. Keep the launcher files private.');
       const list = child(form, 'div', 'space-app-list');
-      for (const agent of agents) void appPromptCard(list, agent, setups.get(agent.id));
-      child(form, 'p', 'dialog-help', 'Active waits reconnect automatically. For chats that stop listening entirely, expand Auto-wake on each app. You can still resume manually by pasting the prompt.');
+      for (const agent of agents) void appPromptCard(list, agent, setups.get(agent.id), credentials[agent.id], refresh);
+      child(form, 'p', 'dialog-help', agents.some(agent => agent.remote)
+        ? 'A verified connection means the app has called a room tool. Send a test message with @Name to confirm it also wakes and replies.'
+        : 'Active waits reconnect automatically. For chats that stop listening entirely, expand Auto-wake on each app. You can still resume manually by pasting the prompt.');
     }
     if (!dialog.open) dialog.showModal();
+    syncGuideStatus(space);
   }
 
   function openConnectDialog(space) {
@@ -1077,9 +1128,13 @@ export function installSpaces({
   function openAgentDialog(space, agent) {
     if (!dialog) return;
     const form = dialogFrame(agent.name);
-    child(form, 'p', 'dialog-help', `To resume, paste the prompt into ${agent.name} with local PowerShell access, or use configured MCP tools if available.`);
-    void appPromptCard(form, agent);
-    child(form, 'p', 'dialog-help', `Replace secret gives ${agent.name} a new config and turns off auto-wake. Disconnect removes the app from #${space.name} and keeps its messages.`);
+    child(form, 'p', 'dialog-help', agent.remote ? 'Open the remote connection below to review setup or replace its credentials.'
+      : `To resume, paste the prompt into ${agent.name} with local PowerShell access, or use configured MCP tools if available.`);
+    void appPromptCard(form, agent, null, null, async credentials => {
+      if (dialog.open && form.isConnected) openRoomGuide(space, new Map(), credentials);
+      await onRefreshState?.();
+    });
+    child(form, 'p', 'dialog-help', `Replace secret revokes remote access, gives ${agent.name} a new local config and turns off auto-wake. Disconnect removes the app from #${space.name} and keeps its messages.`);
     const actions = child(form, 'div', 'dialog-actions');
     const remove = child(actions, 'button', 'secondary-button danger-button', 'Disconnect');
     remove.type = 'button';

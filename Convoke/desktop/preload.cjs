@@ -18,6 +18,10 @@ contextBridge.exposeInMainWorld('convokeFiles', {
   pickFolder() { return ipcRenderer.invoke('desktop:pick-folder'); },
 });
 
+contextBridge.exposeInMainWorld('convokeRoom', {
+  prefillGrok(agentId) { return ipcRenderer.invoke('desktop:prefill-grok', agentId); },
+});
+
 contextBridge.exposeInMainWorld('convokeRuntimeHost', {
   get() { return ipcRenderer.invoke('desktop:runtime-host'); },
   attach(config) { return ipcRenderer.invoke('desktop:set-runtime-host', config); },

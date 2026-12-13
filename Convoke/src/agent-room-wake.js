@@ -1,7 +1,6 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { desktopWake, protectHook } from './agent-room-windows.js';
+import { desktopWake } from './agent-room-windows.js';
+import { clearHook, loadHook, storeHook } from './agent-room-secrets.js';
+import { deliverEvent, manageEvents } from './agent-room-events.js';
 
 export const WAKE_GRACE = 60_000;
 const COOLDOWN = 5 * 60_000;
@@ -20,29 +19,8 @@ function validateHook(url, key) {
   return { url: target.href, key: token };
 }
 
-// The hook never enters state.json, the renderer snapshot or a starter prompt.
-function hookPath(store, id) {
-  if (!store.filename || !/^xa_[a-z0-9]{12}$/.test(id)) throw new Error('Webhook storage unavailable.');
-  return path.join(path.dirname(store.filename), 'agent-room', id + '.hook');
-}
-
-async function storeHook(store, agent, hook) {
-  const file = hookPath(store, agent.id);
-  const credential = agent.tokenSha256;
-  const json = JSON.stringify(hook);
-  const content = process.platform === 'win32' ? await protectHook(json) : json;
-  if (!store.data.externalAgents.includes(agent) || credential !== agent.tokenSha256) throw new Error('App disconnected or secret replaced.');
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temp = file + '.' + randomUUID();
-  try {
-    fs.writeFileSync(temp, content, { flag: 'wx', mode: 0o600 });
-    fs.renameSync(temp, file);
-  } finally { fs.rmSync(temp, { force: true }); }
-}
-
 async function postHook(store, agent, fetchImpl, signal) {
-  const content = fs.readFileSync(hookPath(store, agent.id), 'utf8');
-  const saved = JSON.parse(process.platform === 'win32' ? await protectHook(content, true, signal) : content);
+  const saved = await loadHook(store, agent, signal);
   const { url, key } = validateHook(saved.url, saved.key);
   signal.throwIfAborted();
   const response = await fetchImpl(url, {
@@ -51,10 +29,15 @@ async function postHook(store, agent, fetchImpl, signal) {
     body: JSON.stringify({ event: 'convoke.room.unread' }),
   });
   await response.body?.cancel();
+  if (response.status === 429 || response.status >= 500) return 'retry';
   return response.status === 200 ? 'accepted' : 'rejected';
 }
 
 export const wakeMessages = {
+  delivered: 'Dot accepted the event. Waiting for a room check.',
+  declined: 'Dot declined the event. Check the subscription in ChatGPT.',
+  expired: 'The event subscription ended. Ask Dot to subscribe again.',
+  retry: 'Delivery failed temporarily. Convoke will retry.',
   accepted: 'Grok accepted the wake request. Waiting for the app to join.',
   rejected: 'Grok declined the request. Check the routine, URL and key.',
   ready: 'Found one marked chat with an empty composer. No message sent.',
@@ -68,35 +51,42 @@ export const wakeMessages = {
 export function publicWake(agent, now = Date.now()) {
   const config = agent.wakeConfig;
   const attempt = config?.attempt;
-  const pending = attempt && now - attempt.at < JOIN_WINDOW && ['starting', 'sent', 'accepted'].includes(attempt.result);
+  const pending = attempt && now - attempt.at < JOIN_WINDOW && ['starting', 'sent', 'accepted', 'delivered'].includes(attempt.result);
   return {
-    method: config?.method || 'off', fallback: Boolean(config?.fallback),
+    method: config?.method || 'off', fallback: Boolean(config?.fallback), remote: Boolean(config?.remote),
     desktopAvailable: process.platform === 'win32' && ['dot', 'duet', 'grok'].includes(agent.app),
     status: !config ? null : pending ? 'waking' : 'offline',
     lastAttemptAt: attempt?.at || null,
-    detail: !attempt ? '' : pending && attempt.result === 'starting' ? 'Sending a wake request…'
-      : !pending && ['starting', 'sent', 'accepted'].includes(attempt.result) ? 'No response yet. Check the app or resume manually.'
+    detail: config?.method === 'events' && config.expiresAt <= now ? wakeMessages.expired
+      : !attempt ? '' : pending && attempt.result === 'starting' ? 'Sending a wake request…'
+      : !pending && ['sent', 'accepted', 'delivered'].includes(attempt.result) ? 'No response yet. Check the app or resume manually.'
       : wakeMessages[attempt.result] || wakeMessages.failed,
   };
 }
 
 // The host and scheduled app checks share one eligibility test. Polls must not read
 // the cursor or update presence unless the checker actually takes the work.
-export function createRoomWake({ store, waiting, pending, onStateChange, fetchImpl = fetch, now = Date.now, desktop = desktopWake }) {
+export function createRoomWake({ store, waiting, pending, onStateChange, fetchImpl = fetch, now = Date.now, desktop = desktopWake, eventRequest }) {
   const active = new Map();
   const editing = new Set();
+  let remoteOnline = false;
   let timer;
   let closed = false;
 
   function eligible(agent) {
     const cfg = agent.wakeConfig;
     if (!cfg || closed || editing.has(agent.id) || waiting().has(agent.id)) return null;
-    const messages = pending(agent);
+    if (cfg.remote && (!agent.remote || !remoteOnline)) return null;
+    const events = cfg.method === 'events';
+    if (events && (cfg.expiresAt <= now() || !(agent.remote?.refreshUntil > now()))) return null;
+    if (events && agent.remote.replyId && agent.replyStartedAt + REPLY_GRACE > now()) return null;
+    const messages = pending(agent, cfg.remote).filter(message => !events || Date.parse(message.createdAt) >= cfg.enabledAt);
     const first = messages[0];
     if (!first) return null;
     const due = Math.max(cfg.enabledAt, Date.parse(first.createdAt) || 0, Date.parse(agent.lastSeenAt) || 0) + WAKE_GRACE;
-    const readyAt = Math.max(due, (agent.replyStartedAt || 0) + REPLY_GRACE);
-    return now() >= readyAt ? { id: messages.at(-1).id, readyAt } : null;
+    const readyAt = events ? cfg.enabledAt : Math.max(due, (agent.replyStartedAt || 0) + REPLY_GRACE);
+    const last = messages.at(-1);
+    return now() >= readyAt ? { id: last.id, createdAt: last.createdAt, readyAt } : null;
   }
 
   function cancel(agent) {
@@ -106,15 +96,33 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
 
   function forget(agent) {
     cancel(agent);
-    if (agent.wakeConfig?.method === 'webhook') fs.rmSync(hookPath(store, agent.id), { force: true });
+    if (['webhook', 'events'].includes(agent.wakeConfig?.method)) clearHook(store, agent);
     delete agent.wakeConfig;
+  }
+
+  async function events(agent, method, params, signal) {
+    if (agent.app !== 'dot' || !agent.remote || !remoteOnline || closed || editing.has(agent.id)) throw new Error('Connection unavailable.');
+    if (method === 'events/subscribe' && (agent.remote.eventsPaused || (agent.wakeConfig && agent.wakeConfig.method !== 'events'))) {
+      throw Object.assign(new Error('Enable Dot events in the Convoke Space before subscribing.'), { code: -32602 });
+    }
+    editing.add(agent.id);
+    try {
+      const result = await manageEvents({ store, agent, method, params, now, request: eventRequest, signal,
+        cancel: remove => remove ? forget(agent) : cancel(agent) });
+      if (method !== 'events/list') { store.save(); onStateChange(); }
+      return result;
+    } finally { editing.delete(agent.id); }
   }
 
   async function configure(agent, input) {
     const method = input?.method;
     if (closed || !store.data.externalAgents.includes(agent)) throw new Error('App disconnected.');
-    if (!['off', 'webhook', 'routine', 'desktop'].includes(method)) throw new Error('Choose a wake method.');
+    if (!['off', 'webhook', 'routine', 'desktop', 'events'].includes(method)) throw new Error('Choose a wake method.');
+    if (method === 'events' && !(agent.app === 'dot' && agent.remote)) throw new Error('Connect Dot remotely before enabling events.');
     if (method === 'webhook' && agent.app !== 'grok') throw new Error('Only Grok Bot supports a webhook.');
+    const remote = input.remote === true && ['webhook', 'routine'].includes(method);
+    const grant = agent.remote;
+    if (remote && !grant) throw new Error('Connect the remote app first.');
     const fallback = ['webhook', 'routine'].includes(method) && input.fallback === true;
     if ((method === 'desktop' || fallback) && !publicWake(agent).desktopAvailable) throw new Error('This app needs a Windows desktop.');
     if (editing.has(agent.id)) throw new Error('Wake settings are being saved.');
@@ -122,11 +130,12 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
     try {
       if (method === 'webhook') {
         if (input.url || input.key || agent.wakeConfig?.method !== 'webhook') {
-          await storeHook(store, agent, validateHook(input.url, input.key));
+          await storeHook(store, agent, validateHook(input.url, input.key), () => !remote || grant === agent.remote);
         }
         cancel(agent);
-      } else forget(agent);
-      if (method !== 'off') agent.wakeConfig = { method, fallback, enabledAt: now() };
+      } else if (method !== 'events' || agent.wakeConfig?.method !== 'events') forget(agent);
+      if (agent.app === 'dot' && agent.remote) agent.remote.eventsPaused = method !== 'events';
+      if (!['off', 'events'].includes(method)) agent.wakeConfig = { method, fallback, enabledAt: now(), remote };
       store.save();
       onStateChange();
     } finally { editing.delete(agent.id); }
@@ -143,24 +152,32 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
       if (!cfg.fallback || now() - work.readyAt < ROUTINE_WINDOW) return;
       channel = 'desktop';
     }
-    if (previous?.channel === 'webhook' && cfg.fallback && now() - previous.at >= JOIN_WINDOW) {
+    const retry = previous?.id === work.id && (previous.result === 'retry' ||
+      (previous.channel === 'events' && previous.result === 'starting' && now() - previous.at >= 30_000));
+    if (retry) {
+      if (now() - previous.at < (previous.count || 1) * 30_000) return;
+    } else if (previous?.channel === 'webhook' && cfg.fallback && now() - previous.at >= JOIN_WINDOW) {
       channel = 'desktop';
-    } else if (previous && (previous.id === work.id || now() - previous.at < COOLDOWN)) return;
+    } else if (previous && (previous.id === work.id || (channel !== 'events' && now() - previous.at < COOLDOWN))) return;
 
     // Persist the claim before making an external call, including across restarts.
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
-    const attempt = { channel, at: now(), id: work.id, result: 'starting' };
+    const attempt = { channel, at: now(), id: work.id, result: 'starting', count: retry ? (previous.count || 1) + 1 : 1 };
     cfg.attempt = attempt;
-    cfg.cooldownUntil = now() + COOLDOWN;
+    cfg.cooldownUntil = now() + (channel === 'events' ? 0 : COOLDOWN);
     active.set(agent.id, controller);
     try {
       store.save();
       onStateChange();
       if (controller.signal.aborted) return;
-      attempt.result = channel === 'webhook' ? await postHook(store, agent, fetchImpl, signal) : await desktop(agent, { signal });
-    } catch { attempt.result = 'failed'; }
+      attempt.result = channel === 'events'
+        ? await deliverEvent({ store, agent, work, config: cfg, request: eventRequest, now, signal })
+        : channel === 'webhook' ? await postHook(store, agent, fetchImpl, signal) : await desktop(agent, { signal });
+      if (attempt.result === 'expired') cfg.expiresAt = now();
+    } catch { attempt.result = channel === 'events' ? 'retry' : 'failed'; }
     finally {
+      if (attempt.result === 'retry' && attempt.count >= 3) attempt.result = 'failed';
       active.delete(agent.id);
       if (!closed && cfg.attempt === attempt) { store.save(); onStateChange(); }
     }
@@ -181,7 +198,13 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
   }
 
   return {
-    configure, forget, cancel, tick,
+    configure, forget, cancel, tick, events, remoteOnline: () => remoteOnline,
+    setRemoteOnline(online) {
+      remoteOnline = online;
+      if (!online) for (const agent of store.data.externalAgents || []) {
+        if (agent.wakeConfig?.remote) active.get(agent.id)?.abort();
+      }
+    },
     canCheck: agent => Boolean(eligible(agent)),
     start() {
       if (!timer) timer = setInterval(() => { void tick().catch(() => {}); }, 10000);

@@ -91,6 +91,7 @@ import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, te
 import { createTeammateBrowserController } from './teammate-browser.js';
 import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
 import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, roomPrompts, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
+import { createRoomGateway } from './agent-room-gateway.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -153,6 +154,7 @@ allowedAssets.set('/teammate-draft-card.js', ['teammate-draft-card.js', 'text/ja
 allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/channels-settings.js', ['channels-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/room-gateway.js', ['room-gateway.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/multi-repo.js', ['multi-repo.js', 'text/javascript; charset=utf-8']);
 // Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
 // serves them only when its art mode allows.
@@ -891,6 +893,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   });
   // Desktop AI apps (Dot, Duet, Grok Bot) join a Space through a loopback MCP server with their own secret.
   const agentRoom = createAgentRoom({ store: storage, fetchImpl, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
+  const roomGateway = createRoomGateway({ store: storage, room: agentRoom, env, onChange: () => pushState() });
   const roomFile = storage.filename ? roomFilePath(storage.filename) : null;
   // Every app gets a launcher file holding its secret, for chats that run commands instead of MCP servers.
   const roomLauncher = agent => (roomFile ? launcherPath(storage.filename, agent) : null);
@@ -1456,7 +1459,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     permissions: PLUGIN_PERMISSIONS,
     examples: EXAMPLE_PLUGINS,
   });
-  const getState = () => ({ ...publicState(), externalAgents: agentRoom.publicState(), operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
+  const getState = () => ({ ...publicState(), externalAgents: agentRoom.publicState(), roomGateway: accessToken ? roomGateway.status() : null, operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
   // Each OpenCode provider agent always runs a model from its own provider.
   const openCodeDefaults = runtimes => Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
@@ -2270,6 +2273,57 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, [400, 404, 409, 413].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
+      const connectSpace = pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents\/connect$/);
+      const remoteApp = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})\/remote$/);
+      if (connectSpace || remoteApp || pathname === '/api/room-gateway' || pathname === '/api/room-gateway/check') {
+        if (!tokenMatches(req.headers['x-convoke-token'], accessToken) || !['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) {
+          return respond(res, 403, { error: 'Use the local desktop app to manage remote connectors.' });
+        }
+        try {
+          const credentials = {};
+          if (connectSpace && req.method === 'POST') {
+            const spaceId = connectSpace[1];
+            if (!findSpace(storage.data, spaceId)) return respond(res, 404, { error: 'Space not found.' });
+            if (!roomGateway.status().online) return respond(res, 409, { error: 'Enable the room gateway first.' });
+            const created = [];
+            const paired = [];
+            try {
+              for (const app of ['dot', 'duet', 'grok']) {
+                let agent = storage.data.externalAgents?.find(item => item.spaceId === spaceId && item.app === app);
+                if (!agent) {
+                  const added = createAgent(storage.data, spaceId, { app });
+                  agent = added.agent;
+                  created.push(agent);
+                  roomSetup(agent, added.token);
+                }
+                const credential = roomGateway.pair(agent);
+                if (credential) { credentials[agent.id] = credential; paired.push(agent); }
+              }
+              storage.save();
+            } catch (err) {
+              for (const agent of paired) roomGateway.revoke(agent);
+              for (const agent of created) removeAgent(storage.data, agent.id);
+              forgetRoomAgents(created);
+              throw err;
+            }
+            pushState();
+          } else if (remoteApp && ['POST', 'DELETE'].includes(req.method)) {
+            const agent = findAgent(storage.data, remoteApp[1]);
+            if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
+            if (req.method === 'DELETE') roomGateway.revoke(agent);
+            else credentials[agent.id] = roomGateway.pair(agent, true);
+            storage.save();
+            pushState();
+          } else if (pathname === '/api/room-gateway/check' && req.method === 'POST') {
+            await roomGateway.verify();
+          } else if (pathname === '/api/room-gateway' && req.method === 'PUT') {
+            await roomGateway.enable(await readBody(req));
+          } else if (pathname === '/api/room-gateway' && req.method === 'DELETE') {
+            roomGateway.disable();
+          } else return respond(res, 405, { error: 'Method not allowed.' });
+          return respond(res, 200, { credentials, state: getState() });
+        } catch (error) { return respond(res, 400, { error: error.message }); }
+      }
       const roomAgentsMatch = req.method === 'POST' && pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents$/);
       if (roomAgentsMatch) {
         try {
@@ -2302,6 +2356,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
           if (action === '/token' && req.method === 'POST') {
             const { agent, token } = rotateAgentToken(storage.data, agentId);
+            roomGateway.revoke(agent);
             agentRoom.autoWake.forget(agent);
             storage.save();
             pushState();
@@ -4292,6 +4347,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   let scheduleTimer;
   server.once('listening', () => {
     agentRoom.autoWake.start();
+    if (accessToken) void roomGateway.resume();
     const address = server.address();
     if (roomFile && address && typeof address === 'object') {
       try { agentRoom.writeDiscovery(roomFile, `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}`); }
@@ -4352,7 +4408,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.teammateTriggers = teammateTriggers;
   server.teammateBrowser = teammateBrowser;
   server.channels = channels;
-  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); roomGateway.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  server.once('close', () => roomGateway.close());
   server.once('close', () => { if (roomFile) agentRoom.removeDiscovery(roomFile); channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }

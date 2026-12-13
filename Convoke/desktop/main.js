@@ -18,6 +18,7 @@ import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
 import { probeRemoteHost, readHostConfig, validHostConfig, writeHostConfig } from './host.js';
 import { runtimeRequest } from '../src/runtime-connection.js';
 import { verifyBackgroundRuntime, verifyHeadlessAttach } from './runtime-smoke.js';
+import { remoteInstructions } from '../public/room-gateway.js';
 
 // A launcher can close its output pipes while Electron is still running.
 for (const stream of [process.stdout, process.stderr]) {
@@ -67,6 +68,11 @@ async function pickProjectFolder() {
   return picked.canceled ? null : picked.filePaths[0] || null;
 }
 ipcMain.handle('desktop:pick-folder', event => desktopWindow(event) ? pickProjectFolder() : null);
+ipcMain.handle('desktop:prefill-grok', async (event, agentId) => {
+  if (!desktopWindow(event) || typeof agentId !== 'string' || !/^xa_[a-z0-9]{12}$/.test(agentId)) throw new Error('Invalid room app.');
+  const text = remoteInstructions('grok', agentId);
+  await shell.openExternal('grokbot://app/v1/prompt?text=' + encodeURIComponent(text));
+});
 ipcMain.handle('desktop:runtime-host', event => desktopWindow(event) ? {
   kind: runtimeHost.kind, ...(runtimeHost.kind === 'remote' ? { url: runtimeHost.url, label: runtimeHost.label } : {}), error: runtimeHostError,
 } : null);
@@ -723,6 +729,10 @@ Also \(x_i^2\) and \[y = x + 1\].
     }
     // Phase 3: a Space renders its teammate, posts from the composer, and saves SPACE.md; the project
     // dialog offers WSL on Windows; Settings names the host that runs teammates.
+    const roomProbe = createServer();
+    await new Promise(resolve => roomProbe.listen(0, '127.0.0.1', resolve));
+    const roomTestPort = roomProbe.address().port;
+    await new Promise(resolve => roomProbe.close(resolve));
     const spaceSmoke = await window.webContents.executeJavaScript(`(async () => {
       const wait = async (test, label) => {
         const deadline = Date.now() + 5000;
@@ -762,6 +772,25 @@ Also \(x_i^2\) and \[y = x + 1\].
       wake.querySelector('.space-wake-save').click();
       await wait(() => wake.querySelector('summary').textContent.includes('Scheduled check'), 'auto-wake settings saved');
       if (!(await json('/api/state')).externalAgents.some(agent => agent.wake.method === 'routine')) throw new Error('Auto-wake setting not persisted');
+      // Only the dedicated loopback server runs in this test. No external connector or tunnel.
+      const transport = guide.querySelector('.space-gateway select');
+      transport.value = 'proxy';
+      transport.dispatchEvent(new Event('change'));
+      guide.querySelector('.space-gateway input[type=url]').value = 'https://rooms.example.com';
+      guide.querySelector('.space-gateway input[type=number]').value = ${roomTestPort};
+      guide.querySelector('.space-connect-all').click();
+      await wait(() => guide.querySelectorAll('.space-remote input[type=password]').length === 3, 'remote pairing cards');
+      if (guide.textContent.includes('cvk_remote_') || !guide.textContent.includes('room.message.created') ||
+          !guide.textContent.includes('convoke.room.unread')) throw new Error('Remote setup instructions missing or secret in chat text');
+      guide.close();
+      document.querySelector('#spacePage .space-rail-button.is-primary').click();
+      await wait(() => guide.querySelectorAll('.space-remote').length === 3, 'saved remote connections');
+      if (guide.querySelector('.space-remote input[type=password]')) throw new Error('Remote credentials appeared again');
+      const disableGateway = guide.querySelector('.space-gateway .danger-button');
+      disableGateway.click();
+      await Promise.resolve();
+      disableGateway.click();
+      await wait(() => !guide.querySelector('.space-remote') && guide.querySelector('.space-gateway select'), 'disable room gateway');
       guide.close();
       input.value = 'Smoke note for the Space';
       input.closest('form').requestSubmit();

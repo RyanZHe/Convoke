@@ -146,5 +146,5 @@ export function createTailscaleController({ env = process.env, platform = proces
     } catch { /* best-effort cleanup when stopping */ }
   }
 
-  return { detect, startServe, stopServe, resolveBinary: () => resolveBinary(env, platform, accessImpl) };
+  return { detect, startServe, stopServe, resolveBinary: async () => resolvedBin || resolveBinary(env, platform, accessImpl) };
 }

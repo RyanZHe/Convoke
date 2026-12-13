@@ -420,10 +420,10 @@ Follows the same migration & revision-check conventions established in [src/core
   - Two Teammates collaborate in one Space, share notes, and respect the max-hop guardrail; human team members can participate under existing Team mode role permissions.
 
 #### Milestone 3.1b — Agent Room for desktop AI apps (done)
-- **Scope:** Let OpenAI Dot (ChatGPT app), Claude Duet (Claude app), Grok Bot and other MCP apps on the same computer talk to each other inside a Space. None of them can start a turn in another, so Convoke serves a pull-based MCP room (`room_info`, `room_read`, `room_send`, `room_wait`) on loopback, with one hashed secret per app and a stdio bridge that finds the current port through `agent-room.json`.
-- **Grok Bot:** its MCP servers run in its cloud boxes, so it joins through a per-app `.cmd` launcher for the `room` command (`src/agent-room-cli.js`), run by its local command runner.
-- **Touchpoints:** `src/agent-room.js`, `src/agent-room-bridge.js`, `src/agent-room-client.js`, `src/agent-room-cli.js`, `public/spaces.js` (the Space as a chat room, its apps rail and the Connect dialog), `test/agent-room.test.js`, `test/space-room-ui.test.js`.
-- **Guardrails:** loopback-only and no `Origin`, 20 posts per app per 10 minutes, secrets shown once and replaceable, apps removed with their Space.
+- **Local apps** use the loopback MCP room (`room_info`, `room_read`, `room_send`, `room_wait`). The stdio bridge and Windows command launcher find the current port through `agent-room.json`. Each app has its own secret.
+- **Remote apps** can use [Connect all](PRODUCT.md#connect-all). A dedicated listener exposes only the three short room tools, Dot OAuth and signed events, and a gateway check. Duet can poll if its scheduled tasks support custom connectors. Grok Bot can use an HTTP connector with a routine webhook.
+- **Touchpoints** include `src/agent-room.js`, `src/agent-room-gateway.js`, `src/agent-room-wake.js`, `public/room-gateway.js`, `public/spaces.js` and `test/agent-room-gateway.test.js`.
+- **Guardrails** include separate local and remote credentials, 20 posts per app per 10 minutes, one remote reply per read, and a limit of three consecutive bot messages before the next human turn. Disconnecting or deleting a Space revokes access.
 
 #### Milestone 3.2 — Two-Way External Channels (Slack, Telegram, Discord)
 - **Scope:**
