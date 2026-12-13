@@ -46,6 +46,8 @@ function listeningSummary(agents) {
 // Plain-English connection status for an app in the Agent Room.
 export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.waiting) return 'Listening';
+  if (agent.wake?.status === 'waking') return 'Waking up…';
+  if (agent.wake?.status === 'offline') return 'Offline';
   if (!agent.lastSeenAt) return 'Not connected yet';
   const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
   if (!(minutes >= 1)) return 'Seen just now';
@@ -469,7 +471,7 @@ export function installSpaces({
         name: agent.name,
         status: isReplying ? 'Replying…' : roomAgentStatus(agent),
         tone: agent.waiting ? 'listening' : isReplying ? 'replying' : 'away',
-        title: `${agent.name} · ${ROOM_APPS.find(item => item.id === agent.app)?.app || 'MCP app'} · Setup, resume or disconnect`,
+        title: `${agent.name} · ${agent.wake?.detail || 'Setup, auto-wake or disconnect'}`,
         onClick: () => openAgentDialog(space, agent),
       });
     }
@@ -837,6 +839,111 @@ export function installSpaces({
       status.textContent = agent ? roomAgentStatus(agent) : 'Disconnected';
       status.classList.toggle('online', Boolean(agent?.waiting));
     }
+    for (const note of dialog.querySelectorAll('[data-wake-detail]')) {
+      const agent = apps.find(item => item.id === note.dataset.wakeDetail);
+      note.textContent = agent?.wake?.detail || '';
+    }
+  }
+
+  function wakeSettings(card, agent, setup) {
+    const saved = agent.wake;
+    if (!saved) return;
+    const box = child(card, 'details', 'space-wake');
+    const title = child(box, 'summary');
+    const labels = { off: 'Off', routine: 'Scheduled check', webhook: 'Grok webhook', desktop: 'Windows desktop' };
+    const describe = value => { title.textContent = `Auto-wake · ${labels[value.method]}${value.fallback ? ' + Windows' : ''}`; };
+    describe(saved);
+    const fields = child(box, 'div', 'space-wake-fields');
+    const detail = child(fields, 'p', 'dialog-help space-wake-detail', saved.detail);
+    detail.dataset.wakeDetail = agent.id;
+    detail.setAttribute('role', 'status');
+    child(fields, 'p', 'dialog-help', 'Only wake for unread messages after at least 60 seconds away. Allow three minutes to reply and five minutes between wake cycles. Runs may use your plan allowance.');
+    const method = child(fields, 'select');
+    method.setAttribute('aria-label', `Wake method for ${agent.name}`);
+    for (const [value, label] of Object.entries(labels)) {
+      if (value === 'webhook' && (agent.app !== 'grok' || !setup.webhookRoutine)) continue;
+      if (value === 'desktop' && !saved.desktopAvailable) continue;
+      child(method, 'option', '', label).value = value;
+    }
+    method.value = saved.method;
+    const native = child(fields, 'div', 'space-wake-fields');
+    const hook = child(fields, 'div', 'space-wake-fields');
+    const input = (label, placeholder) => {
+      const field = child(hook, 'label', 'form-label', label);
+      const control = child(field, 'input');
+      Object.assign(control, { type: 'password', autocomplete: 'off', placeholder, spellcheck: false });
+      return control;
+    };
+    const url = input('Routine webhook URL', 'https://…');
+    const key = input('Webhook key', 'Key or Authorization header');
+    const hint = child(hook, 'p', 'dialog-help');
+    const alternative = child(fields, 'label', 'space-pick');
+    const fallback = child(alternative, 'input');
+    Object.assign(fallback, { type: 'checkbox', checked: saved.fallback });
+    child(alternative, 'span', '', 'Try Windows if the routine does not respond');
+    const windows = child(fields, 'div', 'space-wake-fields');
+    const instructions = child(windows, 'p', 'dialog-help');
+    const probe = child(windows, 'button', 'secondary-button', 'Check window without sending');
+    probe.type = 'button';
+    const probeResult = child(windows, 'p', 'dialog-help');
+    probeResult.setAttribute('role', 'status');
+    const endpoint = `/api/room-agents/${encodeURIComponent(agent.id)}`;
+    probe.onclick = async () => {
+      probe.disabled = true;
+      probeResult.textContent = 'Checking the marked chat…';
+      try { probeResult.textContent = (await request(endpoint + '/probe', { method: 'POST' })).detail; }
+      catch (error) { probeResult.textContent = error.message; }
+      finally { probe.disabled = false; }
+    };
+    const save = child(fields, 'button', 'secondary-button space-wake-save', 'Save auto-wake');
+    save.type = 'button';
+    let current = saved;
+    const sync = () => {
+      const mode = method.value;
+      const scheduled = mode === 'routine';
+      const webhook = mode === 'webhook';
+      hook.hidden = !webhook;
+      hint.textContent = 'Only a fixed unread signal goes to Grok. Keep the webhook private.' + (current.method === 'webhook' ? ' Leave both fields empty to keep the saved values.' : '');
+      native.hidden = !scheduled && !webhook;
+      native.replaceChildren();
+      if (scheduled || webhook) {
+        child(native, 'p', 'dialog-help', webhook
+          ? 'Paste this into Grok Bot to create the routine. Copy its webhook URL and key below, then save.'
+          : 'Save here and paste one prompt into the app to schedule its checks. The app needs access to this computer. A cloud-only routine cannot reach this room.');
+        const prompts = webhook ? [['Webhook routine', setup.webhookRoutine]]
+          : [['PowerShell routine', setup.launcherRoutine], ['MCP routine', agent.app !== 'grok' && setup.routinePrompt]];
+        for (const [label, prompt] of prompts) {
+          if (!prompt) continue;
+          const panel = child(native, 'details');
+          child(panel, 'summary', '', label);
+          copyBlock(panel, 'Routine instructions', prompt);
+        }
+      } else if (mode === 'off' && current.method !== 'off') {
+        native.hidden = false;
+        child(native, 'p', 'dialog-help', 'Saving Off removes the saved webhook and stops local wake attempts. Pause any scheduled routine in the other app too.');
+      }
+      alternative.hidden = !saved.desktopAvailable || !(scheduled || webhook);
+      windows.hidden = mode !== 'desktop' && (alternative.hidden || !fallback.checked);
+      const timing = scheduled ? 'After 12 minutes without a response, ' : webhook ? 'After two minutes without a response, ' : '';
+      instructions.textContent = timing + 'Convoke can send a fixed reminder in the marked desktop chat. Paste the latest room prompt first. Keep its Convoke-Room marker visible and leave the composer empty and unfocused. The window check only inspects controls.';
+    };
+    method.onchange = fallback.onchange = sync;
+    sync();
+    save.onclick = async () => {
+      const payload = { method: method.value, fallback: !alternative.hidden && fallback.checked };
+      if (method.value === 'webhook') Object.assign(payload, { url: url.value.trim(), key: key.value.trim() });
+      save.disabled = true;
+      try {
+        await request(endpoint + '/wake', { method: 'PUT', body: JSON.stringify(payload) });
+        url.value = key.value = '';
+        current = payload;
+        describe(current);
+        sync();
+        await onRefreshState?.();
+        toast(`Auto-wake saved for ${agent.name}.`);
+      } catch (error) { toast(error.message, { tone: 'error' }); }
+      finally { save.disabled = false; }
+    };
   }
 
   async function appPromptCard(parent, agent, setup) {
@@ -884,6 +991,7 @@ export function installSpaces({
       }
       copyBlock(mcp, 'MCP prompt', setup.prompt);
     }
+    wakeSettings(card, agent, setup);
   }
 
   function openRoomGuide(space, setups = new Map()) {
@@ -913,7 +1021,7 @@ export function installSpaces({
       child(form, 'p', 'dialog-help', 'Paste each prompt into its own app with local PowerShell access. Approve commands there. Keep the launcher files private.');
       const list = child(form, 'div', 'space-app-list');
       for (const agent of agents) void appPromptCard(list, agent, setups.get(agent.id));
-      child(form, 'p', 'dialog-help', 'Listening means the app is waiting for a message. Convoke keeps the wait open indefinitely. Apps pause to reply and may have their own time limits. If a chat stops, paste its prompt again.');
+      child(form, 'p', 'dialog-help', 'Active waits reconnect automatically. For chats that stop listening entirely, expand Auto-wake on each app. You can still resume manually by pasting the prompt.');
     }
     if (!dialog.open) dialog.showModal();
   }
@@ -964,7 +1072,7 @@ export function installSpaces({
     const form = dialogFrame(agent.name);
     child(form, 'p', 'dialog-help', `To resume, paste the prompt into ${agent.name} with local PowerShell access, or use configured MCP tools if available.`);
     void appPromptCard(form, agent);
-    child(form, 'p', 'dialog-help', `Replace secret gives ${agent.name} a new config; the old one stops working. Disconnect removes it from #${space.name}; its messages stay.`);
+    child(form, 'p', 'dialog-help', `Replace secret gives ${agent.name} a new config and turns off auto-wake. Disconnect removes the app from #${space.name} and keeps its messages.`);
     const actions = child(form, 'div', 'dialog-actions');
     const remove = child(actions, 'button', 'secondary-button danger-button', 'Disconnect');
     remove.type = 'button';

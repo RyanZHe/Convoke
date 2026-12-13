@@ -890,7 +890,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     onStateChange: () => pushState(),
   });
   // Desktop AI apps (Dot, Duet, Grok Bot) join a Space through a loopback MCP server with their own secret.
-  const agentRoom = createAgentRoom({ store: storage, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
+  const agentRoom = createAgentRoom({ store: storage, fetchImpl, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
   const roomFile = storage.filename ? roomFilePath(storage.filename) : null;
   // Every app gets a launcher file holding its secret, for chats that run commands instead of MCP servers.
   const roomLauncher = agent => (roomFile ? launcherPath(storage.filename, agent) : null);
@@ -899,7 +899,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (launcherFile) writeLauncher(launcherFile, launcherScript({ roomFile, token, name: agent.name }));
     return setupFor(agent, token, { roomFile, launcherFile });
   };
-  const forgetRoomAgents = agents => { for (const agent of agents) { const file = roomLauncher(agent); if (file) removeLauncher(file); } };
+  const forgetRoomAgents = agents => { for (const agent of agents) { agentRoom.autoWake.forget(agent); const file = roomLauncher(agent); if (file) removeLauncher(file); } };
   const teammateTriggers = createTeammateTriggerBus({
     store: storage,
     runner: teammateRunner,
@@ -2281,10 +2281,19 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
-      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts)?$/);
+      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts|\/wake|\/probe)?$/);
       if (roomAgentMatch) {
         try {
           const [, agentId, action] = roomAgentMatch;
+          if (action === '/wake' || action === '/probe') {
+            const agent = findAgent(storage.data, agentId);
+            if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
+            if (action === '/wake' && req.method === 'PUT') {
+              await agentRoom.autoWake.configure(agent, await readBody(req));
+              return respond(res, 200, { state: getState() });
+            }
+            if (action === '/probe' && req.method === 'POST') return respond(res, 200, await agentRoom.probe(agent));
+          }
           if (action === '/prompts' && req.method === 'GET') {
             const agent = findAgent(storage.data, agentId);
             if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
@@ -2293,6 +2302,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           }
           if (action === '/token' && req.method === 'POST') {
             const { agent, token } = rotateAgentToken(storage.data, agentId);
+            agentRoom.autoWake.forget(agent);
             storage.save();
             pushState();
             return respond(res, 200, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup: roomSetup(agent, token), state: getState() });
@@ -4281,6 +4291,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.on('avatars-changed', () => { avatarSettingsRevision++; });
   let scheduleTimer;
   server.once('listening', () => {
+    agentRoom.autoWake.start();
     const address = server.address();
     if (roomFile && address && typeof address === 'object') {
       try { agentRoom.writeDiscovery(roomFile, `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}`); }

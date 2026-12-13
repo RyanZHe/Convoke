@@ -13,6 +13,15 @@ const roomFile = process.env.CONVOKE_ROOM_FILE;
 const token = process.env.CONVOKE_ROOM_TOKEN;
 
 const write = message => process.stdout.write(JSON.stringify(message) + '\n');
+function listTools(message) {
+  // The bridge combines two ordinary server calls so only the wait is retried.
+  const send = message.result?.tools?.find(tool => tool.name === 'room_send');
+  if (send) send.inputSchema.properties.listen_seconds = {
+    type: 'integer', minimum: 0, maximum: 600,
+    description: 'Automatically listen after posting. Use 0 for indefinite or 5 to 600 seconds for a timed wait. Omit to post only.',
+  };
+  write(message);
+}
 const fail = (id, text) => { if (id !== undefined && id !== null) write({ jsonrpc: '2.0', id, error: { code: -32000, message: text } }); };
 
 if (!roomFile || !token) {
@@ -33,10 +42,11 @@ lines.on('line', line => {
     waits.get(message.params?.requestId)?.abort();
     return;
   }
-  const waiting = message?.method === 'tools/call' && message.params?.name === 'room_wait';
+  const waiting = message?.method === 'tools/call' && (message.params?.name === 'room_wait' ||
+    (message.params?.name === 'room_send' && message.params.arguments?.listen_seconds !== undefined));
   const controller = waiting ? new AbortController() : null;
   if (controller) waits.set(message.id, controller);
-  postRoom({ roomFile, token, message, onMessage: write, signal: controller?.signal })
+  postRoom({ roomFile, token, message, onMessage: message?.method === 'tools/list' ? listTools : write, signal: controller?.signal })
     .catch(error => { if (!controller?.signal.aborted) fail(message?.id, String(error.message || error)); })
     .finally(() => { if (controller && waits.get(message.id) === controller) waits.delete(message.id); });
 });

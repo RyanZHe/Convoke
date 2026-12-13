@@ -15,6 +15,7 @@ import {
 } from '../src/agent-room.js';
 import { launcherPath, launcherScript } from '../src/agent-room.js';
 import { main, toolCall } from '../src/agent-room-cli.js';
+import { postRoom } from '../src/agent-room-client.js';
 import { missingRoomApps, roomAgentStatus, spaceMessageAuthor } from '../public/spaces.js';
 
 async function workspace() {
@@ -26,7 +27,7 @@ async function workspace() {
 }
 
 // Runs the tool handlers the way the HTTP endpoint does, without a server.
-function fakeCall(room, token, name, args = {}) {
+function fakeCall(room, token, name, args = {}, _meta) {
   return new Promise((resolve, reject) => {
     const req = Object.assign(new (class extends EventTarget {})(), { method: 'POST', headers: { authorization: `Bearer ${token}`, accept: 'application/json' } });
     let body = '';
@@ -34,7 +35,7 @@ function fakeCall(room, token, name, args = {}) {
       once() {}, writeHead() {}, flushHeaders() {}, write(chunk) { body += chunk; }, writableEnded: false,
       end(chunk) { if (chunk) body += chunk; this.writableEnded = true; try { const parsed = JSON.parse(body); resolve(parsed.result ? parsed.result : parsed); } catch (error) { reject(error); } },
     };
-    room.handle(req, res, async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })).catch(reject);
+    room.handle(req, res, async () => ({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args, _meta } })).catch(reject);
   });
 }
 const text = result => result.content?.[0]?.text || result.error;
@@ -154,6 +155,30 @@ test('an indefinite wait survives a quiet day, hands off on resume and ends on d
   } finally { t.mock.timers.reset(); room.close(); await rm(dir, { recursive: true, force: true }); }
 });
 
+test('a dropped delivery can be recovered without moving the cursor or taking over a newer listener', async () => {
+  const { dir, store, space } = await workspace();
+  const room = createAgentRoom({ store });
+  try {
+    const dot = createAgent(store.data, space.id, { app: 'dot' });
+    const grok = createAgent(store.data, space.id, { app: 'grok' });
+    const first = { 'convoke/waitId': 'a'.repeat(36) };
+    const retry = { ...first, 'convoke/reconnecting': true };
+    const wait = meta => fakeCall(room, dot.token, 'room_wait', { indefinite: true }, meta);
+    await fakeCall(room, grok.token, 'room_send', { text: 'Lost in transit' });
+    await wait(first);
+    assert.equal(room.publicState()[0].lastDelivery, undefined);
+    await fakeCall(room, grok.token, 'room_send', { text: 'Next message' });
+    assert.equal(text(await wait(retry)), 'Grok Bot: Lost in transit');
+    assert.equal(text(await fakeCall(room, dot.token, 'room_read')), 'Grok Bot: Next message');
+    const newer = wait({ 'convoke/waitId': 'b'.repeat(36) });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(text(await wait(retry)), /Another chat/);
+    await fakeCall(room, grok.token, 'room_send', { text: 'For the newer chat' });
+    room.wake();
+    assert.equal(text(await newer), 'Grok Bot: For the newer chat');
+  } finally { room.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
 test('listen requests an indefinite wait and renews only confirmed legacy idle timeouts', async () => {
   const idle = { result: { _meta: { timedOut: true }, content: [{ text: 'idle' }] } };
   async function run(replies) {
@@ -207,6 +232,98 @@ function startBridge(env) {
   return { call, cancelLast, tool: (name, args = {}) => call('tools/call', { name, arguments: args }), stop: () => child.kill() };
 }
 
+test('an MCP reply resumes listening and reconnects across a runtime restart without reposting', { timeout: 15000 }, async () => {
+  const { dir, store, stateFile, space } = await workspace();
+  const dot = createAgent(store.data, space.id, { app: 'dot' });
+  store.save();
+  const token = 'restart-test';
+  const roomFile = roomFilePath(stateFile);
+  let server, base, bridge;
+  async function start() {
+    server = createApp({ env: { DATA_FILE: stateFile }, accessToken: token, detectRuntimesImpl: async () => ({ runtimes: [] }) });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    base = `http://127.0.0.1:${server.address().port}`;
+  }
+  async function stop() {
+    await server.cancelRuns();
+    await new Promise(resolve => server.close(resolve));
+  }
+  async function expectListener() {
+    for (let i = 0; i < 120; i++) {
+      const state = await (await fetch(base + '/api/state', { headers: { 'X-Convoke-Token': token } })).json();
+      if (state.externalAgents[0]?.waiting) {
+        assert.equal(state.messages.filter(item => item.body === 'Posted once').length, 1);
+        return;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.fail('Dot did not start listening');
+  }
+  try {
+    await start();
+    bridge = startBridge({ CONVOKE_ROOM_FILE: roomFile, CONVOKE_ROOM_TOKEN: dot.token });
+    const reply = bridge.tool('room_send', { text: 'Posted once', listen_seconds: 30 });
+    await expectListener();
+    await stop();
+    assert.equal(fs.existsSync(roomFile), false);
+    await new Promise(resolve => setTimeout(resolve, 650));
+    await start();
+    await expectListener();
+    const result = await fetch(base + '/api/spaces/' + space.id + '/messages', {
+      method: 'POST', headers: { 'X-Convoke-Token': token, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ body: 'After restart' }),
+    });
+    assert.equal(result.status, 202);
+    assert.match((await reply).result.content.at(-1).text, /After restart/);
+  } finally {
+    bridge?.stop();
+    if (server?.listening) await stop();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('wait retries a broken stream, honors cancellation and never retries revoked access or a post', async () => {
+  const { dir, stateFile } = await workspace();
+  const roomFile = roomFilePath(stateFile);
+  const message = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'room_wait', arguments: { indefinite: true } } };
+  let answer;
+  const opts = { roomFile, token: 'test', message, onMessage: value => { answer = value; } };
+  try {
+    fs.writeFileSync(roomFile, JSON.stringify({ url: 'http://127.0.0.1:1234' }));
+    const urls = [];
+    let waitId;
+    await postRoom({ ...opts, fetchImpl: async (url, init) => {
+      urls.push(url);
+      if (urls.length === 1) {
+        waitId = JSON.parse(init.body).params._meta['convoke/waitId'];
+        fs.writeFileSync(roomFile, JSON.stringify({ url: 'http://127.0.0.1:2345' }));
+        return new Response(': keepalive\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      assert.equal(JSON.parse(init.body).params._meta['convoke/reconnecting'], true);
+      assert.ok(waitId);
+      assert.equal(JSON.parse(init.body).params._meta['convoke/waitId'], waitId);
+      return Response.json({ id: 3, result: { content: [{ text: 'Back' }] } });
+    } });
+    assert.deepEqual(urls, ['http://127.0.0.1:1234/mcp/room', 'http://127.0.0.1:2345/mcp/room']);
+    assert.equal(text(answer.result), 'Back');
+    const controller = new AbortController();
+    let tries = 0;
+    const waiting = postRoom({ ...opts, signal: controller.signal, fetchImpl: async () => {
+      tries++;
+      setImmediate(() => controller.abort());
+      throw new Error('offline');
+    } });
+    await assert.rejects(waiting, { name: 'AbortError' });
+    assert.equal(tries, 1);
+    await assert.rejects(postRoom({ ...opts, fetchImpl: async () => Response.json({ error: 'revoked' }, { status: 401 }) }), /revoked/);
+    let sends = 0;
+    await assert.rejects(postRoom({ ...opts, message: { ...message, params: { name: 'room_send', arguments: { text: 'hello', listen_seconds: 0 } } },
+      fetchImpl: async () => { sends++; throw new Error('offline'); },
+    }), /Could not reach/);
+    assert.equal(sends, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
 test('two apps talk through the stdio bridge, and the host sees and joins the conversation', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-room-api-'));
   const stateFile = path.join(dir, 'state.json');
@@ -254,6 +371,7 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     const tools = (await dotBridge.call('tools/list')).result.tools;
     assert.deepEqual(tools.map(item => item.name), ['room_info', 'room_read', 'room_send', 'room_wait']);
     assert.equal(tools.find(item => item.name === 'room_wait').inputSchema.properties.indefinite.type, 'boolean');
+    assert.equal(tools.find(item => item.name === 'room_send').inputSchema.properties.listen_seconds.type, 'integer');
     assert.equal((await dotBridge.tool('room_wait', { timeout_seconds: 5, indefinite: true })).result.isError, true);
 
     await grokBridge.tool('room_read');
@@ -279,7 +397,7 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
       }
       assert.fail(`Dot did not reach waiting=${expected}`);
     };
-    void dotBridge.tool('room_wait', { indefinite: true });
+    void dotBridge.tool('room_send', { text: 'Waiting for more', listen_seconds: 0 });
     await expectWaiting(true);
     dotBridge.cancelLast();
     await expectWaiting(false);
@@ -304,6 +422,7 @@ test('the room command turns arguments into room tool calls', async () => {
   assert.deepEqual(await toolCall(['wait', '300']), { name: 'room_wait', arguments: { timeout_seconds: 300 } });
   assert.match((await toolCall(['wait', '9000'])).error, /between 5 and 600/);
   assert.deepEqual(await toolCall(['send', 'hello', '@Dot']), { name: 'room_send', arguments: { text: 'hello @Dot' } });
+  assert.deepEqual(await toolCall(['send', '--listen', 'Hi']), { name: 'room_send', arguments: { text: 'Hi', listen_seconds: 0 } });
   assert.deepEqual(await toolCall(['send', '--file', 'x.txt'], { readFile: () => 'He said "hi"\nline two' }), { name: 'room_send', arguments: { text: 'He said "hi"\nline two' } });
   assert.deepEqual(await toolCall(['send'], { stdin: async () => 'piped' }), { name: 'room_send', arguments: { text: 'piped' } });
   assert.match((await toolCall(['send'], { stdin: async () => '  ' })).error, /Write a message/);
@@ -356,7 +475,7 @@ test('Grok Bot joins through a launcher that runs the room command', { skip: pro
     assert.equal(message.body, 'Hello from Grok, @Dot');
     const resume = await api(`/api/room-agents/${grok.data.agent.id}/prompts`);
     assert.equal(resume.data.launcherPrompt, setup.prompt);
-    const listening = run(setup.launcher, ['listen']);
+    const listening = run(setup.launcher, ['send', '--listen', 'Ready']);
     for (let i = 0; i < 80; i++) {
       if ((await api('/api/state')).data.externalAgents.some(agent => agent.app === 'grok' && agent.waiting)) break;
       await new Promise(resolve => setTimeout(resolve, 25));
@@ -368,10 +487,24 @@ test('Grok Bot joins through a launcher that runs the room command', { skip: pro
     const bad = await run(setup.launcher, ['wait', '1']);
     assert.equal(bad.code, 2);
 
+    const wakeRoute = `/api/room-agents/${grok.data.agent.id}/wake`;
+    const hookFile = path.join(dir, 'agent-room', grok.data.agent.id + '.hook');
+    const enable = () => api(wakeRoute, { method: 'PUT', body: JSON.stringify({
+      method: 'webhook', key: 'test-wake-secret', url: 'https://api.x.ai/example/test-private-url',
+    }) });
+    const enabled = await enable();
+    assert.equal(enabled.status, 200);
+    assert.doesNotMatch(JSON.stringify(enabled.data), /test-wake-secret|test-private-url/);
+    assert.equal(fs.existsSync(hookFile), true);
+    assert.match((await run(setup.launcher, ['check'])).out, /No wake needed/);
     const rotated = await api(`/api/room-agents/${grok.data.agent.id}/token`, { method: 'POST' });
     assert.equal(rotated.status, 200);
+    assert.equal(rotated.data.agent.wake.method, 'off');
+    assert.equal(fs.existsSync(hookFile), false);
     assert.equal((await run(setup.launcher, ['read'])).code, 0, 'the launcher is rewritten with the new secret');
+    assert.equal((await enable()).status, 200);
     await api(`/api/room-agents/${grok.data.agent.id}`, { method: 'DELETE' });
+    assert.equal(fs.existsSync(hookFile), false, 'disconnect removes the hook credentials');
     assert.equal((await api(`/api/room-agents/${grok.data.agent.id}/prompts`)).status, 404);
     assert.equal(fs.existsSync(setup.launcher), false, 'disconnecting removes the launcher');
   } finally {

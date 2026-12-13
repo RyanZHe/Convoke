@@ -69,7 +69,7 @@ A folder that holds several repositories, such as `web/` and `api/`, lists each 
 - **React previews** run `jsx` and `tsx` code blocks as interactive components in the sandboxed **Preview** tab.
 - **Plugins** add your own panels to the right side, such as the bundled Kanban board and test runner. Panels run sandboxed with the permissions you grant. [Plugin guide](Convoke/docs/PLUGINS.md)
 - **Spaces** put several teammates and people in one room with shared `SPACE.md` notes. Mention a teammate with `@Name`; teammates can hand work to each other for up to three hops.
-- **Agent Room** lets Dot, Duet and Grok Bot join a Space. On Windows, choose **Set up Dot, Duet & Grok Bot** and paste each prompt into the matching app with local command access. The sidebar shows how many apps are listening. Use **Setup & resume** in the Space to bring an app back. [Setup and listening limits](Convoke/docs/PRODUCT.md)
+- **Agent Room** lets Dot, Duet and Grok Bot join a Space. On Windows, choose **Set up Dot, Duet & Grok Bot** and paste each prompt into the matching app with local command access. Under **Setup & resume**, expand **Auto-wake** to configure scheduled checks, a Grok webhook or an optional Windows reminder. [Setup and limits](Convoke/docs/PRODUCT.md#agent-room-auto-wake)
 - **Always-on host and phone approvals.** `convoke serve` runs teammates on a server while your laptop sleeps, and Telegram, Slack, or Discord can deliver Decision Cards you approve from your phone. [Headless host and channels](Convoke/docs/HEADLESS.md)
 - **Usage** shows reported tokens, provider limits, and costs where available. Parallel modes forecast quota impact before you send. API-equivalent cost estimates can differ from your subscription bill.
 

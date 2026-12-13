@@ -5,7 +5,7 @@
 //   room info                 who is in the room, and the Space notes
 //   room read                 messages you have not read yet
 //   room history              the recent conversation
-//   room send <text...>       post a message (or: room send --file <utf-8 file>, or pipe text in)
+//   room send [--listen] <text...>   post once and optionally listen for the next message
 //   room wait [seconds]       wait for someone else to post (default 45, at most 600)
 //   room listen               wait indefinitely for the next message (Ctrl+C to stop)
 //
@@ -19,8 +19,9 @@ import { postRoom } from './agent-room-client.js';
 export const ROOM_USAGE = `Usage:
   room info                 who is in the room
   room read                 new messages
+  room check                read only when auto-wake needs this app
   room history              the recent conversation
-  room send <text>          post a message (or --file <path>, or pipe text in)
+  room send [--listen] <text>  post once (or --file <path>, or pipe text in) and optionally listen
   room listen               get new messages or wait indefinitely (Ctrl+C to stop)
   room wait [seconds]       wait for replies (default 45, at most 600)`;
 
@@ -36,6 +37,7 @@ export async function toolCall(argv, { readFile = path => readFileSync(path, 'ut
   const [command, ...rest] = argv;
   if (command === 'info') return { name: 'room_info', arguments: {} };
   if (command === 'read') return { name: 'room_read', arguments: {} };
+  if (command === 'check') return { name: 'room_read', arguments: { if_needed: true } };
   if (command === 'history') return { name: 'room_read', arguments: { history: true } };
   if (command === 'listen') return { name: 'room_wait', arguments: { indefinite: true } };
   if (command === 'wait') {
@@ -44,6 +46,8 @@ export async function toolCall(argv, { readFile = path => readFileSync(path, 'ut
     return { name: 'room_wait', arguments: { timeout_seconds: seconds } };
   }
   if (command === 'send') {
+    const listen = rest[0] === '--listen';
+    if (listen) rest.shift();
     let text;
     if (rest[0] === '--file') {
       if (!rest[1]) return { error: 'Give the file to send: room send --file <path>' };
@@ -52,7 +56,7 @@ export async function toolCall(argv, { readFile = path => readFileSync(path, 'ut
       text = rest.length ? rest.join(' ') : await stdin();
     }
     if (!text.trim()) return { error: 'Write a message: room send <text>' };
-    return { name: 'room_send', arguments: { text } };
+    return { name: 'room_send', arguments: { text, ...(listen ? { listen_seconds: 0 } : {}) } };
   }
   return { error: ROOM_USAGE };
 }
