@@ -203,3 +203,45 @@ test('desktop wake waits ten seconds away, respects thirty-second cooldown, and 
   await tick();
   assert.equal(sent.length, 2, 'active local listener prevents redundant desktop wake');
 });
+
+test('startup resume nudges idle desktop apps once, skips active listeners and archived Spaces, and sendJoinPrompt delivers join text', windows, async t => {
+  const calls = [];
+  let nextResult = 'sent';
+  const { room, agent, configure, advance, store, call } = fixture(t, 'duet', {
+    desktop: async (_agent, opts) => {
+      calls.push({ mode: opts.mode || 'wake', text: opts.text || '' });
+      return nextResult;
+    },
+  });
+  await configure({ method: 'desktop' });
+  await room.autoWake.resumeDesktop();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].mode, 'resume');
+  // Cooldown prevents immediate repeat resume.
+  await room.autoWake.resumeDesktop();
+  assert.equal(calls.length, 1);
+  // Active listener skips startup resume even after cooldown expires.
+  advance(35);
+  const waiting = call('room_wait', { indefinite: true });
+  await new Promise(resolve => setImmediate(resolve));
+  await room.autoWake.resumeDesktop();
+  assert.equal(calls.length, 1, 'already listening skips resume');
+  const join = await room.sendJoinPrompt(agent);
+  assert.equal(join.ok, true);
+  assert.equal(calls.at(-1).mode, 'join');
+  assert.match(calls.at(-1).text, new RegExp(`Convoke-Room-${agent.id}`));
+  assert.match(calls.at(-1).text, /room_wait/);
+  nextResult = 'busy';
+  const busy = await room.sendJoinPrompt(agent);
+  assert.equal(busy.ok, false);
+  assert.match(busy.detail, /focused or contains a draft/);
+  // Stop the waiter cleanly before archiving.
+  addMessage(store.data, store.data.spaces[0].conversationId, 'you', 'done');
+  room.wake();
+  await waiting;
+  store.data.conversations.at(-1).archivedAt = new Date().toISOString();
+  advance(35);
+  const beforeArchive = calls.length;
+  await room.autoWake.resumeDesktop();
+  assert.equal(calls.length, beforeArchive, 'archived Space is not resumed');
+});

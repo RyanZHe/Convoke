@@ -277,6 +277,7 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
   const waitingIds = () => new Set([...waiters].map(item => item.agentId));
   const autoWake = createRoomWake({
     store, waiting: waitingIds, onStateChange, fetchImpl, desktop, now, eventRequest,
+    isLive(agent) { try { context(agent); return true; } catch { return false; } },
     pending(agent, remote) {
       let space;
       try { space = context(agent); } catch { return []; }
@@ -521,6 +522,22 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
       if (!publicWake(agent).desktopAvailable) throw failure('Windows desktop required.');
       const result = await desktop(agent, { probe: true });
       return { ready: result === 'ready', detail: wakeMessages[result] || wakeMessages.failed };
+    },
+    async sendJoinPrompt(agent, launcherFile = null) {
+      context(agent);
+      if (!publicWake(agent).desktopAvailable) throw failure('Windows desktop required.');
+      const prompts = roomPrompts(agent, launcherFile);
+      const text = LAUNCHER_ONLY_APPS.has(agent.app) ? prompts.launcherPrompt : prompts.prompt;
+      if (!text) throw failure('Launcher missing. Choose Replace secret to recreate it.');
+      const result = await desktop(agent, { mode: 'join', text });
+      const appLabel = AGENT_APPS[agent.app]?.app || agent.name;
+      const details = {
+        sent: `Sent the join prompt to ${agent.name}. Waiting for it to connect.`,
+        window: `Open one ${appLabel} window (or keep the marked room chat visible) and try again.`,
+        busy: 'The composer is focused or contains a draft. Click outside it and try again.',
+        composer: 'Windows could not find the composer or Send button in the open window.',
+      };
+      return { ok: result === 'sent', result, detail: details[result] || wakeMessages.failed };
     },
     publicState: () => publicAgentRoomState(store.data, { waiting: waitingIds(), now: now(), gatewayOnline: autoWake.remoteOnline() }),
     // Lets the stdio bridge find the current port without the desktop token.

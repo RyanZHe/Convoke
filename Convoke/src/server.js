@@ -2335,11 +2335,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
-      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts|\/wake|\/probe)?$/);
+      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts|\/wake|\/probe|\/send-prompt)?$/);
       if (roomAgentMatch) {
         try {
           const [, agentId, action] = roomAgentMatch;
-          if (action === '/wake' || action === '/probe') {
+          if (action === '/wake' || action === '/probe' || action === '/send-prompt') {
             const agent = findAgent(storage.data, agentId);
             if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
             if (action === '/wake' && req.method === 'PUT') {
@@ -2347,6 +2347,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
               return respond(res, 200, { state: getState() });
             }
             if (action === '/probe' && req.method === 'POST') return respond(res, 200, await agentRoom.probe(agent));
+            if (action === '/send-prompt' && req.method === 'POST') {
+              const file = roomLauncher(agent);
+              return respond(res, 200, await agentRoom.sendJoinPrompt(agent, file && existsSync(file) ? file : null));
+            }
           }
           if (action === '/prompts' && req.method === 'GET') {
             const agent = findAgent(storage.data, agentId);

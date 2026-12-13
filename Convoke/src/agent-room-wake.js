@@ -69,12 +69,13 @@ export function publicWake(agent, now = Date.now()) {
 
 // The host and scheduled app checks share one eligibility test. Polls must not read
 // the cursor or update presence unless the checker actually takes the work.
-export function createRoomWake({ store, waiting, pending, onStateChange, fetchImpl = fetch, now = Date.now, desktop = desktopWake, eventRequest }) {
+export function createRoomWake({ store, waiting, pending, isLive = () => true, onStateChange, fetchImpl = fetch, now = Date.now, desktop = desktopWake, eventRequest }) {
   const active = new Map();
   const editing = new Set();
   let remoteOnline = false;
   let timer;
   let soonTimer;
+  let resumeTimer;
   let started = false;
   let closed = false;
 
@@ -255,8 +256,32 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
     scheduleUpcoming();
   }
 
+  async function resumeDesktop() {
+    if (closed) return;
+    for (const agent of store.data.externalAgents || []) {
+      const cfg = agent.wakeConfig;
+      if (!cfg || cfg.method !== 'desktop' || closed) continue;
+      if (active.has(agent.id) || editing.has(agent.id) || waiting().has(agent.id) || !isLive(agent)) continue;
+      if (cfg.cooldownUntil > now()) continue;
+      if (agent.replyStartedAt && agent.replyStartedAt + REPLY_GRACE > now()) continue;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]);
+      active.set(agent.id, controller);
+      try {
+        const result = await desktop(agent, { mode: 'resume', signal });
+        if (result === 'sent' && !closed && agent.wakeConfig === cfg) {
+          cfg.cooldownUntil = now() + DESKTOP_COOLDOWN;
+          cfg.attempt = { channel: 'desktop', at: now(), id: 'resume:' + now(), result: 'sent', count: 1 };
+          store.save();
+          onStateChange();
+        }
+      } catch {}
+      finally { active.delete(agent.id); }
+    }
+  }
+
   return {
-    configure, forget, cancel, tick, events, remoteOnline: () => remoteOnline,
+    configure, forget, cancel, tick, resumeDesktop, events, remoteOnline: () => remoteOnline,
     nudge() { scheduleSoon(0); },
     setRemoteOnline(online) {
       remoteOnline = online;
@@ -269,12 +294,17 @@ export function createRoomWake({ store, waiting, pending, onStateChange, fetchIm
       started = true;
       if (!timer) timer = setInterval(() => { void tick().catch(() => {}); }, 10000);
       timer.unref?.();
+      if (!resumeTimer) {
+        resumeTimer = setTimeout(() => { resumeTimer = null; void resumeDesktop().catch(() => {}); }, 3000);
+        resumeTimer.unref?.();
+      }
     },
     close() {
       closed = true;
       started = false;
       clearInterval(timer);
       clearTimeout(soonTimer);
+      clearTimeout(resumeTimer);
       for (const controller of active.values()) controller.abort();
     },
   };

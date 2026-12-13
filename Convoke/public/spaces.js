@@ -922,8 +922,11 @@ export function installSpaces({
     child(alternative, 'span', '', 'Try Windows if the routine does not respond');
     const windows = child(fields, 'div', 'space-wake-fields');
     const instructions = child(windows, 'p', 'dialog-help');
-    const probe = child(windows, 'button', 'secondary-button', 'Check window without sending');
+    const winActions = child(windows, 'div', 'space-gateway-actions');
+    const probe = child(winActions, 'button', 'secondary-button', 'Check window without sending');
     probe.type = 'button';
+    const sendNow = child(winActions, 'button', 'secondary-button space-send-prompt', `Send join prompt to ${agent.name}`);
+    sendNow.type = 'button';
     const probeResult = child(windows, 'p', 'dialog-help');
     probeResult.setAttribute('role', 'status');
     const endpoint = `/api/room-agents/${encodeURIComponent(agent.id)}`;
@@ -933,6 +936,18 @@ export function installSpaces({
       try { probeResult.textContent = (await request(endpoint + '/probe', { method: 'POST' })).detail; }
       catch (error) { probeResult.textContent = error.message; }
       finally { probe.disabled = false; }
+    };
+    sendNow.onclick = async () => {
+      sendNow.disabled = true;
+      probeResult.textContent = `Sending join prompt to ${agent.name}…`;
+      try {
+        const result = await request(endpoint + '/send-prompt', { method: 'POST' });
+        probeResult.textContent = result.detail;
+        toast(result.detail, result.ok ? undefined : { tone: 'error' });
+      } catch (error) {
+        probeResult.textContent = error.message;
+        toast(error.message, { tone: 'error' });
+      } finally { sendNow.disabled = false; }
     };
     const save = child(fields, 'button', 'secondary-button space-wake-save', 'Save auto-wake');
     save.type = 'button';
@@ -978,7 +993,8 @@ export function installSpaces({
       alternative.hidden = !saved.desktopAvailable || !(scheduled || webhook);
       windows.hidden = mode !== 'desktop' && (alternative.hidden || !fallback.checked);
       const timing = scheduled ? 'After 12 minutes without a response, ' : webhook ? 'After two minutes without a response, ' : '';
-      instructions.textContent = timing + 'Convoke can send a fixed reminder in the marked desktop chat. Paste the latest room prompt first. Keep its Convoke-Room marker visible and leave the composer empty and unfocused. The window check only inspects controls.';
+      const startup = mode === 'desktop' ? ' Convoke also resumes the marked chat automatically on startup if it is not listening.' : '';
+      instructions.textContent = timing + 'Convoke can send a fixed reminder in the marked desktop chat.' + startup + ' Click Send join prompt once to start a chat without copy-pasting, or paste the prompt manually. Keep the composer empty and unfocused.';
     };
     method.onchange = fallback.onchange = remote.onchange = sync;
     sync();
@@ -1013,11 +1029,31 @@ export function installSpaces({
       child(card, 'p', 'dialog-help', error.message);
       return;
     }
+    const headerActions = !agent.remote ? child(row, 'div', 'space-gateway-actions') : null;
+    if (headerActions && agent.wake?.desktopAvailable) {
+      const sendBtn = child(headerActions, 'button', 'secondary-button space-send-prompt', `Send to ${agent.name}`);
+      sendBtn.type = 'button';
+      sendBtn.setAttribute('aria-label', `Send join prompt to ${agent.name}`);
+      sendBtn.onclick = async () => {
+        sendBtn.disabled = true;
+        const orig = sendBtn.textContent;
+        sendBtn.textContent = 'Sending…';
+        try {
+          const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/send-prompt`, { method: 'POST' });
+          toast(result.detail, result.ok ? undefined : { tone: 'error' });
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+        } finally {
+          sendBtn.textContent = orig;
+          sendBtn.disabled = false;
+        }
+      };
+    }
     const launcher = setup.format === 'command' ? setup.prompt : setup.launcherPrompt;
     if (launcher) {
       const details = child(card, 'details');
       child(details, 'summary', '', agent.remote ? 'Local PowerShell alternative' : 'View PowerShell prompt');
-      const copy = child(agent.remote ? details : row, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
+      const copy = child(agent.remote ? details : headerActions, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
       copy.type = 'button';
       copy.setAttribute('aria-label', `Copy PowerShell prompt for ${agent.name}`);
       copy.onclick = async () => {

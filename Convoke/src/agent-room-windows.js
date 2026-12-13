@@ -28,11 +28,14 @@ export async function protectHook(text, decrypt = false, signal) {
 export const roomMarker = agent => 'Convoke-Room-' + agent.id;
 
 // Never use the clipboard, global keystrokes, coordinates or the foreground window.
-// Only the marked conversation in the named desktop app can receive the fixed nudge.
+// Wake/resume only targets the marked conversation; explicit join targets the single open app window.
 const automation = String.raw`
+[Console]::InputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
 $marker = $inputData.marker
+$mode = if ($inputData.mode) { $inputData.mode } else { 'wake' }
 $names = switch ($inputData.app) {
   'dot' { 'ChatGPT' }
   'duet' { 'Claude'; 'Claude Duet' }
@@ -52,16 +55,22 @@ function Test-MarkedChat($root) {
   }
   return $false
 }
-$matchesFound = @()
+$windows = @()
+$marked = @()
 foreach ($process in (Get-Process -Name $names -ErrorAction SilentlyContinue)) {
   if ($process.MainWindowHandle -eq [IntPtr]::Zero) { continue }
   $root = $element::FromHandle($process.MainWindowHandle)
-  if ($root -and (Test-MarkedChat $root)) { $matchesFound += $root }
+  if (-not $root) { continue }
+  $windows += $root
+  if (Test-MarkedChat $root) { $marked += $root }
 }
+$requireMarker = $mode -ne 'join'
+$matchesFound = if ($marked.Count -gt 0) { $marked } elseif (-not $requireMarker) { $windows } else { @() }
 if ($matchesFound.Count -ne 1) { 'window'; exit }
 $root = $matchesFound[0]
+$composerPattern = '(?i)message|prompt|ask |reply|chat input|\u6d88\u606f|\u56de\u590d|\u63d0\u95ee|\u63d0\u793a'
 $edits = @(Find-VisibleControls $root $types::Edit | Where-Object {
-  $_.Current.IsEnabled -and !$_.Current.IsPassword -and $_.Current.Name -match '(?i)message|prompt|ask |reply|chat input'
+  $_.Current.IsEnabled -and !$_.Current.IsPassword -and $_.Current.Name -match $composerPattern
 })
 if ($edits.Count -ne 1) { 'composer'; exit }
 $edit = $edits[0]
@@ -69,17 +78,31 @@ $pattern = $null
 if (!$edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -or $pattern.Current.IsReadOnly) { 'composer'; exit }
 if ($pattern.Current.Value.Length -or $edit.Current.HasKeyboardFocus) { 'busy'; exit }
 if ($inputData.probe) { 'ready'; exit }
-$text = "$marker - Check for unread messages using the Convoke check command or room_read with if_needed set to true. Resume listening only if needed."
-if (!(Test-MarkedChat $root) -or $pattern.Current.Value.Length -or $edit.Current.HasKeyboardFocus) { 'busy'; exit }
+$text = if ($mode -eq 'join' -and $inputData.text) {
+  [string]$inputData.text
+} elseif ($mode -eq 'resume') {
+  "$marker - Convoke restarted. Read any unread messages with room_read and resume listening with room_wait (or the launcher listen command)."
+} else {
+  "$marker - Check for unread messages using the Convoke check command or room_read with if_needed set to true. Resume listening only if needed."
+}
+if (($requireMarker -and !(Test-MarkedChat $root)) -or $pattern.Current.Value.Length -or $edit.Current.HasKeyboardFocus) { 'busy'; exit }
 $pattern.SetValue($text)
-Start-Sleep -Milliseconds 250
-$buttons = @(Find-VisibleControls $root $types::Button | Where-Object {
-  $_.Current.IsEnabled -and $_.Current.Name -match '^(Send|Send message|Send prompt)$'
-})
-$invoke = $null
-if ($buttons.Count -eq 1 -and $buttons[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke) -and
-    (Test-MarkedChat $root) -and !$edit.Current.IsOffscreen -and $pattern.Current.Value -ceq $text) {
-  $invoke.Invoke()
+$sendPattern = '^(Send|Send message|Send prompt|\u53d1\u9001|\u53d1\u9001\u6d88\u606f|\u63d0\u4ea4)$'
+$sent = $false
+for ($attempt = 0; $attempt -lt 5; $attempt++) {
+  Start-Sleep -Milliseconds 200
+  $buttons = @(Find-VisibleControls $root $types::Button | Where-Object {
+    $_.Current.IsEnabled -and $_.Current.Name -match $sendPattern
+  })
+  $invoke = $null
+  if ($buttons.Count -eq 1 -and $buttons[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke) -and
+      (!$requireMarker -or (Test-MarkedChat $root)) -and !$edit.Current.IsOffscreen -and $pattern.Current.Value -ceq $text) {
+    $invoke.Invoke()
+    $sent = $true
+    break
+  }
+}
+if ($sent) {
   'sent'
 } else {
   if ($pattern.Current.Value -ceq $text) { $pattern.SetValue('') }
@@ -87,7 +110,9 @@ if ($buttons.Count -eq 1 -and $buttons[0].TryGetCurrentPattern([System.Windows.A
 }
 `;
 
-export async function desktopWake(agent, { probe = false, signal } = {}) {
+export async function desktopWake(agent, { probe = false, mode = 'wake', text = '', signal } = {}) {
   if (process.platform !== 'win32' || !/^xa_[a-z0-9]{12}$/.test(agent.id)) throw new Error('Windows desktop required.');
-  return run(automation, JSON.stringify({ app: agent.app, marker: roomMarker(agent), probe }), signal);
+  const payload = { app: agent.app, marker: roomMarker(agent), probe, mode };
+  if (mode === 'join' && typeof text === 'string' && text) payload.text = text;
+  return run(automation, JSON.stringify(payload), signal);
 }
