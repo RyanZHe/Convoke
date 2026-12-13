@@ -11,6 +11,7 @@ export function filterConversations(conversations = [], messages = [], query = '
     }
   }
   return conversations.filter(conversation => {
+    if (conversation.spaceId) return false;
     const emptyScopedChat = conversation.id !== openId && (conversation.folderId || conversation.project?.path)
       && conversation.autoTitle && conversation.title === 'New chat'
       && !conversation.discussion?.notes?.trim() && !conversationIdsWithMessages.has(conversation.id);

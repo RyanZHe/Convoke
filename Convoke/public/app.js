@@ -180,11 +180,6 @@ const spacesController = installSpaces({
   renderMarkdown,
   onOpenSpace: openSpaceView,
   onOpenTeammate: openTeammateView,
-  onOpenConversation: id => {
-    if (!id) return;
-    location.hash = '#chat';
-    setRoom(id);
-  },
   onRefreshState: refreshWorkspaceState,
 });
 const briefController = installBrief({
@@ -2343,6 +2338,8 @@ function defaultMode() { return room().discussion ? 'discuss' : 'ask'; }
 function setRoom(id) {
   $('conversationContextMenu').hidePopover();
   $('roomActionsMenu').hidePopover();
+  const space = id && id !== DRAFT_ID ? (state?.spaces || []).find(item => item.conversationId === id) : null;
+  if (space) { openSpaceView(space.id); return; }
   if (auxiliaryHash()) location.hash = '#chat';
   if (id === DRAFT_ID && currentRoomId !== DRAFT_ID) draftPanels = { left: !layoutPrefs.leftCollapsed, right: false };
   if (id !== currentRoomId && artifact) closeArtifact();

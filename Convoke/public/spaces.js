@@ -227,7 +227,7 @@ const FEED_LIMIT = 150;
 
 export function installSpaces({
   sidebarList, addBtn, pageRoot, titleEl, metaEl, dialog, request, child, toast, confirmAction, getState,
-  renderMarkdown, onOpenSpace, onOpenConversation, onOpenTeammate, onRefreshState,
+  renderMarkdown, onOpenSpace, onOpenTeammate, onRefreshState,
 }) {
   const notes = new Map(); // spaceId -> { text, saved, loading }
   let built = null; // { id, elements }
@@ -397,9 +397,6 @@ export function installSpaces({
     const edit = child(actions, 'button', 'secondary-button', 'Edit Space');
     edit.type = 'button';
     edit.onclick = () => openDialog(spaces().find(item => item.id === space.id));
-    const open = child(actions, 'button', 'secondary-button', 'Open in full chat');
-    open.type = 'button';
-    open.onclick = () => onOpenConversation?.(spaces().find(item => item.id === space.id)?.conversationId);
     const remove = child(actions, 'button', 'secondary-button danger-button', 'Delete Space');
     remove.type = 'button';
     remove.onclick = () => {
@@ -417,7 +414,7 @@ export function installSpaces({
       }, { confirmLabel: 'Delete Space' });
     };
 
-    built = { id: space.id, feed, jump, presence, members, mentions, input, notesInput, notesSave, frame: null, sigs: [], unseen: 0, stick: true, presenceTimer: 0, railSignature: '', mentionSignature: '' };
+    built = { id: space.id, feed, jump, presence, members, mentions, input, notesInput, notesSave, frame: null, sigs: [], unseen: 0, stick: true, limit: FEED_LIMIT, preserveScroll: false, presenceTimer: 0, railSignature: '', mentionSignature: '' };
     const cached = notes.get(space.id);
     if (cached?.loaded) notesInput.value = cached.text;
     void loadNotes(space.id);
@@ -598,13 +595,18 @@ export function installSpaces({
     return 'Connect an app or add teammates to start a conversation.';
   }
 
-  function renderIntro(feed, space, state, copy, truncated) {
+  function renderIntro(feed, space, state, copy, truncated, shown, total) {
     const intro = child(feed, 'div', 'space-room-intro');
     if (truncated) {
-      child(intro, 'p', 'space-room-intro-text', `Showing the latest ${FEED_LIMIT} messages.`);
-      const older = child(intro, 'button', 'space-rail-button', 'Read earlier messages in full chat');
+      child(intro, 'p', 'space-room-intro-text', `Showing the latest ${shown} of ${total} messages.`);
+      const older = child(intro, 'button', 'space-rail-button', 'Show earlier messages');
       older.type = 'button';
-      older.onclick = () => onOpenConversation?.(space.conversationId);
+      older.onclick = () => {
+        if (built?.id !== space.id) return;
+        built.limit += FEED_LIMIT;
+        built.preserveScroll = true;
+        renderPage(space.id);
+      };
       return;
     }
     const faces = child(intro, 'div', 'space-room-intro-faces');
@@ -618,16 +620,18 @@ export function installSpaces({
 
   function renderFeed(space, state, all) {
     const { feed, jump } = built;
-    const messages = all.slice(-FEED_LIMIT);
+    const messages = all.slice(-built.limit);
     const truncated = all.length > messages.length;
     const names = [...roomAgentsOf(space).map(agent => agent.name), ...teammatesOf(space).map(tm => tm.name), hostName(state), ...(state.team?.members || []).map(member => member.name)];
     const ctx = { names, self: [hostName(state)] };
     const copy = introCopy(space, state, !messages.length);
     const faces = [...roomAgentsOf(space).map(agent => agent.id), ...space.teammateIds].slice(0, 8);
-    const frame = JSON.stringify([space.name, truncated, copy, names, faces, dayKey(new Date().toISOString())]);
+    const frame = JSON.stringify([space.name, truncated, truncated ? [messages.length, all.length] : null, copy, names, faces, dayKey(new Date().toISOString())]);
     const items = layoutRoomFeed(messages);
     const sigs = items.map(item => item.type === 'day' ? item.key : `${item.key}:${item.message.body?.length || 0}:${item.continued ? 1 : 0}`);
     const wasNear = nearBottom(feed);
+    const prevHeight = feed.scrollHeight;
+    const prevTop = feed.scrollTop;
     const appends = built.frame === frame && built.sigs.length <= sigs.length && built.sigs.every((sig, index) => sig === sigs[index]);
     if (appends && built.sigs.length === sigs.length && !built.stick) return;
     let incoming = 0;
@@ -639,12 +643,15 @@ export function installSpaces({
       }
     } else {
       feed.replaceChildren();
-      renderIntro(feed, space, state, copy, truncated);
+      renderIntro(feed, space, state, copy, truncated, messages.length, all.length);
       for (const item of items) renderItem(feed, item, state, ctx);
     }
     built.frame = frame;
     built.sigs = sigs;
-    if (built.stick || wasNear) {
+    if (built.preserveScroll) {
+      built.preserveScroll = false;
+      feed.scrollTop = Math.max(0, feed.scrollHeight - prevHeight + prevTop);
+    } else if (built.stick || wasNear) {
       built.stick = false;
       scrollToLatest();
     } else if (incoming) {

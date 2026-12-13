@@ -739,6 +739,8 @@ Also \(x_i^2\) and \[y = x + 1\].
       location.hash = '#space/' + space.id;
       await wait(() => !document.getElementById('spacePage').hidden && [...document.querySelectorAll('#spacePage .space-member-name')].some(item => item.textContent === 'Space Scout'), 'Space page with its teammate');
       const sidebar = [...document.querySelectorAll('#spaceList .item-name')].some(node => node.textContent === '# Smoke Space');
+      if (document.querySelector('#roomList .nav-item[data-room-id="' + space.conversationId + '"]')) throw new Error('Space conversation should not appear in the regular chat list');
+      if ([...document.querySelectorAll('#spacePage button')].some(node => /full chat/i.test(node.textContent || ''))) throw new Error('Space page should not offer Open in full chat');
       const mention = document.querySelector('#spacePage .space-mention-chip')?.textContent;
       const input = document.querySelector('#spacePage .space-composer-input');
       document.querySelector('#spacePage .space-rail-button.is-primary').click();

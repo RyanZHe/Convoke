@@ -67,6 +67,15 @@ test('new messages and renamed titles update search results', () => {
   assert.deepEqual(ids(filterConversations(rooms, history, 'updated')), ['a']);
 });
 
+test('sidebar history hides Space conversations from the regular chat list', () => {
+  const spaceChat = { id: 'room_space', title: 'Launch Space', spaceId: 'spc_launch' };
+  const rooms = [...conversations, spaceChat];
+  const history = [...messages, { conversationId: 'room_space', senderId: 'you', body: 'Launch plan in space' }];
+  assert.deepEqual(ids(filterConversations(rooms, history)), ['a', 'b', 'c']);
+  assert.deepEqual(ids(filterConversations(rooms, history, 'launch')), ['a', 'b', 'c']);
+  assert.deepEqual(ids(filterConversations(rooms, history, '', { openId: 'room_space' })), ['a', 'b', 'c']);
+});
+
 test('the server serves the search module for the browser', async () => {
   const app = createApp({ store: { data: { conversations: [], messages: [], tasks: [] }, save() {} }, env: {} });
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
