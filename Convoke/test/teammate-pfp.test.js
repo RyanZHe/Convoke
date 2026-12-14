@@ -5,7 +5,7 @@ import { buildConfig, NONCOMMERCIAL_ART } from '../electron-builder.cjs';
 import { characterArtIds } from '../src/pet.js';
 import { POSES, POSE_PFP } from '../public/pet-mood.js';
 import {
-  agentPfpPreset, DEFAULT_PFP_PRESET, PFP_EXPRESSIONS, PFP_PRESETS, PFP_STATES, pfpDrawing, pfpExpression, pfpPreset, pfpState, safePfpImage,
+  agentPfpPreset, DEFAULT_PFP_PRESET, PFP_EXPRESSIONS, PFP_FACE_RANGES, PFP_PRESETS, PFP_STATES, pfpCustomFace, pfpDrawing, pfpExpression, pfpPreset, pfpState, safePfpImage,
 } from '../public/teammate-pfp.js';
 
 const flatten = node => [node, ...(node[2] || []).flatMap(flatten)];
@@ -50,6 +50,42 @@ test('drawings are self-contained first-party SVG with one face per expression',
   assert.ok(!photo.some(([, attrs]) => attrs.class === 'tm-pfp-face'), 'and replaces the face');
 });
 
+test('a described face keeps only numbers, each held to its range', () => {
+  assert.deepEqual(Object.keys(PFP_FACE_RANGES), ['brow', 'eyes', 'mouth', 'open', 'blush']);
+  assert.deepEqual(pfpCustomFace({ blush: 3, brow: -0.004, eyes: 0.456, mouth: '1', open: NaN, grin: 1 }), { brow: 0, eyes: 0.46, blush: 1 });
+  assert.ok(Object.is(pfpCustomFace({ brow: -0.004 }).brow, 0), 'no negative zero');
+  for (const value of [null, undefined, 'eyes=1', 7, [], {}, { mouth: Infinity }]) assert.equal(pfpCustomFace(value), null, JSON.stringify(value));
+});
+
+test('described faces are drawn from the same safe shapes, and each part shows only when asked for', () => {
+  const features = face => flatten(pfpDrawing({ preset: 'blob-coral', expression: 'calm', face })).find(([, attrs]) => attrs.class === 'tm-pfp-expression');
+  const parts = face => flatten(features(face)).slice(1);
+  const corners = [-1, 0, 0.5, 1];
+  const drawn = new Set();
+  for (const brow of corners) for (const eyes of [0, 0.3, 0.6, 1]) for (const mouth of corners) for (const open of [0, 0.04, 0.6, 1]) {
+    const node = features({ brow, eyes, mouth, open, blush: 1 });
+    const text = JSON.stringify(node);
+    assert.doesNotMatch(text, /href|url\(|<|image|script|style|font|NaN|Infinity|null|undefined/i, text);
+    assert.ok(flatten(node).every(([tag]) => ['g', 'ellipse', 'circle', 'path'].includes(tag)));
+    drawn.add(text);
+  }
+  assert.equal(drawn.size, 4 * 4 * 4 * 4 - 4 * 4 * 4, 'every face differs, except that a mouth under 0.05 open is closed');
+  // Only the eyes are drawn by default, half open.
+  assert.deepEqual(parts({ eyes: 0.6 }).map(([, attrs]) => attrs.class), ['tm-pfp-ink', 'tm-pfp-ink']);
+  assert.deepEqual(parts({ blush: 0 }), parts({ eyes: 0.6 }));
+  assert.deepEqual(parts({ brow: 0, mouth: 0, open: 0.5, blush: 0.4 }).map(([, attrs]) => attrs.class),
+    ['tm-pfp-ink', 'tm-pfp-ink', 'tm-pfp-stroke', 'tm-pfp-stroke', 'tm-pfp-mouth', 'tm-pfp-cheek', 'tm-pfp-cheek']);
+  assert.equal(parts({ blush: 0.4 }).find(([, attrs]) => attrs.class === 'tm-pfp-cheek')[1]['fill-opacity'], 0.4);
+  // Shut eyes smile with the mouth and droop without it, like the happy and sleepy faces.
+  assert.deepEqual(parts({ eyes: 0, mouth: 1 }).slice(0, 2), flatten(pfpDrawing({ expression: 'happy' })).filter(([, attrs]) => attrs.class === 'tm-pfp-stroke').slice(0, 2));
+  assert.deepEqual(parts({ eyes: 0 }), flatten(pfpDrawing({ expression: 'sleepy' })).filter(([, attrs]) => attrs.class === 'tm-pfp-stroke'));
+  // Worried brows lift their inner ends, cross ones lower them.
+  const browY = brow => parts({ brow }).filter(([, attrs]) => attrs.class === 'tm-pfp-stroke')[0][1].d.match(/^M21\.5 ([\d.]+)L27\.5 ([\d.]+)$/).slice(1).map(Number);
+  assert.ok(browY(1)[1] < browY(1)[0] && browY(-1)[1] > browY(-1)[0]);
+  // Nothing readable draws the named expression.
+  assert.deepEqual(features({ mouth: 'wide' }), features(undefined));
+});
+
 test('custom photos load only from the app, a blob, or inline PNG/JPEG/WebP data', () => {
   for (const src of ['/api/teammates/tm_1/pfp', 'blob:http://127.0.0.1/abc', 'data:image/png;base64,iVBORw0KGgo=', 'data:image/webp;base64,UklGRg==']) assert.equal(safePfpImage(src), src);
   for (const src of ['https://example.com/a.png', '//example.com/a.png', '/\\example.com', 'javascript:alert(1)', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:text/html,hi', '/a b.png', '', null, 42]) {
@@ -65,6 +101,7 @@ test('the stylesheet animates rings without motion for people who ask for less',
   assert.match(css, /--pfp-look-x/, 'interactive eye glance uses CSS custom properties');
   assert.match(css, /data-bounce="true"/, 'interactive click bounce is styled');
   assert.match(css, /:root\[data-theme="light"\] \.tm-pfp/, 'follows the app theme');
+  assert.match(css, /\.tm-pfp-mouth \{ fill: var\(--pfp-ink\)/, 'an open mouth is filled with the face ink');
   assert.match(css, /prefers-color-scheme: light[\s\S]*data-pfp-scheme="system"/, 'and the system theme in avatar windows');
   assert.doesNotMatch(css, /url\(|@import/);
 });

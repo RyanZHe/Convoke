@@ -31,6 +31,23 @@ export const pfpPreset = id => Object.hasOwn(PFP_PRESETS, id) ? id : DEFAULT_PFP
 export const pfpState = value => PFP_STATES.includes(value) ? value : 'idle';
 export const pfpExpression = (state, expression) => PFP_EXPRESSIONS.includes(expression) ? expression : STATE_EXPRESSIONS[pfpState(state)];
 
+// A face described part by part instead of named, as an agent may choose for its desktop avatar
+// (src/pet-expressions.js): brow -1 cross … 1 worried, eyes 0 shut … 1 wide, mouth -1 frown … 1 smile,
+// open 0 closed … 1 wide open, blush 0 … 1. A part left out is not drawn, except the eyes, which rest half open.
+export const PFP_FACE_RANGES = Object.freeze({ brow: [-1, 1], eyes: [0, 1], mouth: [-1, 1], open: [0, 1], blush: [0, 1] });
+
+// The parts of `value` that are numbers, each held to its range and rounded to two places; null when none are.
+export function pfpCustomFace(value) {
+  if (!value || typeof value !== 'object') return null;
+  const face = {};
+  for (const [part, [min, max]] of Object.entries(PFP_FACE_RANGES)) {
+    // `|| 0` turns -0 into 0.
+    if (Number.isFinite(value[part])) face[part] = Math.round(Math.min(max, Math.max(min, value[part])) * 100) / 100 || 0;
+  }
+  return Object.keys(face).length ? face : null;
+}
+const faceText = face => face ? Object.entries(face).map(([part, number]) => `${part}=${number}`).join(' ') : '';
+
 // A stable default for an agent or teammate id, so the same one always gets the same face.
 export function agentPfpPreset(id) {
   if (Object.hasOwn(AGENT_PRESETS, id)) return AGENT_PRESETS[id];
@@ -72,21 +89,60 @@ const EXPRESSIONS = {
   sad: () => [...eye(25, 2.4, 2.9), ...eye(39, 2.4, 2.9), stroke('M21.5 26.4l6-1.8'), stroke('M42.5 26.4l-6-1.8'), stroke('M29 41.5q3-2.6 6 0')],
 };
 
-export function pfpFace(preset, expression) {
+const at = number => Math.round(number * 100) / 100;
+// Draws a face from pfpCustomFace, on the same grid as the named expressions: eyes at x 25 and 39 around y 31,
+// the mouth centred under them at y 40.5.
+function customFeatures({ brow, eyes = 0.6, mouth, open = 0, blush = 0 }) {
+  const parts = [];
+  const shut = eyes < 0.15;
+  for (const cx of [25, 39]) {
+    // Shut eyes curve up when the mouth smiles, and droop otherwise.
+    if (shut) parts.push(stroke(mouth > 0.2 ? `M${cx - 3} 32.5q3-4.2 6 0` : `M${cx - 3} 31.5q3 2.4 6 0`));
+    else parts.push(...eye(cx, at(2 + 1.2 * eyes), at(1 + 3.2 * eyes), eyes >= 0.7));
+  }
+  if (brow !== undefined) {
+    // Brows sit just above the eyes, so wide eyes raise them. They tilt about their middle: inner ends up when worried.
+    const y = (shut ? 29 : 30 - 3.2 * eyes) - 3.2, tilt = 1.1 * brow;
+    for (const [outer, inner] of [[21.5, 27.5], [42.5, 36.5]]) parts.push(stroke(`M${outer} ${at(y + tilt)}L${inner} ${at(y - tilt)}`));
+  }
+  if (mouth !== undefined || open >= 0.05) {
+    const curve = mouth ?? 0, y = at(40.5 - curve);
+    if (open < 0.05) parts.push(stroke(`M28.5 ${y}q3.5 ${at(3.6 * curve)} 7 0`));
+    else {
+      // An open mouth: the upper lip follows the smile or frown and lifts as the mouth opens; the lower lip is a
+      // rounded curve, its control points straight below the corners, placed so the opening is `gap` deep in the
+      // middle (a cubic reaches 3/4 of its control depth there, a quadratic 1/2). It narrows toward an O.
+      const width = at(7 - 1.5 * open), upper = 3 * curve - 2 * open, gap = 1.5 + 4 * open, lower = at((gap + upper / 2) / 0.75);
+      parts.push(['path', { class: 'tm-pfp-mouth', d: `M${at(32 - width / 2)} ${y}q${at(width / 2)} ${at(upper)} ${width} 0c0 ${lower} ${-width} ${lower} ${-width} 0Z` }]);
+    }
+  }
+  if (blush >= 0.05) {
+    for (const cx of [19.5, 44.5]) parts.push(['ellipse', { class: 'tm-pfp-cheek', cx, cy: 37, rx: 3, ry: 1.8, 'fill-opacity': blush }]);
+  }
+  return parts;
+}
+
+// The eyes, brows and mouth: a described face when there is one, otherwise the named expression.
+export function pfpFeatures(expression, face) {
+  const custom = pfpCustomFace(face);
+  return ['g', { class: 'tm-pfp-expression' }, custom ? customFeatures(custom) : EXPRESSIONS[pfpExpression('idle', expression)]()];
+}
+
+export function pfpFace(preset, expression, face) {
   const { shape } = PFP_PRESETS[pfpPreset(preset)];
   const [tag, attrs] = SHAPES[shape];
   return ['g', { class: 'tm-pfp-face' }, [
     [tag, { ...attrs, class: 'tm-pfp-face-bg' }],
     ['ellipse', { class: 'tm-pfp-shine', cx: 24, cy: 18, rx: 9, ry: 5, transform: 'rotate(-24 24 18)' }],
-    ['g', { class: 'tm-pfp-expression' }, EXPRESSIONS[pfpExpression('idle', expression)]()],
+    pfpFeatures(expression, face),
   ]];
 }
 
-export function pfpDrawing({ preset, expression, photo = false } = {}) {
+export function pfpDrawing({ preset, expression, face, photo = false } = {}) {
   return ['svg', { class: 'tm-pfp-svg', viewBox: '0 0 64 64', 'aria-hidden': 'true', focusable: 'false' }, [
     ['circle', { class: 'tm-pfp-track', cx: 32, cy: 32, r: 30, pathLength: 100 }],
     ['circle', { class: 'tm-pfp-arc', cx: 32, cy: 32, r: 30, pathLength: 100 }],
-    ...(photo ? [] : [pfpFace(preset, expression)]),
+    ...(photo ? [] : [pfpFace(preset, expression, face)]),
   ]];
 }
 
@@ -160,8 +216,9 @@ export function attachPfpInteractions(root) {
   return root;
 }
 
-// One profile picture. `image` replaces the face with a custom photo; `label` names it for screen readers.
-export function createPfp({ preset, image, state, expression, label = 'Teammate', statusText = '', interactive = false } = {}, doc = globalThis.document) {
+// One profile picture. `image` replaces the face with a custom photo; `label` names it for screen readers;
+// `face` (see pfpCustomFace) draws a described face in place of `expression`.
+export function createPfp({ preset, image, state, expression, face, label = 'Teammate', statusText = '', interactive = false } = {}, doc = globalThis.document) {
   const photo = safePfpImage(image);
   const chosen = pfpPreset(preset);
   const root = doc.createElement('span');
@@ -173,7 +230,7 @@ export function createPfp({ preset, image, state, expression, label = 'Teammate'
   // CSSOM custom properties, which the app's style-src policy allows (style attributes are not).
   root.style.setProperty('--pfp-hue', String(hue));
   root.style.setProperty('--pfp-sat', `${saturation}%`);
-  root.append(build(doc, pfpDrawing({ preset: chosen, expression: pfpExpression(state, expression), photo: Boolean(photo) })));
+  root.append(build(doc, pfpDrawing({ preset: chosen, expression: pfpExpression(state, expression), face, photo: Boolean(photo) })));
   if (photo) {
     const img = doc.createElement('img');
     img.className = 'tm-pfp-photo';
@@ -188,13 +245,14 @@ export function createPfp({ preset, image, state, expression, label = 'Teammate'
   dot.className = 'tm-pfp-dot';
   dot.setAttribute('aria-hidden', 'true');
   root.append(dot);
-  updatePfp(root, { state, expression, statusText });
+  updatePfp(root, { state, expression, face, statusText });
   if (interactive) attachPfpInteractions(root);
   return root;
 }
 
 // Moves a picture to a new state, face, tooltip, or photo. Unchanged values touch nothing, so it is cheap to call often.
-export function updatePfp(root, { state, expression, label, statusText, image, preset } = {}) {
+// Like `expression`, a `face` left out means none: the picture shows the named expression again.
+export function updatePfp(root, { state, expression, face, label, statusText, image, preset } = {}) {
   const doc = root.ownerDocument;
   if (preset !== undefined) {
     const chosen = pfpPreset(preset);
@@ -228,12 +286,13 @@ export function updatePfp(root, { state, expression, label, statusText, image, p
       delete root.dataset.photo;
       const svg = root.querySelector('.tm-pfp-svg');
       if (svg && !svg.querySelector('.tm-pfp-face')) {
-        svg.append(build(doc, pfpFace(root.dataset.preset, root.dataset.expression || 'calm')));
+        svg.append(build(doc, pfpFace(root.dataset.preset, root.dataset.expression || 'calm', root._pfpFace)));
       }
     }
   }
   const nextState = pfpState(state ?? root.dataset.state);
   const nextExpression = pfpExpression(nextState, expression);
+  const nextFace = pfpCustomFace(face);
   if (label !== undefined) root.dataset.label = String(label).slice(0, 80);
   if (statusText !== undefined) {
     const clean = String(statusText || '').trim().slice(0, 120);
@@ -241,10 +300,13 @@ export function updatePfp(root, { state, expression, label, statusText, image, p
     else delete root.dataset.statusText;
   }
   if (root.dataset.state !== nextState) root.dataset.state = nextState;
-  if (root.dataset.expression !== nextExpression) {
+  if (root.dataset.expression !== nextExpression || (root.dataset.face || '') !== faceText(nextFace)) {
     root.dataset.expression = nextExpression;
+    if (nextFace) root.dataset.face = faceText(nextFace);
+    else delete root.dataset.face;
+    root._pfpFace = nextFace;
     const holder = root.querySelector('.tm-pfp-expression');
-    if (holder) holder.replaceWith(build(doc, pfpFace(root.dataset.preset, nextExpression)[2][2]));
+    if (holder) holder.replaceWith(build(doc, pfpFeatures(nextExpression, nextFace)));
   }
   const spoken = `${root.dataset.label}: ${STATE_WORDS[nextState]}`;
   if (root.getAttribute('aria-label') !== spoken) root.setAttribute('aria-label', spoken);

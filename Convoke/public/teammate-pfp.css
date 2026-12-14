@@ -53,6 +53,7 @@
 .tm-pfp-stroke { fill: none; stroke: var(--pfp-ink); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .tm-pfp-catch { fill: #ffffff; opacity: .85; }
 .tm-pfp-cheek { fill: hsl(350 85% 72%); opacity: .45; }
+.tm-pfp-mouth { fill: var(--pfp-ink); stroke: var(--pfp-ink); stroke-width: 1.2; stroke-linejoin: round; }
 
 .tm-pfp-photo { position: absolute; inset: 12.5%; width: 75%; height: 75%; border-radius: 50%; object-fit: cover; }
 .tm-pfp-dot {

@@ -28,9 +28,9 @@ export function avatarMood({ activity, reaction, interaction, pettedAt = 0, hove
   if (activity?.state === 'working') return { pose: 'working', bubble: { text: 'Working…', detail: `Working on ${quote(activity.title)}`, sticky: false } };
   if (reaction && now - reaction.at < REACTION_MS) {
     if (reaction.outcome === 'failed') return { pose: 'failed', bubble: { text: 'It failed…', detail: `Something went wrong in ${quote(reaction.title)}`, sticky: false } };
-    // The agent may have chosen its own look, move, mark and words for this reply.
+    // The agent may have chosen its own look, move, face, mark and words for this reply.
     const chosen = reaction.expression || {};
-    return { pose: chosen.pose || 'done', ...(chosen.motion ? { motion: chosen.motion } : {}), ...(chosen.mark ? { mark: chosen.mark } : {}),
+    return { pose: chosen.pose || 'done', ...(chosen.motion ? { motion: chosen.motion } : {}), ...(chosen.face ? { face: chosen.face } : {}), ...(chosen.mark ? { mark: chosen.mark } : {}),
       bubble: { text: chosen.say || 'Done!', detail: `Finished in ${quote(reaction.title)}${chosen.say ? `: ${chosen.say}` : ''}`, sticky: false } };
   }
   if (activity?.state === 'attention') {

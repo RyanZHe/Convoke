@@ -227,11 +227,16 @@ async function openWindow() {
       // Each pose shows as a status ring and a face on the built-in picture.
       const ring = await dragged.webContents.executeJavaScript(`({ state: document.querySelector('.tm-pfp').dataset.state, expression: document.querySelector('.tm-pfp').dataset.expression, happy: Boolean(document.querySelector('.tm-pfp-cheek')), dot: getComputedStyle(document.querySelector('.tm-pfp-dot')).display })`);
       if (ring.state !== 'done' || ring.expression !== 'happy' || !ring.happy || ring.dot === 'none') throw new Error('The built-in avatar did not show the done state: ' + JSON.stringify(ring));
+      // A face the agent described replaces the pose's face, and goes when the pose does.
+      dragged.webContents.send('avatar:scene', { pose: 'done', face: { brow: 0.5, eyes: 1, mouth: -0.5, open: 0.8 }, priority: true, until: Date.now() + 3500, bubble: null, direction: 1 });
+      const described = await dragged.webContents.executeJavaScript(`new Promise(resolve => setTimeout(() => { const pfp = document.querySelector('.tm-pfp'); const mouth = pfp.querySelector('.tm-pfp-mouth'); resolve({ face: pfp.dataset.face, state: pfp.dataset.state, mouth: Boolean(mouth?.getBBox().height), fill: mouth && getComputedStyle(mouth).fill, cheeks: pfp.querySelectorAll('.tm-pfp-cheek').length }); }, 100))`);
+      if (described.face !== 'brow=0.5 eyes=1 mouth=-0.5 open=0.8' || described.state !== 'done' || !described.mouth || !/^rgb/.test(described.fill) || described.cheeks) throw new Error('A described avatar face did not show: ' + JSON.stringify(described));
     }
     server.avatars.update({ interactions: false });
     await desktopAvatars.sync();
     const stopped = await dragged.webContents.executeJavaScript(`document.body.dataset.scene`);
     if (stopped) throw new Error('Disabling avatar interactions did not clear the scene');
+    if (smokeAvatarArt === 'builtin' && await dragged.webContents.executeJavaScript(`Boolean(document.querySelector('.tm-pfp[data-face], .tm-pfp-mouth'))`)) throw new Error('A described avatar face stayed after its pose ended');
     server.avatars.update({ interactions: true });
     const heightBefore = dragged.getBounds().height, bottomBefore = dragged.getBounds().y + heightBefore;
     server.avatars.update({ size: 'large' });

@@ -49,7 +49,8 @@ function render() {
   const mood = avatarMood(state, now);
   if (mood.pose !== 'idle' && mood.pose !== 'sleeping') state.lastActiveAt = now;
   document.body.dataset.pose = mood.pose;
-  if (pfp) { const [state, expression] = POSE_PFP[mood.pose] || POSE_PFP.idle; updatePfp(pfp, { state, expression }); }
+  // A face the agent drew shows on the built-in picture; character art has only its poses.
+  if (pfp) { const [state, expression] = POSE_PFP[mood.pose] || POSE_PFP.idle; updatePfp(pfp, { state, expression, face: mood.face }); }
   document.body.dataset.scene = mood.motion || '';
   document.body.style.setProperty('--peer-direction', mood.direction || 1);
   mark.textContent = mood.mark || '';

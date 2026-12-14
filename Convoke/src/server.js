@@ -255,7 +255,7 @@ function saveReply(store, roomId, senderId, body, kind = 'message', meta = {}) {
   return message;
 }
 const agentSettings = (settings, ids) => Object.fromEntries(Object.entries(settings || {}).filter(([id]) => ids.includes(id)));
-async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, runCommandImpl = runShellCommand, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns = null, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false }) {
+async function executeMode({ store, env, room, mode, runtimeId, model, effort, webSearch = false, compareRuntimeIds, compareModels, compareEfforts = {}, detectRuntimesImpl, discoverModels, runLocalAgent, runCommandImpl = runShellCommand, signal, turnId, operation, approvals, regeneration, synthesisRetry, synthesizeCompare = false, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns = null, onAgentDone, onOperationsChange, onStateChange, avatarExpressions = false, avatarCharacterIds = new Set() }) {
   const selectedTools = workspaceToolsFor(store.data, room);
   const roomId = room.id;
   const saveModeReply = (...args) => {
@@ -388,7 +388,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
         + taskContext
         + todoInstructions + (featureMcp ? featureAgentInstructions() : '') + skillInstructions + memoryContext
         // While avatars are on, the agent may choose how its own avatar reacts to this reply.
-        + (avatarExpressions ? avatarInstructions(CHAT_RUNTIME_IDS.filter(id => id !== runtime.id && runtimes.some(item => item.id === id && item.enabled))) : '');
+        + (avatarExpressions ? avatarInstructions(CHAT_RUNTIME_IDS.filter(id => id !== runtime.id && runtimes.some(item => item.id === id && item.enabled)), { face: !avatarCharacterIds.has(runtime.id) }) : '');
       const prompt = extra && messages[0]?.role === 'system' ? [{ ...messages[0], content: messages[0].content + extra }, ...messages.slice(1)] : messages;
       // The runner grows this timeline in place, so every state poll sees the work so far.
       const persistent = !regeneration && (discussion ? providerCapabilities(runtime).persistentSessions : phase === 'answer' && mode === 'ask' && !promptTurn.requestOptions?.reviewTree);
@@ -1667,7 +1667,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns: featureExecution,
         onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
         onStateChange: pushState,
-        avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions,
+        avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions, avatarCharacterIds: characterArt,
         onAgentDone: (agentId, outcome, expression) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id, ...(expression ? { expression } : {}) }; } });
       if (regeneration) {
         controller.signal.throwIfAborted();
