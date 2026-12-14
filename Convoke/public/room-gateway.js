@@ -17,7 +17,8 @@ export function remoteStatus(agent, now = Date.now()) {
   if (subscribedUntil && subscribedUntil <= now) return 'Subscription expired';
   if (!checkedAt) return 'Waiting for a tool call';
   const when = new Date(checkedAt).toLocaleString();
-  return (subscribedUntil ? 'Events active' : 'Remote verified') + ' · Last tool call ' + when;
+  const label = subscribedUntil ? 'Events active' : agent.wake?.method === 'webhook' && agent.wake?.remote ? 'Webhook active' : 'Remote verified';
+  return label + ' · Last tool call ' + when;
 }
 
 const help = {

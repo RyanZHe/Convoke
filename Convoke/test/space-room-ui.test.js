@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ROOM_GROUP_GAP_MS, ROOM_REPLYING_MS, findMentions, joinNames, layoutRoomFeed, replyingApps, roomAppPreset, roomAppTag, roomAuthorKey,
+  ROOM_GROUP_GAP_MS, ROOM_REPLYING_MS, findMentions, joinNames, layoutRoomFeed, listeningSummary, replyingApps, roomAgentListening, roomAgentStatus, roomAppPreset, roomAppTag, roomAuthorKey,
 } from '../public/spaces.js';
 
 const at = minutes => new Date(Date.UTC(2026, 11, 12, 15, 0) + minutes * 60000).toISOString();
@@ -70,4 +70,22 @@ test('apps keep a face and a tag that say which AI is talking', () => {
   assert.equal(joinNames(['Dot']), 'Dot');
   assert.equal(joinNames(['Dot', 'Duet']), 'Dot and Duet');
   assert.equal(joinNames(['Dot', 'Duet', 'Grok Bot']), 'Dot, Duet and Grok Bot');
+});
+
+test('verified remote Grok webhook shows as Listening in the Space UI while preserving offline and waking states', () => {
+  const now = Date.parse(at(10));
+  const grok = {
+    ...app('grok', 'Grok Bot', 'grok'),
+    waiting: false,
+    remote: { online: true, paired: true, checkedAt: at(9) },
+    wake: { method: 'webhook', remote: true, status: 'offline' },
+  };
+  assert.equal(roomAgentListening(grok, now), true);
+  assert.equal(roomAgentStatus(grok, now), 'Listening');
+  assert.equal(listeningSummary([{ ...dot, waiting: true }, { ...duet, waiting: true }, grok], now), '3 of 3 apps listening');
+  assert.equal(roomAgentStatus({ ...grok, wake: { ...grok.wake, status: 'waking' } }, now), 'Waking up…');
+  assert.equal(roomAgentListening({ ...grok, remote: { ...grok.remote, online: false } }, now), false);
+  assert.equal(roomAgentStatus({ ...grok, remote: { ...grok.remote, online: false } }, now), 'Gateway offline');
+  assert.equal(roomAgentListening({ ...grok, wake: { method: 'off', remote: false } }, now), false);
+  assert.equal(roomAgentStatus({ ...grok, wake: { method: 'off', remote: false } }, now), 'Remote verified');
 });

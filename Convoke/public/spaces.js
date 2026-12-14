@@ -40,15 +40,22 @@ export function missingRoomApps(agents) {
   return ROOM_APPS.filter(app => app.id !== 'other' && !agents.some(agent => agent.app === app.id));
 }
 
-export function listeningSummary(agents) {
-  const remote = agents.filter(agent => agent.remote && !agent.waiting);
+export function roomAgentListening(agent, now = Date.now()) {
+  if (agent?.waiting) return true;
+  if (!agent?.remote || agent.remote.online === false || !agent.remote.paired) return false;
+  if (agent.remote.subscribedUntil) return agent.remote.subscribedUntil > now;
+  return Boolean(agent.remote.checkedAt && agent.wake?.method === 'webhook' && agent.wake?.remote);
+}
+
+export function listeningSummary(agents, now = Date.now()) {
+  const remote = agents.filter(agent => agent.remote && !roomAgentListening(agent, now));
   if (remote.length) {
     const live = agents.length - remote.length;
     const verified = remote.filter(agent => agent.remote.online && agent.remote.paired && agent.remote.checkedAt).length;
-    const listening = agents.filter(agent => agent.waiting).length;
+    const listening = agents.filter(agent => roomAgentListening(agent, now)).length;
     return (live ? listening + ' listening · ' : '') + verified + ' of ' + remote.length + ' remote verified';
   }
-  return `${agents.filter(agent => agent.waiting).length} of ${agents.length} app${agents.length === 1 ? '' : 's'} listening`;
+  return `${agents.filter(agent => roomAgentListening(agent, now)).length} of ${agents.length} app${agents.length === 1 ? '' : 's'} listening`;
 }
 
 // Plain-English connection status for an app in the Agent Room.
@@ -59,6 +66,7 @@ export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.remote?.subscribedUntil && agent.remote.subscribedUntil <= now) return 'Subscription expired';
   if (agent.wake?.status === 'waking') return 'Waking up…';
   if (agent.remote?.subscribedUntil > now) return 'Events active';
+  if (roomAgentListening(agent, now)) return 'Listening';
   if (agent.remote?.checkedAt) return 'Remote verified';
   if (agent.remote) return 'Awaiting check';
   if (agent.wake?.status === 'offline') return 'Offline';
@@ -214,10 +222,11 @@ function teammatePfp(tm, size = 'sm', { state } = {}) {
 
 // An app's picture shows whether it is listening (green), replying (turning ring) or away.
 function appPfp(agent, replying = false) {
+  const listening = roomAgentListening(agent);
   return createPfp({
     preset: roomAppPreset(agent),
-    state: agent.waiting ? 'done' : replying ? 'working' : 'idle',
-    expression: agent.waiting ? 'calm' : replying ? 'active' : 'sleepy',
+    state: replying ? 'working' : listening ? 'done' : 'idle',
+    expression: replying ? 'active' : listening ? 'calm' : 'sleepy',
     label: agent.name,
   });
 }
@@ -464,7 +473,7 @@ export function installSpaces({
     const people = (state.team?.members || []).filter(member => space.memberIds.includes(member.id));
     const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
     const signature = JSON.stringify([
-      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, replying.has(agent.id), roomAgentStatus(agent)]),
+      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, roomAgentListening(agent), replying.has(agent.id), roomAgentStatus(agent)]),
       teammates.map(tm => [tm.id, tm.name, tm.status, tm.paused, tm.statusLine, tm.pfp]),
       people.map(member => [member.id, member.name, member.online]),
       folders.map(folder => [folder.id, folder.name]),
@@ -478,11 +487,12 @@ export function installSpaces({
     const appsSection = railSection(members, 'Apps', apps.length ? listeningSummary(apps) : '');
     for (const agent of apps) {
       const isReplying = replying.has(agent.id);
+      const isListening = roomAgentListening(agent);
       memberRow(appsSection, {
         picture: appPfp(agent, isReplying),
         name: agent.name,
         status: isReplying ? 'Replying…' : roomAgentStatus(agent),
-        tone: agent.waiting ? 'listening' : isReplying ? 'replying' : 'away',
+        tone: isReplying ? 'replying' : isListening ? 'listening' : 'away',
         title: `${agent.name} · ${agent.wake?.detail || 'Setup, auto-wake or disconnect'}`,
         onClick: () => openAgentDialog(space, agent),
       });
@@ -869,7 +879,7 @@ export function installSpaces({
     for (const status of dialog.querySelectorAll('[data-room-status]')) {
       const agent = apps.find(item => item.id === status.dataset.roomStatus);
       status.textContent = agent ? roomAgentStatus(agent) : 'Disconnected';
-      status.classList.toggle('online', Boolean(agent?.waiting));
+      status.classList.toggle('online', Boolean(agent && roomAgentListening(agent)));
     }
     for (const note of dialog.querySelectorAll('[data-wake-detail]')) {
       const agent = apps.find(item => item.id === note.dataset.wakeDetail);
@@ -1020,7 +1030,7 @@ export function installSpaces({
     const row = child(card, 'div', 'space-app-copy-head');
     const ident = child(row, 'div', 'space-app-ident');
     child(ident, 'strong', '', agent.name);
-    const status = child(ident, 'span', `space-chip${agent.waiting ? ' online' : ''}`, roomAgentStatus(agent));
+    const status = child(ident, 'span', `space-chip${roomAgentListening(agent) ? ' online' : ''}`, roomAgentStatus(agent));
     status.dataset.roomStatus = agent.id;
     if (refresh) gatewayUI.renderConnector(card, agent, credential, refresh);
     try {
