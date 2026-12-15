@@ -102,6 +102,11 @@ import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, 
 import { publicWake } from './agent-room-wake.js';
 import { installLocalRoomMcp, publicLocalRoomMcp, uninstallLocalRoomMcp } from './agent-room-mcp-install.js';
 import { createRoomGateway } from './agent-room-gateway.js';
+import { createAgentNetworkService, agentNetworkDbPath } from './agent-network-service.js';
+import { createAgentNetworkMcp } from './agent-network-mcp.js';
+import { createAgentNetworkWake } from './agent-network-wake.js';
+import { createAgentNetworkOwnerApi } from './agent-network-owner-api.js';
+import { networkDiscoveryPath, writeNetworkDiscovery, removeNetworkDiscovery } from './agent-network-discovery.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
@@ -165,6 +170,7 @@ allowedAssets.set('/teammate-computer.js', ['teammate-computer.js', 'text/javasc
 allowedAssets.set('/channels-settings.js', ['channels-settings.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/spaces.js', ['spaces.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/room-gateway.js', ['room-gateway.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/agent-network.js', ['agent-network.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/multi-repo.js', ['multi-repo.js', 'text/javascript; charset=utf-8']);
 // Non-commercial character sprites, present only in builds that include them (see src/pet.js). Each app
 // serves them only when its art mode allows.
@@ -946,8 +952,64 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   });
   // Desktop AI apps (Dot, Duet, Grok Bot) join a Space through a loopback MCP server with their own secret.
   const agentRoom = createAgentRoom({ store: storage, fetchImpl, readNotes: id => readSpaceNotes(spaceRoot, id), onStateChange: () => pushState() });
-  const roomGateway = createRoomGateway({ store: storage, room: agentRoom, env, onChange: () => pushState() });
   const roomFile = storage.filename ? roomFilePath(storage.filename) : null;
+  // Agent Network is the separate durable direct-message service beside Agent Room. It opens
+  // lazily so existing profiles and tests do not create a database or discovery file until used.
+  const networkFile = storage.filename ? networkDiscoveryPath(storage.filename) : null;
+  let agentNetworkRuntime = null;
+  function announceNetwork() {
+    if (!networkFile || !agentNetworkRuntime) return;
+    const address = server.address();
+    if (!address || typeof address !== 'object') return;
+    // A wildcard bind (0.0.0.0 / ::) is reachable on loopback; local connectors only accept loopback.
+    const host = address.address === '0.0.0.0' ? '127.0.0.1'
+      : address.address === '::' ? '::1' : address.address;
+    try {
+      writeNetworkDiscovery(networkFile, `http://${host.includes(':') ? `[${host}]` : host}:${address.port}`);
+    } catch (error) {
+      console.warn('Could not write the Agent Network address:', error.message);
+    }
+  }
+  function ensureAgentNetwork() {
+    if (!agentNetworkRuntime) {
+      const service = createAgentNetworkService(storage.filename ? { stateFilename: storage.filename } : { filename: ':memory:' });
+      const wake = createAgentNetworkWake({ service });
+      const mcp = createAgentNetworkMcp({ service, wake });
+      wake.start();
+      agentNetworkRuntime = { service, wake, mcp };
+      if (server.listening) announceNetwork();
+    }
+    return agentNetworkRuntime;
+  }
+  function closeAgentNetwork() {
+    if (!agentNetworkRuntime) return;
+    agentNetworkRuntime.wake.close();
+    agentNetworkRuntime.service.close();
+    agentNetworkRuntime.mcp.close();
+    if (networkFile) removeNetworkDiscovery(networkFile);
+  }
+  const agentNetworkApi = createAgentNetworkOwnerApi({
+    service: () => ensureAgentNetwork().service,
+    pairOAuth: agentId => roomGateway.pairNetwork(agentId),
+    wake: () => ensureAgentNetwork().wake,
+    gatewayStatus: () => roomGateway.status(),
+    connector: {
+      networkFile, stateFilename: storage.filename || null, env,
+      platform: process.platform, home: os.homedir(),
+    },
+    legacyCandidates: () => {
+      const spaces = new Map((storage.data.spaces || []).map(space => [space.id, space.name]));
+      return (storage.data.externalAgents || []).map(agent => ({
+        room_agent_id: agent.id, name: agent.name, app: agent.app, space_id: agent.spaceId,
+        space_name: spaces.get(agent.spaceId) || null,
+        last_seen_at: agent.lastSeenAt || null,
+      }));
+    },
+  });
+  const roomGateway = createRoomGateway({
+    store: storage, room: agentRoom, env, onChange: () => pushState(),
+    network: { ensure: ensureAgentNetwork, current: () => agentNetworkRuntime },
+  });
   // Every app gets a launcher file holding its secret, for chats that run commands instead of MCP servers.
   const roomLauncher = agent => (roomFile ? launcherPath(storage.filename, agent) : null);
   const roomSetup = (agent, token) => {
@@ -1884,6 +1946,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
         return await agentRoom.handle(req, res, readBody);
       }
+      // Local AI apps reach the Agent Network with a network-scoped bearer secret through /mcp/network.
+      if (requestPath === '/mcp/network') {
+        const hostname = new URL(`http://${req.headers.host}`).hostname;
+        if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
+        return await ensureAgentNetwork().mcp.handle(req, res);
+      }
       if (todoBroker.matches(requestPath)) {
         const hostname = new URL(`http://${req.headers.host}`).hostname;
         if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname) || req.headers.origin) return respond(res, 403, { error: 'Forbidden' });
@@ -1992,6 +2060,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const scheme = originUrl && (originUrl.protocol === 'http:' || (originUrl.protocol === 'https:' && extraHosts.has(hostname)));
         if (!originUrl || !scheme || originUrl.host.toLowerCase() !== hostNormalized) return respond(res, 403, { error: 'Cross-origin mutations are blocked' });
       }
+      if (agentNetworkApi.matches(pathname)) return await agentNetworkApi.handle(req, res, url, readBody);
       if (backgroundRuntime && pathname.startsWith('/api/runtime/')) {
         // Runtime management is only available to the desktop shell and local CLI.
         if (accessToken && !tokenMatches(req.headers['x-convoke-token'], accessToken)) return respond(res, 403, { error: 'Local runtime credentials required' });
@@ -4887,6 +4956,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       try { agentRoom.writeDiscovery(roomFile, `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}`); }
       catch (error) { console.warn('Could not write the Agent Room address:', error.message); }
     }
+    if (networkFile && existsSync(agentNetworkDbPath(storage.filename))) {
+      try { ensureAgentNetwork(); }
+      catch (error) { console.warn('Could not open Agent Network:', error.message); }
+    }
+    announceNetwork();
     if (accessToken) void team.resume();
     for (const room of storage.data.conversations) {
       if (room.goal?.inFlight && room.goal.status === 'active') {
@@ -4926,6 +5000,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   });
   const originalClose = server.close.bind(server);
   server.close = callback => {
+    closeAgentNetwork();
     channels.stop();
     teammateTriggers.close();
     teammateRunner.close();
@@ -4946,9 +5021,12 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.pullRequestWatcher = pullRequestWatcher;
   server.previewBroker = previewBroker;
   server.channels = channels;
-  server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); roomGateway.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); previewBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
+  Object.defineProperty(server, 'agentNetwork', { get: () => ensureAgentNetwork().service, configurable: true });
+  Object.defineProperty(server, 'agentNetworkWake', { get: () => ensureAgentNetwork().wake, configurable: true });
+  Object.defineProperty(server, 'agentNetworkMcp', { get: () => ensureAgentNetwork().mcp, configurable: true });
+  server.cancelRuns = () => { closeAgentNetwork(); channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); roomGateway.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); previewBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
   server.once('close', () => roomGateway.close());
-  server.once('close', () => { if (roomFile) agentRoom.removeDiscovery(roomFile); channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); previewBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
+  server.once('close', () => { closeAgentNetwork(); if (roomFile) agentRoom.removeDiscovery(roomFile); channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); previewBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); void providers.close(); });
   return server;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

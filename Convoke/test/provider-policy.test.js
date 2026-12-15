@@ -67,14 +67,25 @@ test('no app module extracts provider credentials, renews tokens, or calls priva
   assert.ok(sources.length > 100, 'the scan covers the app');
   const forbidden = /state\.vscdb|cursorAuth\/|WorkosCursorSessionToken|api\/oauth\/|cursor\.com\/api\/usage|safeStorage|find-generic-password|refreshToken:\s*true/;
   const roomIssuer = fileURLToPath(new URL('../src/agent-room-oauth.js', import.meta.url));
+  const networkIssuer = fileURLToPath(new URL('../src/agent-network-oauth.js', import.meta.url));
+  const oauthGateway = fileURLToPath(new URL('../src/agent-room-gateway.js', import.meta.url));
+  const ownIssuers = new Set([roomIssuer, networkIssuer]);
   for (const file of sources) {
     const source = await readFile(file, 'utf8');
     assert.doesNotMatch(source, forbidden, file);
-    if (file === roomIssuer) {
-      // Convoke issues and rotates only its own Space grants. Keep this module free of
+    if (ownIssuers.has(file)) {
+      // Convoke issues and rotates only its own grants. Keep these modules free of
       // provider clients, file readers and outbound requests, including token exchanges.
-      assert.deepEqual([...source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(match => match[1]), ['node:crypto']);
+      const imports = [...source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(match => match[1]);
+      if (file === roomIssuer) assert.deepEqual(imports, ['node:crypto']);
+      else assert.deepEqual(imports, ['node:crypto', './agent-network-contract.js', './agent-room-oauth.js']);
       assert.doesNotMatch(source, /\b(?:fetch|request|require|import|WebSocket|XMLHttpRequest)\s*\(|process\.|readFile|https?:\/\/[^\s'"]+\/oauth\/token/, file);
+    } else if (file === oauthGateway) {
+      // The dedicated local gateway routes Convoke's own OAuth endpoints, never provider sign-ins.
+      assert.deepEqual([...source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)].map(match => match[1]).filter(name => !name.startsWith('node:')), [
+        './agent-room-oauth.js', './agent-room-https.js', './agent-room-funnel.js', './agent-room.js',
+        './agent-network-contract.js', './agent-network-oauth.js',
+      ]);
     } else assert.doesNotMatch(source, /refresh_token|grant_type|oauth\/token/, file);
     // A provider's own sign-in file may be stat()ed to notice an account change, never opened.
     for (const line of source.split('\n').filter(text => /\.credentials\.json/.test(text))) {
