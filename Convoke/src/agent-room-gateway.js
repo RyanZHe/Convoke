@@ -5,9 +5,12 @@ import { CLIENT, REDIRECT, createDotAuthorization, challenge, hasAccess, issueRe
 import { publicRequest, publicUrl } from './agent-room-https.js';
 import { startRoomFunnel } from './agent-room-funnel.js';
 import { findAgent } from './agent-room.js';
+import { AGENT_ID_PATTERN } from './agent-network-contract.js';
+import { createNetworkAuthorization, networkChallenge, networkResourcePath } from './agent-network-oauth.js';
 
 export const DEFAULT_GATEWAY_PORT = 47831;
 const MCP_PATH = /^\/mcp\/room\/(xa_[a-z0-9]{12})$/;
+const NETWORK_PATH = new RegExp(`^/mcp/network/(${AGENT_ID_PATTERN.slice(1, -1)})$`);
 const unavailable = () => new Error('Enable the room gateway first.');
 
 function settings(input) {
@@ -33,7 +36,7 @@ async function readRequest(req) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export function createRoomGateway({ store, room, env, onChange = () => {}, now = Date.now, request = publicRequest, funnel = startRoomFunnel }) {
+export function createRoomGateway({ store, room, env, onChange = () => {}, now = Date.now, request = publicRequest, funnel = startRoomFunnel, network = null }) {
   // Verify the pinned public client metadata without sharing any room credentials.
   let clientCheckedUntil = 0;
   async function checkClient() {
@@ -44,7 +47,36 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
     clientCheckedUntil = now() + 3600_000;
     return true;
   }
-  const oauth = createDotAuthorization({ store, onChange, now, checkClient });
+  let networkOAuth = null;
+  let networkOAuthService = null;
+  function currentNetwork() {
+    if (!network) return null;
+    if (typeof network === 'function') return network();
+    if (typeof network.current === 'function') return network.current();
+    return network;
+  }
+  function ensureNetwork() {
+    if (!network) return null;
+    let runtime;
+    try {
+      if (typeof network === 'function') runtime = network();
+      else if (typeof network.ensure === 'function') runtime = network.ensure();
+      else runtime = network;
+    } catch {
+      return null;
+    }
+    if (!runtime?.service || !runtime?.mcp) return null;
+    if (!networkOAuth || networkOAuthService !== runtime.service) {
+      networkOAuth = createNetworkAuthorization({ service: runtime.service, now, checkClient, onChange });
+      networkOAuthService = runtime.service;
+    }
+    return { service: runtime.service, mcp: runtime.mcp, oauth: networkOAuth };
+  }
+  const hasNetwork = () => Boolean(currentNetwork()?.service);
+  const oauth = createDotAuthorization({
+    store, onChange, now, checkClient,
+    extraScopes: () => hasNetwork() ? ['network'] : [],
+  });
   let run = null;
   let retryTimer;
   let failures = 0;
@@ -86,6 +118,80 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
       return value;
     };
     if (req.method === 'GET' && req.url === '/.well-known/convoke-room') return reply(200, { instance: current.instance });
+    if (req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource/mcp/network/')) {
+      const net = ensureNetwork();
+      if (net) return net.oauth.authorize({ req, res, url, origin, read, reply });
+      return reply(404, { error: 'Not found' });
+    }
+    if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/oauth/authorize') {
+      const resource = url.searchParams.get('resource') || '';
+      if (resource.startsWith(origin + '/mcp/network/')) {
+        const net = ensureNetwork();
+        if (net) return net.oauth.authorize({ req, res, url, origin, read, reply });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/oauth/token' &&
+        req.headers['content-type']?.split(';')[0] === 'application/x-www-form-urlencoded' && hasNetwork()) {
+      const raw = await read();
+      const resource = new URLSearchParams(raw).get('resource') || '';
+      const cachedRead = async () => raw;
+      if (resource.startsWith(origin + '/mcp/network/')) {
+        const net = ensureNetwork();
+        if (net) return net.oauth.authorize({ req, res, url, origin, read: cachedRead, reply });
+        return reply(400, { error: 'invalid_grant' });
+      }
+      return oauth({ req, res, url, origin, read: cachedRead, reply });
+    }
+    const networkMatch = NETWORK_PATH.exec(url.pathname);
+    if (networkMatch) {
+      const net = ensureNetwork();
+      if (!net) return reply(404, { error: 'Not found' });
+      const agentId = networkMatch[1];
+      const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+      const token = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
+      const authenticate = () => {
+        if (!token) return null;
+        try {
+          const principal = net.service.authenticate(token);
+          if (principal.agentId !== agentId || principal.resource !== networkResourcePath(agentId) || principal.kind === 'local') return null;
+          return principal;
+        } catch {
+          return null;
+        }
+      };
+      let principal = authenticate();
+      const challengeHeader = () => net.oauth.eligible(agentId) ? networkChallenge(origin, agentId) : 'Bearer';
+      const deny = () => reply(401, { error: 'Network authorization required' }, { 'WWW-Authenticate': challengeHeader() });
+      const authorized = () => {
+        const next = authenticate();
+        if (!next) return false;
+        principal = next;
+        return true;
+      };
+      if (!principal) return deny();
+      if (req.method !== 'POST') return reply(405, { error: 'POST required' }, { Allow: 'POST' });
+      if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') return reply(415, { error: 'Expected JSON' });
+      const call = JSON.parse(await read());
+      if (!authorized()) return deny();
+      if (!call || call.jsonrpc !== '2.0' || typeof call.method !== 'string' || call.method.length > 100 ||
+          (call.id !== undefined && !['number', 'string'].includes(typeof call.id))) {
+        return reply(400, { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid request.' } });
+      }
+      if (call.id === undefined) return reply(202);
+      const controller = new AbortController();
+      const abort = () => controller.abort();
+      res.once('close', abort);
+      const signal = AbortSignal.any([current.controller.signal, controller.signal, AbortSignal.timeout(20_000)]);
+      const result = { jsonrpc: '2.0', id: call.id };
+      try {
+        result.result = await net.mcp.remoteRpc(principal, call, signal);
+      } catch (err) {
+        result.error = Number.isInteger(err.code) && err.code < 0 ?
+          { code: err.code, message: err.message, data: err.data } : { code: -32603, message: 'Network unavailable.' };
+      }
+      if (!res.destroyed) reply(200, result);
+      return;
+    }
     const match = MCP_PATH.exec(req.url);
     if (!match) return oauth({ req, res, url, origin, read, reply });
     const agent = findAgent(store.data, match[1]);
@@ -196,8 +302,20 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
     return credential;
   }
 
+  function pairNetwork(agentId) {
+    if (!run?.ready) throw unavailable();
+    const net = ensureNetwork();
+    if (!net) throw new Error('Agent Network is unavailable.');
+    return net.oauth.pair(agentId);
+  }
+
+  function revokeNetworkOAuth(agentId) {
+    const net = ensureNetwork();
+    return net ? net.oauth.revoke(agentId) : { revoked: false };
+  }
+
   return {
-    status, resume, revoke, pair,
+    status, resume, revoke, pair, pairNetwork, revokeNetworkOAuth,
     async enable(input) {
       if (store.data.roomGateway) throw new Error('Disable the existing gateway before changing its address.');
       const config = settings({ ...input, ...(input?.mode === 'funnel' && { origin: null }) });

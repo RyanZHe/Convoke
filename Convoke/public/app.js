@@ -51,6 +51,7 @@ import { installTeammates, parseTeammateHash } from './teammates.js';
 import { renderTeammateDraftCard, teammateDraftPrefill } from './teammate-draft-card.js';
 import { installMultiRepo } from './multi-repo.js';
 import { installSpaces, parseSpaceHash } from './spaces.js';
+import { installAgentNetwork, parseAgentNetworkHash } from './agent-network.js';
 import { installChannelsSettings } from './channels-settings.js';
 
 const $ = id => document.getElementById(id);
@@ -263,6 +264,17 @@ const spacesController = installSpaces({
   onOpenSpace: openSpaceView,
   onOpenTeammate: openTeammateView,
   onRefreshState: refreshWorkspaceState,
+});
+const agentNetworkController = installAgentNetwork({
+  pageRoot: $('agentNetworkPageBody'),
+  badge: $('agentNetworkBadge'),
+  request,
+  child,
+  toast,
+  confirmAction,
+  copyText,
+  downloadText,
+  getState: () => state,
 });
 const briefController = installBrief({
   body: $('briefPageBody'),
@@ -2469,7 +2481,7 @@ function tasksFolderHash() {
 function isBriefHash(hash = location.hash) {
   return !hash || hash === '#brief';
 }
-function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage', '#reviews'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(parseSpaceHash()) || Boolean(tasksFolderHash()); }
+function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage', '#reviews'].includes(location.hash) || Boolean(parseAgentNetworkHash()) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(parseSpaceHash()) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -6592,6 +6604,7 @@ $('toggleInfo').onclick = () => {
   if (inDraftView()) { draftPanels.right = !visible; return renderPanels(); }
   layoutPrefs.rightCollapsed = visible; rightOverlayOpen = !visible; saveLayout();
 };
+let agentNetworkShown = false;
 function renderPage() {
   const settings = isSettingsHash();
   const enteredOrChangedSettings = settings && (!wasOnSettings || location.hash !== lastSettingsHash);
@@ -6627,14 +6640,17 @@ function renderPage() {
     location.hash = '#chat';
     return;
   }
+  const networkRoute = parseAgentNetworkHash();
+  const networkPage = Boolean(networkRoute);
   $('briefPage').hidden = !brief;
   $('teammatePage').hidden = !activeTeammate;
   $('spacePage').hidden = !activeSpace;
+  $('agentNetworkPage').hidden = !networkPage;
   $('usagePage').hidden = !usage;
   const enteredReviews = reviews && $('reviewsPage').hidden;
   $('reviewsPage').hidden = !reviews;
   $('tasksPage').hidden = !tasksFolder;
-  const auxiliary = settings || status || usage || reviews || brief || Boolean(activeTeammate) || Boolean(activeSpace) || Boolean(tasksFolder);
+  const auxiliary = settings || status || usage || reviews || brief || networkPage || Boolean(activeTeammate) || Boolean(activeSpace) || Boolean(tasksFolder);
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
@@ -6644,6 +6660,9 @@ function renderPage() {
   $('openReviews').classList.toggle('active', reviews);
   if (reviews) $('openReviews').setAttribute('aria-current', 'page');
   else $('openReviews').removeAttribute('aria-current');
+  $('openAgentNetwork')?.classList.toggle('active', networkPage);
+  if (networkPage) $('openAgentNetwork')?.setAttribute('aria-current', 'page');
+  else $('openAgentNetwork')?.removeAttribute('aria-current');
   if (enteredReviews) pullRequestQueue.show();
   if (brief) $('openBrief')?.setAttribute('aria-current', 'page');
   else $('openBrief')?.removeAttribute('aria-current');
@@ -6671,6 +6690,13 @@ function renderPage() {
   }
   if (activeSpace) spacesController.renderPage(activeSpace.id);
   if (tasksFolder) renderTasksPage(tasksFolder);
+  if (networkPage) {
+    agentNetworkController.render(networkRoute.tab, { force: !agentNetworkShown });
+    agentNetworkShown = true;
+  } else if (agentNetworkShown) {
+    agentNetworkController.hide();
+    agentNetworkShown = false;
+  }
   renderPanels();
 }
 let statusLoading = false;

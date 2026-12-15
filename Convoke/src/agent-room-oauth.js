@@ -45,19 +45,20 @@ function unique(params) {
   return new Set(params.keys()).size === params.size;
 }
 
-export function createDotAuthorization({ store, now, onChange, checkClient }) {
+export function createDotAuthorization({ store, now, onChange, checkClient, extraScopes = [] }) {
   return async function authorize({ req, res, url, origin, read, reply }) {
     const dot = resource => store.data.externalAgents?.find(a => a.app === 'dot' && a.remote && origin + resourcePath(a) === resource);
     const get = req.method === 'GET';
     const post = req.method === 'POST' && req.headers['content-type']?.split(';')[0] === 'application/x-www-form-urlencoded';
     const invalid = (error = 'invalid_request') => reply(400, { error });
     if (get && url.pathname === '/.well-known/oauth-authorization-server') {
+      const extra = typeof extraScopes === 'function' ? extraScopes() : extraScopes;
       return reply(200, {
         issuer: origin, authorization_endpoint: origin + '/oauth/authorize', token_endpoint: origin + '/oauth/token',
         response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'],
         token_endpoint_auth_methods_supported: ['none'], code_challenge_methods_supported: ['S256'],
         client_id_metadata_document_supported: true, authorization_response_iss_parameter_supported: true,
-        scopes_supported: [SCOPE, 'offline_access'],
+        scopes_supported: [SCOPE, ...(Array.isArray(extra) ? extra : []), 'offline_access'],
       });
     }
     const metadata = '/.well-known/oauth-protected-resource';
