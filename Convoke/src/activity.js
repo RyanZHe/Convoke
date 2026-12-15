@@ -73,8 +73,44 @@ function claudeTool(name, input, root) {
     case 'mcp__convoke_todos__todo_note':
     case 'mcp__convoke_todos__todo_complete':
       return todoStep(name.replace(/^mcp__convoke_todos__/, ''), input);
-    default: return { action: 'tool', label: String(name || 'Tool'), detail: '' };
+    default: {
+      const preview = String(name || '').match(/^mcp__convoke_preview__(\w+)$/);
+      if (preview) return previewStep(preview[1], input);
+      const workspace = String(name || '').match(/^mcp__(workspace_[a-z0-9_]+?)__(.+)$/);
+      if (workspace) return workspaceMcpStep(workspace[1], workspace[2], input);
+      return { action: 'tool', label: String(name || 'Tool'), detail: '' };
+    }
   }
+}
+
+// The agent operating the user's live preview.
+function previewStep(tool, input = {}) {
+  const labels = { preview_snapshot: 'Read preview', preview_screenshot: 'Screenshot preview', preview_click: 'Click in preview', preview_type: 'Type in preview', preview_press: 'Press key in preview', preview_navigate: 'Open page in preview', preview_console: 'Read preview console' };
+  const detail = tool === 'preview_type' ? `${input.ref || ''}: ${String(input.text || '').slice(0, 120)}`
+    : tool === 'preview_navigate' ? String(input.url || input.action || '')
+      : tool === 'preview_press' ? String(input.key || '') : String(input.ref || '');
+  return { action: 'browser', label: labels[tool] || 'Preview', detail };
+}
+
+const MAX_MCP_INPUT = 8000;
+const MAX_MCP_RESULT = 16000;
+// Calls to the user's own MCP servers keep their input and result, so an MCP App can render them.
+function workspaceMcpStep(server, tool, input) {
+  let text = '';
+  try { text = JSON.stringify(input ?? {}); } catch {}
+  return { action: 'tool', label: clip(`${server.replace(/^workspace_/, '')}.${tool}`, 80), detail: '', mcp: { server, tool: String(tool).slice(0, 100), ...(text.length <= MAX_MCP_INPUT ? { input: input ?? {} } : {}) } };
+}
+
+export function mcpResult(result) {
+  if (!result || typeof result !== 'object') return null;
+  const content = (Array.isArray(result.content) ? result.content : []).filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => ({ type: 'text', text: part.text }));
+  const structured = result.structuredContent ?? result.structured_content;
+  const kept = { content, ...(structured && typeof structured === 'object' ? { structuredContent: structured } : {}), ...(result.isError || result.is_error ? { isError: true } : {}) };
+  let size = 0;
+  try { size = JSON.stringify(kept).length; } catch { return null; }
+  if (size <= MAX_MCP_RESULT) return kept;
+  const text = content.map(part => part.text).join('\n');
+  return { content: [{ type: 'text', text: text.slice(0, MAX_MCP_RESULT) }], truncated: true, ...(kept.isError ? { isError: true } : {}) };
 }
 
 // A delegated task, shown with the model family that ran it.
@@ -214,6 +250,11 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
           if (result?.failures.length) step.testResult = result;
         }
         if (step.action === 'edit' && !block.is_error) changed(file);
+        if (step.mcp) {
+          const parts = typeof block.content === 'string' ? [{ type: 'text', text: block.content }] : Array.isArray(block.content) ? block.content : [];
+          const kept = mcpResult({ content: parts, isError: block.is_error });
+          if (kept) step.mcp.result = kept;
+        }
         updated = true;
       }
     }
@@ -274,7 +315,15 @@ export function createActivityTracker(runtimeId, { root = '' } = {}) {
         ? subagentStep(item.arguments)
         : item.server === 'convoke_todos'
           ? todoStep(item.tool, item.arguments)
-          : { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
+          : item.server === 'convoke_preview'
+            ? previewStep(item.tool, item.arguments || {})
+            : /^workspace_[a-z0-9_]+$/.test(item.server || '') && item.tool
+              ? workspaceMcpStep(item.server, item.tool, item.arguments)
+              : { action: 'tool', label: clip([item.server, item.tool].filter(Boolean).join('.') || 'Tool', 80), detail: '' };
+      if (fields.mcp && event.type === 'item.completed') {
+        const kept = mcpResult(item.result || (item.error ? { content: [{ type: 'text', text: String(item.error.message || item.error) }], isError: true } : null));
+        if (kept) fields.mcp.result = kept;
+      }
     } else if (item.type === 'error') {
       fields = { action: 'tool', label: 'Error', detail: clip(item.message, MAX_DETAIL) };
       status = 'failed';

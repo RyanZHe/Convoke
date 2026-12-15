@@ -48,6 +48,25 @@ export function newConversation(data, title, { autoTitle = false, folderId = nul
   return room;
 }
 
+// A chat that belongs to another: a subagent's run, or a side chat about part of a reply. It is a
+// full conversation that can be continued, listed under its parent rather than in the sidebar.
+export function newChildConversation(data, parent, title, fields = {}) {
+  const chat = newConversation(data, String(title || 'Side chat').replace(/\s+/g, ' ').trim().slice(0, 80) || 'Side chat');
+  chat.parentId = parent.id;
+  return Object.assign(chat, fields);
+}
+
+// A finished subagent call becomes a child chat: the lead's task as the prompt, the answer as the reply.
+export function recordSubagentChat(data, parent, { runtimeId, runtimeName, model, task, content, leadRuntimeId, turnId }) {
+  const chat = newChildConversation(data, parent, `${runtimeName} subagent: ${titleFromMessage(task)}`, {
+    subagent: { runtimeId, model: model || null, leadRuntimeId: leadRuntimeId || null, turnId: turnId || null },
+    preferredRuntimeId: runtimeId, ...(model ? { preferredModel: model } : {}),
+  });
+  const prompt = addMessage(data, chat.id, 'you', String(task).slice(0, MAX_MESSAGE_CHARS), 'message', { mode: 'ask', subagentTask: true });
+  addMessage(data, chat.id, `local:${runtimeId}`, String(content || '(No answer.)').slice(0, MAX_MESSAGE_CHARS), 'message', { runtimeId, runtimeName, model: model || null, replyToId: prompt.id });
+  return chat;
+}
+
 // Sidebar organizers for conversations. Separate from the filesystem project folder attached to a chat.
 export function newFolder(data, name) {
   if (!Array.isArray(data.folders)) data.folders = [];

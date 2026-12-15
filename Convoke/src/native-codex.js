@@ -9,6 +9,7 @@ import { SUBAGENT_SERVER, subagentToolTimeout } from './subagents.js';
 import { workspaceServerName } from './workspace-tools.js';
 import { TODO_MCP_SERVER, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
 import { FEATURE_MCP_SERVER, FEATURE_TOOL_TIMEOUT_MS } from './features.js';
+import { PREVIEW_MCP_SERVER, PREVIEW_TOOL_TIMEOUT_MS, PREVIEW_URL_PATTERN } from './preview-broker.js';
 
 // Convoke's per-turn subagent endpoint, as Codex MCP configuration. Its one tool needs no approval.
 export function codexSubagentConfig(subagents) {
@@ -29,6 +30,13 @@ export function codexFeatureConfig(featureMcp) {
   if (typeof featureMcp?.url !== 'string' || !/^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/features\/[a-f0-9]+$/.test(featureMcp.url)) return {};
   const key = `mcp_servers.${FEATURE_MCP_SERVER}`;
   return { [`${key}.url`]: featureMcp.url, [`${key}.startup_timeout_sec`]: 15, [`${key}.tool_timeout_sec`]: Math.round(FEATURE_TOOL_TIMEOUT_MS / 1000), [`${key}.default_tools_approval_mode`]: 'approve' };
+}
+
+// Convoke's per-turn live preview endpoint for Codex: the agent drives the preview the user watches.
+export function codexPreviewConfig(previewMcp) {
+  if (typeof previewMcp?.url !== 'string' || !PREVIEW_URL_PATTERN.test(previewMcp.url)) return {};
+  const key = `mcp_servers.${PREVIEW_MCP_SERVER}`;
+  return { [`${key}.url`]: previewMcp.url, [`${key}.startup_timeout_sec`]: 15, [`${key}.tool_timeout_sec`]: Math.round(PREVIEW_TOOL_TIMEOUT_MS / 1000), [`${key}.default_tools_approval_mode`]: 'approve' };
 }
 
 export function codexWorkspaceMcpConfig(servers = []) {
@@ -179,7 +187,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
       try {
         const gated = needsProjectApproval(options.project);
         const edit = canEditProject(options.project) && !gated;
-        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: gated ? options.systemPrompt + '\nUse project_read and project_search to inspect the project, project_edit to create or change text files, and project_command for shell commands and deletions.' : options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) && !gated, ...codexSubagentConfig(options.subagents), ...codexTodoConfig(options.todoMcp), ...codexFeatureConfig(options.featureMcp), ...codexWorkspaceMcpConfig(options.workspaceMcp) } };
+        const base = { cwd: options.cwd, approvalPolicy: 'never', sandbox: edit ? 'workspace-write' : 'read-only', ...(model ? { model } : {}), developerInstructions: gated ? options.systemPrompt + '\nUse project_read and project_search to inspect the project, project_edit to create or change text files, and project_command for shell commands and deletions.' : options.systemPrompt, config: { 'features.shell_tool': Boolean(options.project) && !gated, ...codexSubagentConfig(options.subagents), ...codexTodoConfig(options.todoMcp), ...codexFeatureConfig(options.featureMcp), ...codexPreviewConfig(options.previewMcp), ...codexWorkspaceMcpConfig(options.workspaceMcp) } };
         const started = options.sessionId
           ? await rpc.request('thread/resume', { ...base, threadId: options.sessionId, excludeTurns: true })
           : await rpc.request('thread/start', { ...base, ephemeral: !options.persistent, ...(gated ? { dynamicTools: projectTools } : {}) });

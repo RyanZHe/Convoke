@@ -7,6 +7,22 @@ contextBridge.exposeInMainWorld('convokeNavigation', {
     ipcRenderer.on('desktop:open-conversation', handler);
     return () => ipcRenderer.removeListener('desktop:open-conversation', handler);
   },
+  // convoke://prompt links: a pending one from launch, then any that arrive later.
+  takePromptLink() { return ipcRenderer.invoke('desktop:take-prompt-link'); },
+  onPromptLink(listener) {
+    const handler = (_event, link) => listener(link);
+    ipcRenderer.on('desktop:prompt-link', handler);
+    return () => ipcRenderer.removeListener('desktop:prompt-link', handler);
+  },
+});
+
+contextBridge.exposeInMainWorld('convokePreview', {
+  capture(webContentsId, rect) { return ipcRenderer.invoke('desktop:preview-capture', webContentsId, rect); },
+});
+
+contextBridge.exposeInMainWorld('convokeCapture', {
+  sources() { return ipcRenderer.invoke('desktop:capture-sources'); },
+  capture(id) { return ipcRenderer.invoke('desktop:capture-source', id); },
 });
 
 contextBridge.exposeInMainWorld('convokeNotifications', {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell, webContents } from 'electron';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -12,7 +12,8 @@ import { recordTokenUsage } from '../src/token-usage.js';
 import { RUNTIMES } from '../src/runtimes.js';
 import { desktopProfilePath } from '../src/desktop-profile.js';
 import { createDesktopAvatars } from './avatars.js';
-import { installProjectPreview } from './project-preview.js';
+import { installProjectPreview, isProjectPreviewGuest } from './project-preview.js';
+import { captureSource, listCaptureSources } from './window-capture.js';
 import { installTeammateBrowser, registerTeammateBrowserIpc } from './teammate-browser.js';
 import { attachRuntime, runtimeAvatarClient } from './runtime-client.js';
 import { probeRemoteHost, readHostConfig, validHostConfig, writeHostConfig } from './host.js';
@@ -68,6 +69,35 @@ async function pickProjectFolder() {
   return picked.canceled ? null : picked.filePaths[0] || null;
 }
 ipcMain.handle('desktop:pick-folder', event => desktopWindow(event) ? pickProjectFolder() : null);
+// Screenshots of the live project preview, for element comments, repros and the agent's preview tools.
+ipcMain.handle('desktop:preview-capture', async (event, id, rect) => {
+  const guest = desktopWindow(event) && Number.isInteger(id) ? webContents.fromId(id) : null;
+  if (!isProjectPreviewGuest(guest, event.sender)) throw new Error('That is not a live preview.');
+  const clip = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key]) && rect[key] >= 0 && rect[key] <= 20000) && rect.width >= 1 && rect.height >= 1
+    ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : undefined;
+  return (await guest.capturePage(clip)).toDataURL();
+});
+// Window capture for the composer. Convoke's own windows are left out of the list.
+ipcMain.handle('desktop:capture-sources', event => desktopWindow(event)
+  ? listCaptureSources({ ownWindowIds: BrowserWindow.getAllWindows().map(item => item.getMediaSourceId()) }) : []);
+ipcMain.handle('desktop:capture-source', (event, id) => {
+  if (!desktopWindow(event)) throw new Error('Unavailable.');
+  return captureSource(id);
+});
+// Prompt links (convoke://prompt?...) open a prefilled draft. They are never sent automatically.
+let pendingPromptLink = null;
+const promptLinkArg = argv => (Array.isArray(argv) ? argv : []).find(arg => typeof arg === 'string' && /^convoke:\/\/prompt\b/i.test(arg) && arg.length <= 40000) || null;
+function deliverPromptLink(link) {
+  if (!link) return;
+  if (window && !window.isDestroyed() && !window.webContents.isLoading()) window.webContents.send('desktop:prompt-link', link);
+  else pendingPromptLink = link;
+}
+ipcMain.handle('desktop:take-prompt-link', event => {
+  if (!desktopWindow(event)) return null;
+  const link = pendingPromptLink;
+  pendingPromptLink = null;
+  return link;
+});
 ipcMain.handle('desktop:prefill-grok', async (event, agentId) => {
   if (!desktopWindow(event) || typeof agentId !== 'string' || !/^xa_[a-z0-9]{12}$/.test(agentId)) throw new Error('Invalid room app.');
   const text = remoteInstructions('grok', agentId);
@@ -149,13 +179,22 @@ async function openWindow() {
   window.webContents.on('will-navigate', event => {
     if (!isWorkspacePage(event.url)) event.preventDefault();
   });
-  window.webContents.session.setPermissionRequestHandler((_contents, permission, callback) => callback(permission === 'clipboard-sanitized-write'));
+  // The microphone is allowed for dictation, and only for the app's own page asking for audio alone.
+  const ownPage = url => URL.parse(url || '')?.origin === URL.parse(baseUrl)?.origin;
+  window.webContents.session.setPermissionRequestHandler((_contents, permission, callback, details) => callback(permission === 'clipboard-sanitized-write'
+    || (permission === 'media' && ownPage(details?.requestingUrl) && Array.isArray(details?.mediaTypes) && details.mediaTypes.length > 0 && details.mediaTypes.every(type => type === 'audio'))));
   window.once('ready-to-show', () => {
     if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
     if (!smokeTest) window.show();
   });
   // The avatars belong to the main window: closing it closes them, so the app still quits.
   window.on('closed', () => { window = null; desktopAvatars?.closeAll(); });
+  // Smoke runs print renderer errors, so a page that fails to start says why.
+  // Later checks trigger CSP refusals on purpose, so only errors before the first page check are printed.
+  let startupErrors = smokeTest;
+  if (smokeTest) window.webContents.on('console-message', event => {
+    if (startupErrors && event.level === 'error') console.error('Renderer error:', event.message, event.sourceId, event.lineNumber);
+  });
   await window.loadURL(baseUrl);
   await desktopAvatars.sync();
   if (smokeTest) {
@@ -170,6 +209,7 @@ async function openWindow() {
         openBriefActive: document.getElementById('openBrief')?.classList.contains('active'),
       };
     })()`);
+    startupErrors = false;
     if (!briefLanding.briefVisible || !briefLanding.chatHidden || !briefLanding.hasNewTeammateBtn || !briefLanding.openBriefActive) {
       throw new Error('Launch did not land cleanly on Today’s Brief: ' + JSON.stringify(briefLanding));
     }
@@ -1094,14 +1134,16 @@ Also \(x_i^2\) and \[y = x + 1\].
       if (req.url === '/other-server.js') { crossOriginRequests++; res.statusCode = 204; return res.end(); }
       res.writeHead(200, { 'Content-Type': 'text/html' });
       const otherScript = index === 0 ? `<script src="${previewUrls[1]}other-server.js"></script>` : '';
-      res.end('<!doctype html>' + otherScript + '<script src="/title.js"></script>');
+      // The first page also has a form for the preview tools: an agent and the user operate it.
+      const form = index === 0 ? '<main><h1>Smoke page</h1><label>Name <input id="name"></label> <button id="greet" onclick="document.getElementById(\'out\').textContent = \'Hello \' + document.getElementById(\'name\').value; console.error(\'smoke-console-error\')">Greet</button><p id="out">Waiting</p></main>' : '';
+      res.end('<!doctype html>' + otherScript + '<script src="/title.js"></script>' + form);
     }));
     await Promise.all(previewServers.map(server => new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(0, '127.0.0.1', resolve);
     })));
     const previewUrls = previewServers.map(server => `http://127.0.0.1:${server.address().port}/`);
-    const terminalCheck = await window.webContents.executeJavaScript(`(async () => {
+    const terminalCheckRun = window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');
       const post = (url, data) => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }).then(response => response.json());
@@ -1195,6 +1237,40 @@ Also \(x_i^2\) and \[y = x + 1\].
           try { return view?.getTitle() === title; } catch { return false; }
         };
         await waitFor(() => titleIs(firstView, 'First candidate'), 'Primary preview could not load its local page and script');
+        // An agent turn drives this same preview from the main process (below), then the user's tools run.
+        window.__smokePreviewRoom = room.id;
+        const agentDone = await waitFor(() => window.__smokePreviewAgentDone, 'The agent preview check did not finish', 90000);
+        if (agentDone !== true) throw new Error(agentDone);
+        const tools = primary.querySelector('.project-preview-tools');
+        if (tools.hidden) throw new Error('Preview tools are hidden');
+        const [pick, record] = tools.querySelectorAll('button');
+        const quotes = () => [...byId('quoteTray').querySelectorAll('.quote-text')].map(item => item.textContent);
+        const point = async selector => firstView.executeJavaScript('(() => { const r = document.querySelector(' + JSON.stringify(selector) + ').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()');
+        const clickAt = ({ x, y }) => { for (const type of ['mouseMove', 'mouseDown', 'mouseUp']) firstView.sendInputEvent({ type, x, y, ...(type === 'mouseMove' ? {} : { button: 'left', clickCount: 1 }) }); };
+        record.click();
+        await waitFor(() => record.textContent === 'Stop recording' && primary.classList.contains('recording'), 'Recording did not start');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        clickAt(await point('#greet'));
+        await waitFor(async () => (await firstView.executeJavaScript('document.getElementById("out").textContent')).startsWith('Hello'), 'The recorded click did not reach the page');
+        await new Promise(resolve => setTimeout(resolve, 1200));
+        record.click();
+        const repro = await waitFor(() => quotes().find(text => text.startsWith('Repro recorded')), 'The repro did not join the draft');
+        if (!/Clicked button "Greet"/.test(repro) || !/smoke-console-error/.test(repro)) throw new Error('Repro is missing the click or console error: ' + repro);
+        await waitFor(() => byId('attachmentTray')?.textContent.includes('preview-repro.png'), 'The repro screenshot was not attached');
+        pick.click();
+        await waitFor(() => pick.textContent === 'Cancel', 'The element picker did not start');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const heading = await point('h1');
+        firstView.sendInputEvent({ type: 'mouseMove', x: heading.x, y: heading.y });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        clickAt(heading);
+        await waitFor(() => byId('reviewDialog')?.open || document.querySelector('dialog[open] #reviewInput'), 'The element note dialog did not open');
+        byId('reviewInput').value = 'Make this heading larger.';
+        byId('reviewConfirm').click();
+        const elementComment = await waitFor(() => quotes().find(text => text.startsWith('Comment on an element')), 'The element comment did not join the draft');
+        if (!/Element: h1 "Smoke page"/.test(elementComment) || !elementComment.includes('Make this heading larger.')) throw new Error('Element comment is wrong: ' + elementComment);
+        await waitFor(() => byId('attachmentTray')?.textContent.includes('preview-element.png'), 'The element screenshot was not attached');
+        for (const button of [...byId('quoteTray').querySelectorAll('.attachment-remove'), ...byId('attachmentTray').querySelectorAll('.attachment-remove')]) button.click();
         panel.querySelector('.preview-toolbar button').click();
         const secondary = panel.querySelectorAll('.project-preview-card')[1];
         if (secondary.querySelector('select').value !== second) throw new Error('Compare did not select the other candidate from the same run');
@@ -1243,9 +1319,51 @@ Also \(x_i^2\) and \[y = x + 1\].
         if (room.folderId) await fetch('/api/folders/' + room.folderId, { method: 'DELETE' });
       }
     })()`).finally(() => { for (const server of previewServers) server.close(); });
+    // The agent's side of the live preview: MCP calls from a turn reach the renderer's webview.
+    let terminalFinished = false;
+    terminalCheckRun.finally(() => { terminalFinished = true; }).catch(() => {});
+    let previewRoom = null;
+    for (let i = 0; i < 2400 && !previewRoom && !terminalFinished; i++) {
+      previewRoom = await window.webContents.executeJavaScript('window.__smokePreviewRoom || null');
+      if (!previewRoom) await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    if (previewRoom) {
+      let outcome = true;
+      try {
+        let session = null;
+        for (let i = 0; i < 100 && !(session = server.previewBroker.open({ baseUrl, conversationId: previewRoom, runtimeId: 'codex' })); i++) await new Promise(resolve => setTimeout(resolve, 100));
+        if (!session) throw new Error('The open preview did not check in with the server');
+        let id = 0;
+        const call = async (name, args = {}) => {
+          const response = await fetch(session.url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method: 'tools/call', params: { name, arguments: args } }) });
+          return (await response.json()).result;
+        };
+        const textOf = result => result.content.filter(part => part.type === 'text').map(part => part.text).join('\n');
+        const snapshot = textOf(await call('preview_snapshot'));
+        const field = snapshot.match(/\[(e\d+)\] text field "Name/)?.[1];
+        const button = snapshot.match(/\[(e\d+)\] button "Greet"/)?.[1];
+        if (!snapshot.includes('# Smoke page') || !field || !button) throw new Error('Snapshot is missing the page: ' + snapshot);
+        const typed = await call('preview_type', { ref: field, text: 'Ada' });
+        if (typed.isError) throw new Error('Typing failed: ' + textOf(typed));
+        const clicked = await call('preview_click', { ref: button });
+        if (clicked.isError) throw new Error('Clicking failed: ' + textOf(clicked));
+        const after = textOf(await call('preview_snapshot'));
+        if (!after.includes('Hello Ada')) throw new Error('The agent\'s typing and click did not change the page: ' + after);
+        const driving = await window.webContents.executeJavaScript(`Boolean(document.querySelector('#inspectorLive .preview-agent-bar:not([hidden])'))`);
+        if (!driving) throw new Error('The preview did not show that the agent was using it');
+        const shot = await call('preview_screenshot');
+        if (!shot.content.some(part => part.type === 'image' && part.data.length > 1000)) throw new Error('The screenshot had no image');
+        if (!textOf(await call('preview_console', { errorsOnly: true })).includes('smoke-console-error')) throw new Error('Console errors were not reported');
+        const away = await call('preview_navigate', { url: 'https://example.com/' });
+        if (!away.isError) throw new Error('The agent navigated off the dev server');
+        session.close();
+      } catch (error) { outcome = error.message; }
+      await window.webContents.executeJavaScript(`window.__smokePreviewAgentDone = ${JSON.stringify(outcome)}`);
+    }
+    const terminalCheck = await terminalCheckRun;
     if (!terminalCheck?.ok) throw new Error('Project workflow check failed: ' + (terminalCheck?.error || 'no result'));
     if (crossOriginRequests) throw new Error('The preview sent a request outside its selected server origin');
-    console.log('Project terminals, side-by-side previews, and pull request follow-through passed');
+    console.log('Project terminals, side-by-side previews, preview tools (agent control, repro, element comments), and pull request follow-through passed');
     await window.webContents.executeJavaScript(`(async () => {
       const byId = id => document.getElementById(id);
       const previous = localStorage.getItem('teammates-room');
@@ -1905,10 +2023,23 @@ Also \(x_i^2\) and \[y = x + 1\].
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (window) showMain();
-    else if (baseUrl) void openWindow().catch(fail);
+  app.on('second-instance', (_event, argv) => {
+    const link = promptLinkArg(argv);
+    if (window) { showMain(); deliverPromptLink(link); }
+    else { if (link) pendingPromptLink = link; if (baseUrl) void openWindow().catch(fail); }
   });
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    const link = promptLinkArg([url]);
+    if (window) { showMain(); deliverPromptLink(link); } else if (link) pendingPromptLink = link;
+  });
+  pendingPromptLink = promptLinkArg(process.argv);
+  if (!smokeTest) {
+    try {
+      if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient('convoke', process.execPath, [path.resolve(process.argv[1])]);
+      else app.setAsDefaultProtocolClient('convoke');
+    } catch (error) { console.error('Could not register convoke:// links:', error.message); }
+  }
   app.whenReady().then(async () => {
     app.setAppUserModelId('com.convoke.workspace');
     const dataDir = smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-${process.pid}`) : app.getPath('userData');

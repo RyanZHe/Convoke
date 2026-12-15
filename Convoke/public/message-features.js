@@ -141,6 +141,13 @@ export function enhanceMessage(wrap, msg, { quote, addTodo, canTodo, setStarred,
 const QUOTE_LIMIT = 1200;
 let quoteMenu, quoteText = '', quoteHtml = '', quoteMessageId = null, quoteHandler = null;
 let todoHandler = null, canAddTodo = () => false, selectionMessageId = null;
+// Opens a side chat about the selected text; set by the app when side chats are available.
+let sideChatHandler = null, sideChatButton = null, sideChatMenuItem = null;
+export function setSideChatHandler(handler) {
+  sideChatHandler = handler;
+  if (sideChatButton) sideChatButton.hidden = !handler;
+  if (sideChatMenuItem) sideChatMenuItem.hidden = !handler;
+}
 let selectionToolbar, todoBtn, todoMenuItem, selectionText = '', selectionHtml = '', selectionTimer = 0, selectionToolbarInstalled = false;
 let copyFormatMenu, copyFormatState = null;
 
@@ -242,6 +249,8 @@ function ensureQuoteMenu() {
     quoteMenu.append(node); return node;
   };
   item('Quote selection', () => quoteHandler?.(excerpt(quoteText)));
+  sideChatMenuItem = item('Ask in side chat', () => sideChatHandler?.(excerpt(quoteText), quoteMessageId));
+  sideChatMenuItem.hidden = !sideChatHandler;
   todoMenuItem = item('Add to TODO', () => todoHandler?.(quoteText, quoteMessageId));
   item('Copy formatted', () => copyText(quoteText, quoteHtml || undefined));
   item('Copy plain text', () => copyText(quoteText));
@@ -271,8 +280,18 @@ function ensureSelectionToolbar() {
   const quoteBtn = iconButton('quote', 'Quote', 'selection-toolbar-btn');
   todoBtn = iconButton('todo', 'Add to TODO', 'selection-toolbar-btn');
   const copyBtn = iconButton('copy', 'Copy', 'selection-toolbar-btn');
+  sideChatButton = iconButton('side', 'Side chat', 'selection-toolbar-btn');
+  sideChatButton.title = 'Ask about this in a side chat without adding to this conversation';
+  sideChatButton.hidden = !sideChatHandler;
+  sideChatButton.onclick = () => {
+    const text = selectionText;
+    const messageId = selectionMessageId;
+    hideSelectionToolbar();
+    window.getSelection()?.removeAllRanges();
+    if (text) sideChatHandler?.(excerpt(text), messageId);
+  };
   // Prevent mousedown from collapsing the text selection before click runs.
-  for (const button of [quoteBtn, todoBtn, copyBtn]) {
+  for (const button of [quoteBtn, todoBtn, copyBtn, sideChatButton]) {
     button.addEventListener('mousedown', event => event.preventDefault());
   }
   quoteBtn.onclick = () => {
@@ -294,7 +313,7 @@ function ensureSelectionToolbar() {
     const html = selectionHtml;
     flashCopied(copyBtn, await copyText(text, event.shiftKey ? undefined : (html || undefined)));
   };
-  selectionToolbar.append(quoteBtn, todoBtn, copyBtn);
+  selectionToolbar.append(quoteBtn, sideChatButton, todoBtn, copyBtn);
   document.body.append(selectionToolbar);
   return selectionToolbar;
 }

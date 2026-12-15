@@ -20,6 +20,12 @@ import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from '.
 import { installTerminalDrawer } from './terminal-drawer.js';
 import { installWorkspaceFiles } from './workspace-files.js';
 import { installProjectPreview } from './project-preview.js';
+import { installMcpApps } from './mcp-apps.js';
+import { childChatsForMessage, installSideChats } from './side-chats.js';
+import { installDictation } from './dictation.js';
+import { installWindowCapture } from './window-capture.js';
+import { desktopPromptLink, parsePromptLink, webPromptLink } from './prompt-links.js';
+import { setSideChatHandler } from './message-features.js';
 import { installPullRequests } from './pull-requests.js';
 import { installPullRequestQueue } from './pr-queue.js';
 import { groupConversations, snoozeActive, snoozeLabel, snoozePresets } from './thread-groups.js';
@@ -81,7 +87,65 @@ const projectPreview = installProjectPreview({
     return (chatRuntimeNames[tree.label] || 'Synthesis') + ' / ' + prompt.slice(0, 48);
   },
   openTerminal: terminalDrawer.openProjectTerminal,
+  request, toast,
+  addToDraft: context => addDraftContext(context),
+  askNote: (info, accept) => confirmAction('Comment on element', [info.tag + (info.name ? ' “' + info.name + '”' : ''), info.selector, info.url].filter(Boolean).join('\n'), true, accept, { confirmLabel: 'Add to message' }),
 });
+// Views that the user's MCP servers provide for their tools, shown under the tool call.
+const mcpApps = installMcpApps({
+  request, child,
+  openLink: url => window.open(url, '_blank', 'noopener'),
+  onMessage: text => { appendToDraft(text); toast('The app suggested a message. Review it, then send.'); },
+  theme: () => matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark',
+});
+// Side chats: ask about part of a reply in a drawer without adding to the conversation.
+const sideChats = installSideChats({
+  drawer: $('sideChatDrawer'), title: $('sideChatTitle'), quote: $('sideChatQuote'), list: $('sideChatMessages'), form: $('sideChatForm'), input: $('sideChatInput'),
+  sendButton: $('sideChatSend'), bringBackButton: $('sideChatBringBack'), openButton: $('sideChatOpen'), closeButton: $('sideChatClose'),
+  child, renderMarkdown: text => renderMarkdown(text), getState: () => state, isBusy: id => roomBusy(id), toast,
+  send: (chat, body) => runPromptRequest(chat.id, `/api/conversations/${encodeURIComponent(chat.id)}/messages`, {
+    body, mode: 'ask', runtimeId: chat.preferredRuntimeId || resolvedRuntime()?.id, model: chat.preferredModel || '', effort: '', webSearch: false,
+  }, { working: Boolean(chat.project), label: 'Side chat…' }),
+  bringBack: (chat, text) => {
+    if (room()?.id !== chat.parentId) setRoom(chat.parentId);
+    if (currentMode !== 'ask' && currentMode !== 'discuss') { currentMode = 'ask'; renderModes(); }
+    setComposerQuotes([...composerQuotes, text]);
+    toast('Added the side chat’s answer to your message.');
+    $('draft').focus();
+  },
+  openChat: id => setRoom(id),
+});
+async function startSideChat(text, messageId) {
+  const selected = room();
+  if (!selected || selected.draft || selected.archivedAt || !messageId) return;
+  if (selected.parentId) { toast('Start side chats from the main conversation.'); return; }
+  try {
+    const result = await request(`/api/conversations/${encodeURIComponent(selected.id)}/side-chats`, { method: 'POST', body: JSON.stringify({ messageId, quote: text, runtimeId: resolvedRuntime()?.id, model: chatModel() }) });
+    state = result.state;
+    render();
+    sideChats.open(result.conversation.id);
+  } catch (error) { toast(error.message); }
+}
+setSideChatHandler(startSideChat);
+function renderParentBanner(selected) {
+  const parent = selected?.parentId && state.conversations.find(item => item.id === selected.parentId);
+  $('parentChatBanner').hidden = !parent;
+  if (!parent) return;
+  const kind = selected.subagent ? `${chatRuntimeNames[selected.subagent.runtimeId] || 'Subagent'} subagent chat` : 'Side chat';
+  $('parentChatText').textContent = `${kind} from “${parent.title}”. Continue it here; the main chat is not changed.`;
+  $('parentChatBack').onclick = () => setRoom(parent.id);
+}
+// Links under a message to the side chats and subagent chats that came from it.
+function renderChildLinks(parent, chats) {
+  if (!chats.length) return;
+  const row = child(parent, 'div', 'child-chat-links');
+  for (const chat of chats) {
+    const link = child(row, 'button', 'child-chat-link', chat.sideChat ? 'Side chat: ' + chat.sideChat.quote.replace(/\s+/g, ' ').slice(0, 60) : chat.title);
+    link.type = 'button';
+    link.title = chat.sideChat ? 'Open this side chat' : 'Open this subagent’s chat to read or continue it';
+    link.onclick = () => chat.sideChat ? sideChats.open(chat.id) : setRoom(chat.id);
+  }
+}
 const pullRequests = installPullRequests({
   panel: $('inspectorPullRequests'),
   child, request, getRoom: () => room(), canSend: (selected, link) => Boolean(pullRequestAgent(selected, link)),
@@ -1692,6 +1756,12 @@ function saveChatRuntime(id) {
   localStorage.setItem('convoke-chat-runtimes-by-chat', JSON.stringify(chatRuntimeSelections));
 }
 function restoreChatRuntime(roomId) {
+  // Subagent and side chats start on the agent and model that ran them.
+  const preferred = state?.conversations?.find(item => item.id === roomId);
+  if (preferred?.preferredRuntimeId && !Object.hasOwn(chatRuntimeSelections, roomId) && Object.hasOwn(chatRuntimeNames, preferred.preferredRuntimeId)) {
+    chatRuntimeSelections[roomId] = preferred.preferredRuntimeId;
+    if (preferred.preferredModel && !chatModelSelections[roomId]) chatModelSelections[roomId] = { [preferred.preferredRuntimeId]: preferred.preferredModel };
+  }
   const savedId = chatRuntimeSelections[roomId] ?? legacyChatRuntimeId;
   const id = savedId === 'gemini' ? 'antigravity' : savedId;
   chatRuntimeId = id === 'auto' || Object.hasOwn(chatRuntimeNames, id) ? id : 'auto';
@@ -2663,7 +2733,10 @@ function attentionTimesByRoom() {
   return times;
 }
 // Working, Snoozed, and everything else, for the visible conversations.
+// Subagent and side chats are listed under their parent chat, not in the sidebar, while it exists.
+const childChat = c => Boolean(c.parentId && state.conversations.some(item => item.id === c.parentId));
 function navigationGroups(conversations, times = conversationActivityTimes()) {
+  conversations = conversations.filter(c => !childChat(c));
   const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
   const groups = groupConversations(active, {
     runningIds: new Set((state.operations || []).map(operation => operation.conversationId)),
@@ -2923,6 +2996,7 @@ const STEP_ICONS = {
   edit: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
   search: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>',
   web: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/></svg>',
+  browser: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M7 6.5h.01M10 6.5h.01"/></svg>',
   tool: '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z"/></svg>',
 };
 const STEP_STATUS = { running: 'Running', done: 'Done', failed: 'Failed', stopped: 'Stopped' };
@@ -3006,6 +3080,7 @@ function activityList(parent, entries, { live = false, keyPrefix = '', previous 
       step.open = prior?.activityKey === stepKey ? prior.open : (activityStepOpen.get(stepKey) ?? (live && entry === lastStep));
       step.addEventListener('toggle', () => activityStepOpen.set(stepKey, step.open));
     }
+    if (entry.mcp) mcpApps.attach(step, entry);
   });
   if (previous) {
     reconcileThread(previous, list);
@@ -3323,7 +3398,8 @@ function renderMessages({ preserveScroll = true } = {}) {
     });
     const isLastPaused = Boolean(msg.senderId === 'system' && msg.discussPaused && msg === lastItem && !isBusy && !currentRoom.archivedAt);
     const hasBackup = Boolean(msg.backupRoomId && state.conversations.some(c => c.id === msg.backupRoomId));
-    const signature = JSON.stringify([msg, original === msg ? null : original, turnVersions?.map(item => item.id), highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup]);
+    const childChats = childChatsForMessage(state.conversations, currentRoom.id, msg);
+    const signature = JSON.stringify([msg, original === msg ? null : original, turnVersions?.map(item => item.id), highlightRevision, isLastPaused, Boolean(msg.comparisonId && comparisonFooters.has(msg.comparisonId)), hasBackup, childChats.map(chat => [chat.id, chat.title])]);
     const cached = messageCache.get(msg.id);
     if (cached?.signature === signature) {
       const placeholder = child(parent, 'span', ''); placeholder.reusedNode = cached.node;
@@ -3574,6 +3650,7 @@ function renderMessages({ preserveScroll = true } = {}) {
       onReact: toggleReaction,
       isDiscuss: Boolean(msg.discussion || msg.mode === 'discuss'),
     });
+    renderChildLinks(wrap.querySelector('.message-body') || wrap, childChats);
     if (msg.senderId === 'you' && msg.comparisonId) comparisonGroup(msg.comparisonId, msg.comparisonRuntimeIds);
   }
   for (const agent of retryBefore ? [] : active) {
@@ -4124,6 +4201,7 @@ function render() {
   else localStorage.removeItem('teammates-room');
   renderApprovals(); syncOperationState();
   renderNavigation(); renderPage(); renderTokenUsage(state, currentRoomId);
+  renderParentBanner(selected); sideChats.render();
   pluginPanels.update();
   $('roomActionsButton').hidden = !selected || selected.draft;
   $('roomActionsButton').disabled = conversationMutation;
@@ -4135,6 +4213,8 @@ function render() {
   $('pinRoom').disabled = conversationMutation;
   $('snoozeRoom').textContent = snoozeActive(selected) ? 'Unsnooze' : 'Snooze…';
   $('snoozeRoom').disabled = conversationMutation || Boolean(selected?.archivedAt);
+  $('moveRoomMachine').hidden = !selected?.project?.path || Boolean(selected?.askWorkspace) || Boolean(selected?.remote);
+  $('moveRoomMachine').disabled = conversationMutation || !canMoveToMachine(selected);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = roomBusy(selected?.id);
   const substantiveCount = selected && !selected.draft ? threadMessages(selected.id).filter(m => !['info', 'error'].includes(m.kind)).length : 0;
@@ -4337,6 +4417,43 @@ $('snoozeForm').onsubmit = async event => {
   if (await setConversationSnooze(snoozeTarget, until)) $('snoozeDialog').close();
 };
 $('snoozeRoom').onclick = () => snoozeConversation(room());
+// Moving a chat's Git work to a remote machine. Only idle chats with a local project folder qualify.
+const canMoveToMachine = selected => Boolean(selected && !selected.draft && !selected.archivedAt && selected.project?.path && !selected.askWorkspace && !selected.remote && !roomBusy(selected.id));
+let moveTarget = null;
+function moveToMachine(selected) {
+  if (!canMoveToMachine(selected)) { toast(selected?.askWorkspace ? 'Worktree chats cannot be moved.' : 'Attach a local Git project folder to an idle chat to move it.'); return; }
+  const machines = state.machines || [];
+  if (!machines.length) { toast('Add a machine in Settings → Remote machines first.'); location.hash = '#settings/machines'; return; }
+  moveTarget = selected;
+  const select = $('moveMachineSelect');
+  select.replaceChildren(...machines.map(machine => new Option(machine.name + ' (' + machine.host + ')', machine.id)));
+  const name = String(selected.project.path).split(/[\\/]/).filter(Boolean).at(-1) || 'project';
+  $('moveMachinePath').value = '~/' + name;
+  $('moveMachineStatus').textContent = '';
+  $('saveMoveMachine').disabled = false;
+  $('moveMachineTitle').textContent = 'Move “' + selected.title.slice(0, 48) + '” to a machine';
+  $('moveMachineDialog').showModal();
+  select.focus();
+}
+$('closeMoveMachine').onclick = () => $('moveMachineDialog').close();
+$('moveMachineForm').onsubmit = async event => {
+  event.preventDefault();
+  const target = moveTarget;
+  if (!target) return;
+  $('saveMoveMachine').disabled = true;
+  $('moveMachineStatus').textContent = 'Moving… This can take a minute while the machine clones the repository.';
+  try {
+    const result = await request(`/api/conversations/${encodeURIComponent(target.id)}/move`, { method: 'POST', body: JSON.stringify({ machineId: $('moveMachineSelect').value, path: $('moveMachinePath').value }) });
+    state = result.state;
+    $('moveMachineDialog').close();
+    render();
+    toast('Moved. Terminals in this chat now open on the machine.');
+  } catch (error) {
+    $('moveMachineStatus').textContent = error.message;
+    $('saveMoveMachine').disabled = false;
+  }
+};
+$('moveRoomMachine').onclick = () => moveToMachine(room());
 const regeneratingTitles = new Set();
 function titleRegenerable(selected) {
   return Boolean(selected && !selected.draft && !conversationMutation && !regeneratingTitles.has(selected.id)
@@ -4634,6 +4751,13 @@ function connectEvents() {
         scheduleSseFrame(false);
         syncFallbackPoll();
       }
+    } catch {}
+  });
+  // An agent in a chat is using the live preview this window shows.
+  eventSource.addEventListener('preview-command', event => {
+    try {
+      const command = JSON.parse(event.data);
+      projectPreview.runCommand(command, chatRuntimeNames[command.runtimeId] || command.runtimeId);
     } catch {}
   });
   eventSource.addEventListener('terminal-agents', event => {
@@ -5338,6 +5462,31 @@ function renderQuoteTray() {
   });
 }
 function setComposerQuotes(items) { composerQuotes = items; renderQuoteTray(); saveDraft(); syncSendButton(); }
+// Decodes a PNG data URL without fetch, which the app's CSP limits to its own origin.
+function dataUrlFile(dataUrl, name) {
+  const match = String(dataUrl || '').match(/^data:(image\/(?:png|jpeg));base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+  const bytes = Uint8Array.from(atob(match[2]), char => char.charCodeAt(0));
+  return new File([bytes], name, { type: match[1] });
+}
+function appendToDraft(text) {
+  const draft = $('draft');
+  if (draft.disabled || !text) return;
+  draft.value = draft.value.trim() ? draft.value.replace(/\s+$/, '') + '\n\n' + text : text;
+  draft.dispatchEvent(new Event('input', { bubbles: true }));
+  draft.focus();
+}
+// Context gathered outside the composer (preview comments, repros, window captures) joins the draft.
+function addDraftContext({ text, image = null, name = 'screenshot.png', files = [] }) {
+  const selected = room();
+  if (!selected || selected.archivedAt) { toast('Open a conversation to add this to a message.'); return; }
+  if (currentMode !== 'ask' && currentMode !== 'discuss') { currentMode = 'ask'; renderModes(); }
+  if (text) setComposerQuotes([...composerQuotes, text]);
+  const attached = [image && dataUrlFile(image, name), ...files].filter(Boolean);
+  if (attached.length) addComposerFiles(attached);
+  toast('Added to your message. Review it, then send.');
+  $('draft').focus();
+}
 function renderReplyBanner() {
   const target = composerReplyTo.get(room()?.id);
   const banner = $('replyBanner');
@@ -7126,6 +7275,7 @@ try {
   currentMode = defaultMode();
   connectEvents();
   installAttentionFromServer(state.attentionInbox);
+  installPromptLinks();
   void pluginPanels.refresh();
   void remoteMachines.refresh();
   syncAttention({ notify: false });
@@ -7137,6 +7287,59 @@ try {
   if (isSettingsHash()) { scanRuntimes(); loadAvatarSettings(); request('/api/settings/benchmarks').then(showBenchmarkSettings).catch(() => {}); }
   if (location.hash === '#status') refreshAgentStatus();
 } catch (err) { toast(`Cannot connect to local workspace: ${err.message}`); }
+
+// Composer context: window capture, dictation and prompt links.
+const windowCapture = installWindowCapture({ button: $('captureWindowButton'), dialog: $('captureDialog'), grid: $('captureSources'), status: $('captureStatus'), closeButton: $('closeCapture'), child, toast, addToDraft: context => addDraftContext(context) });
+function insertAtCursor(text) {
+  const draft = $('draft');
+  if (draft.disabled || !text) return;
+  const start = draft.selectionStart ?? draft.value.length;
+  const end = draft.selectionEnd ?? start;
+  const before = draft.value.slice(0, start);
+  const joined = before + (before && !/\s$/.test(before) ? ' ' : '') + text;
+  draft.value = joined + draft.value.slice(end);
+  draft.setSelectionRange(joined.length, joined.length);
+  draft.dispatchEvent(new Event('input', { bubbles: true }));
+  draft.focus();
+}
+const dictation = installDictation({ button: $('dictateButton'), request, toast, insert: insertAtCursor, desktop: Boolean(globalThis.convokeNavigation) });
+// A prompt link fills a new chat's draft for review. It never sends, and a project folder in the link
+// is attached only when this Convoke already uses it (with at most approve-each-change access).
+function applyPromptLink(link) {
+  const parsed = parsePromptLink(link);
+  if (!parsed) { toast('That prompt link is empty or not valid.'); return; }
+  const norm = value => String(value || '').replace(/[\\/]+$/, '').toLowerCase();
+  const known = parsed.project && (state?.conversations || []).map(item => item.project).find(project => project?.path && norm(project.path) === norm(parsed.project));
+  setRoom(DRAFT_ID);
+  if (known) draftProject = { path: known.path, access: known.access === 'read' ? 'read' : 'ask' };
+  if (parsed.mode !== currentMode) switchMode(parsed.mode);
+  $('draft').value = parsed.text;
+  $('draft').dispatchEvent(new Event('input', { bubbles: true }));
+  render();
+  $('draft').focus();
+  toast(parsed.project && !known ? 'Prompt loaded. Its project folder is not one you use here, so none was attached. Review it, then send.' : 'Prompt loaded. Review it, then send.');
+}
+function takeHashPromptLink() {
+  if (!location.hash.startsWith('#prompt?')) return false;
+  const link = location.href;
+  history.replaceState(null, '', location.pathname + location.search);
+  applyPromptLink(link);
+  return true;
+}
+function installPromptLinks() {
+  takeHashPromptLink();
+  window.addEventListener('hashchange', takeHashPromptLink);
+  const desktop = globalThis.convokeNavigation;
+  desktop?.onPromptLink?.(applyPromptLink);
+  desktop?.takePromptLink?.().then(link => { if (link) applyPromptLink(link); }).catch(() => {});
+}
+async function copyPromptLink() {
+  const text = $('draft').value.trim();
+  if (!text) { toast('Write a prompt in the message box first.'); return; }
+  const options = { text, project: room()?.project?.path || '', mode: currentMode };
+  const link = globalThis.convokeNavigation ? desktopPromptLink(options) : webPromptLink(location.origin, options);
+  toast(await copyText(link) ? 'Copied a prompt link. Opening it fills a new chat’s message box; nothing is sent.' : 'Could not copy the link.');
+}
 
 // Composer drafts are local to each conversation and survive reloads.
 function saveDraft() {
@@ -7351,6 +7554,7 @@ function paletteCommands() {
   const worktreeReady = Boolean(selected?.project && !$('askWorktreeButton').hidden && !$('askWorktreeButton').disabled && !auxiliaryHash());
   const attention = latestAttention?.items?.find(item => item.conversationId && item.conversationId !== currentRoomId);
   const go = hash => () => { location.hash = hash; };
+  const latestSideChat = real ? (state.conversations || []).findLast(item => item.parentId === selected.id && item.sideChat) : null;
   const command = (id, label, run, extra = {}) => ({ id, group: 'Commands', label, run, ...extra });
   return [
     command('new-chat', 'New chat', () => $('newChat').click(), { shortcut: MOD_KEY + ' N' }),
@@ -7382,6 +7586,11 @@ function paletteCommands() {
     command('settings', 'Open settings', go('#settings')),
     command('status', 'Open agent status', go('#status')),
     command('usage', 'Open token usage', go('#usage')),
+    command('dictate', dictation.active ? 'Stop dictating' : 'Dictate into the message box', () => dictation.toggle(), { keywords: 'voice speech microphone', disabled: $('dictateButton').hidden || $('draft').disabled }),
+    command('capture-window', 'Capture a window…', () => windowCapture.open(), { keywords: 'screenshot screen app accessibility', disabled: $('captureWindowButton').hidden || !inChat }),
+    command('copy-prompt-link', 'Copy a prompt link for this draft', () => copyPromptLink(), { keywords: 'share url deeplink', disabled: !$('draft').value.trim() }),
+    command('move-machine', 'Move this chat to a machine…', () => moveToMachine(selected), { keywords: 'ssh remote handoff dev box', disabled: !inChat || !canMoveToMachine(selected) }),
+    command('side-chat', 'Open this chat’s latest side chat', () => sideChats.open(latestSideChat.id), { disabled: !inChat || !latestSideChat }),
     command('shortcuts', 'Show keyboard shortcuts', () => commandPalette.open('>'), { shortcut: MOD_KEY + ' /', keywords: 'keys help' }),
   ];
 }

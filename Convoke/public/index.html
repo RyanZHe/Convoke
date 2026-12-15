@@ -513,6 +513,7 @@
         <button id="threadFindNext" type="button" class="icon-button" title="Next match (Enter)" aria-label="Next match"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
         <button id="threadFindClose" type="button" class="icon-button" title="Close (Escape)" aria-label="Close find bar"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
       </div>
+      <div id="parentChatBanner" class="parent-chat-banner" role="note" hidden><span id="parentChatText"></span><button id="parentChatBack" type="button" class="secondary-button">Back to main chat</button></div>
       <div class="thread" id="messages" aria-live="polite"></div><button id="jumpLatest" type="button" hidden><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14"/><path d="m19 12-7 7-7-7"/></svg><span>Jump to latest</span></button>
       <div class="compose-area">
         <div class="chat-hero" id="chatHero" hidden><h2 id="heroTitle"></h2><p id="heroSubtitle"></p></div>
@@ -570,7 +571,7 @@
               <button type="button" id="commandDraftClear" class="command-draft-clear" aria-label="Remove command" title="Remove command"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
             </div>
             <textarea id="draft" rows="2" placeholder="Message your agent…" maxlength="200000"></textarea>
-            <input id="attachInput" type="file" multiple hidden />            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><button type="button" id="improvePrompt" class="attach-button improve-prompt-button" aria-label="Improve prompt" title="Improve prompt: answer a few questions about your draft" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3c0 4.4-2.6 7-7 7 4.4 0 7 2.6 7 7 0-4.4 2.6-7 7-7-4.4 0-7-2.6-7-7Z"/><path d="M18 13c0 2.4-1.6 4-4 4 2.4 0 4 1.6 4 4 0-2.4 1.6-4 4-4-2.4 0-4-1.6-4-4Z"/></svg></button><button type="button" id="addRoomNotes" class="secondary-button discuss-notes-button" aria-haspopup="dialog" hidden>Room notes</button><span id="suggestTabHint" class="suggest-tab-hint" hidden><kbd>Tab</kbd> to use suggestion</span><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><span id="contextMeter" class="context-meter" role="img" hidden><span class="context-meter-ring" aria-hidden="true"></span><span class="context-meter-label"></span></span><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog" aria-controls="singleAgentPicker" aria-expanded="false"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button><button type="submit" id="sendButton" class="send-button">Send <span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span></button></div></div>
+            <input id="attachInput" type="file" multiple hidden />            <div class="compose-bottom"><div class="compose-left"><button type="button" id="attachButton" class="attach-button" title="Attach images or text files. You can also paste a screenshot or drop files here." aria-label="Attach files"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg></button><button type="button" id="captureWindowButton" class="attach-button" title="Capture a window: attach a screenshot of another app and the text it shows" aria-label="Capture a window" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18"/><path d="M8 21h8"/></svg></button><button type="button" id="dictateButton" class="attach-button dictate-button" title="Dictate" aria-label="Dictate" aria-pressed="false" hidden><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><path d="M12 18v3"/></svg></button><button type="button" id="improvePrompt" class="attach-button improve-prompt-button" aria-label="Improve prompt" title="Improve prompt: answer a few questions about your draft" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 3c0 4.4-2.6 7-7 7 4.4 0 7 2.6 7 7 0-4.4 2.6-7 7-7-4.4 0-7-2.6-7-7Z"/><path d="M18 13c0 2.4-1.6 4-4 4 2.4 0 4 1.6 4 4 0-2.4 1.6-4 4-4-2.4 0-4-1.6-4-4Z"/></svg></button><button type="button" id="addRoomNotes" class="secondary-button discuss-notes-button" aria-haspopup="dialog" hidden>Room notes</button><span id="suggestTabHint" class="suggest-tab-hint" hidden><kbd>Tab</kbd> to use suggestion</span><span id="modeHint">Ask your local agent</span></div><div class="compose-actions"><span id="contextMeter" class="context-meter" role="img" hidden><span class="context-meter-ring" aria-hidden="true"></span><span class="context-meter-label"></span></span><button type="button" id="modelPill" class="model-pill" popovertarget="singleAgentPicker" aria-haspopup="dialog" aria-controls="singleAgentPicker" aria-expanded="false"><img id="modelPillIcon" class="company-icon" alt="" hidden /><span id="modelPillText">Checking agents…</span><span class="model-pill-caret" aria-hidden="true"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></span></button><button type="submit" id="sendButton" class="send-button">Send <span class="send-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg></span></button></div></div>
           </form>
         </div>
         <p class="footnote">Chat uses your selected provider account. Messages are sent only when you submit.</p>
@@ -859,6 +860,7 @@
     <button id="regenerateTitle" type="button" role="menuitem" tabindex="-1">Regenerate title</button>
     <button id="pinRoom" type="button" role="menuitem" tabindex="-1">Pin</button>
     <button id="snoozeRoom" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Snooze…</button>
+    <button id="moveRoomMachine" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">Move to machine…</button>
     <button id="archiveRoom" type="button" role="menuitem" tabindex="-1">Archive</button>
     <hr class="menu-divider" role="separator" />
     <button id="deleteRoom" type="button" role="menuitem" tabindex="-1" class="room-action-danger" aria-haspopup="dialog">Delete</button>
@@ -882,6 +884,40 @@
       <div class="dialog-actions"><button id="saveSnooze" type="submit" class="send-button">Snooze</button></div>
     </form>
   </dialog>
+  <dialog id="captureDialog" class="capture-dialog" aria-labelledby="captureTitle">
+    <div class="dialog-header"><h2 id="captureTitle">Capture a window</h2><button id="closeCapture" type="button" class="secondary-button">Cancel</button></div>
+    <p id="captureStatus" class="dialog-help" role="status"></p>
+    <div id="captureSources" class="capture-sources"></div>
+  </dialog>
+  <dialog id="moveMachineDialog" aria-labelledby="moveMachineTitle">
+    <form id="moveMachineForm" class="room-form">
+      <div class="dialog-header"><h2 id="moveMachineTitle">Move to machine</h2><button id="closeMoveMachine" type="button" class="secondary-button">Cancel</button></div>
+      <p class="dialog-help">The machine clones the repository from origin, then gets your unpushed commits and uncommitted changes, so it ends on the same branch with the same files. The chat then works in that folder over SSH. Nothing on this computer changes.</p>
+      <label class="form-label" for="moveMachineSelect">Machine</label>
+      <select id="moveMachineSelect"></select>
+      <label class="form-label" for="moveMachinePath">Folder on the machine</label>
+      <input id="moveMachinePath" type="text" autocomplete="off" spellcheck="false" placeholder="~/projects/app" />
+      <p id="moveMachineStatus" class="dialog-help" role="status"></p>
+      <div class="dialog-actions"><button id="saveMoveMachine" type="submit" class="send-button">Move</button></div>
+    </form>
+  </dialog>
+  <aside id="sideChatDrawer" class="side-chat-drawer" aria-labelledby="sideChatTitle" hidden>
+    <header class="side-chat-header">
+      <h2 id="sideChatTitle">Side chat</h2>
+      <button id="sideChatOpen" type="button" class="secondary-button" title="Open this side chat as a full conversation">Open as chat</button>
+      <button id="sideChatClose" type="button" class="icon-button" aria-label="Close side chat">×</button>
+    </header>
+    <blockquote id="sideChatQuote" class="side-chat-quote" hidden></blockquote>
+    <div id="sideChatMessages" class="side-chat-messages" aria-live="polite"></div>
+    <form id="sideChatForm" class="side-chat-form">
+      <label class="sr-only" for="sideChatInput">Question for the side chat</label>
+      <textarea id="sideChatInput" rows="3" maxlength="20000" placeholder="Ask about the selected text…"></textarea>
+      <div class="side-chat-actions">
+        <button id="sideChatBringBack" type="button" class="secondary-button" title="Add the latest answer to the main chat's message">Bring back</button>
+        <button id="sideChatSend" type="submit" class="primary-button">Ask</button>
+      </div>
+    </form>
+  </aside>
   <dialog id="commandPalette" class="command-palette" aria-label="Command palette">
     <div class="command-palette-search">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>

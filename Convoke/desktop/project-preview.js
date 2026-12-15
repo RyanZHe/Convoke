@@ -18,6 +18,11 @@ function configurePreviewSession(previewSession, url) {
   previewSession.on('will-download', event => event.preventDefault());
 }
 
+// Only a live preview guest attached to the given window may be captured for it.
+export function isProjectPreviewGuest(guest, host) {
+  return Boolean(guest && !guest.isDestroyed() && configured.has(guest.session) && guest.hostWebContents === host);
+}
+
 export function installProjectPreview(contents, appUrl) {
   contents.on('will-attach-webview', (event, preferences, params) => {
     // Teammate browser webviews are validated and isolated by desktop/teammate-browser.js.

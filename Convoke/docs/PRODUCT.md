@@ -101,6 +101,31 @@ Chats with a running agent move to **Working** at the top of the sidebar. **Snoo
 
 **Ctrl+K** (**⌘K** on a Mac) opens the command palette. Type to jump to a chat by title or message, or to run a command such as **New worktree chat**, **Watch this pull request**, **Snooze this chat**, a mode switch, or a panel. Start with `>` for commands only, or press **Ctrl+Shift+P** or **Ctrl+/**. **Ctrl+Shift+F** focuses the sidebar search. **Alt+↑** and **Alt+↓** move to the previous or next chat in sidebar order. On a Mac, they move the caret instead while you type in a text field.
 
+## Live app testing with the agent
+
+In the desktop app, **Live app** has two tools for reporting a problem. **Comment on element** lets you click an element in the page, write a comment, and add it to your message with a cropped screenshot, its CSS selector, and its text. **Record repro** records your clicks, typing, Enter and Escape presses, form submissions, navigation, and console errors as numbered steps, then adds them with a screenshot when you select **Stop recording**. Password fields are masked. Recording continues across page loads on the same site.
+
+While **Live app** shows a page, a native Claude or Codex turn in an Ask project chat can operate that same page. The agent reads it as a list of numbered elements, takes screenshots, clicks, types, presses keys, reads console messages, and navigates within the same origin. A bar shows which agent is using the preview, and the page is outlined while it works. Select **Pause agent** to stop it; the agent's next action fails until you select **Resume**. Each turn is limited to 120 preview actions. The agent cannot leave the dev server's origin, and the tools are not offered when no preview is open.
+
+## Side chats and subagent chats
+
+Select **Side chat** under a reply, or **Ask in side chat** on a text selection, to ask a question about it without adding to the main thread. The side chat opens in a drawer, uses the same agent and model, and can read the project folder but not edit it. **Bring back** adds the latest answer to your draft in the main chat. **Open as chat** opens it as a full conversation. Side chats appear as links under the message they came from and stay out of the sidebar while the main chat exists.
+
+When a lead agent hands a task to a subagent, the subagent's task and answer are saved as their own chat, linked under the reply. Open it to read the full answer or to keep talking to that model.
+
+## Move a chat to a machine
+
+**Move to machine** in a project chat's menu continues the chat on a machine from **Settings → Remote machines**. The machine clones the repository from `origin`, or reuses a clean clone of the same repository already in that folder. It then receives your unpushed commits as a Git bundle and your uncommitted changes, including new and binary files, as a patch, and ends on the same branch with the same files. Afterwards the chat's terminals and agent CLIs open there. Chat replies still run on this computer, and your local checkout is not changed.
+
+A move needs an `origin` that the machine can clone, such as an HTTPS or SSH URL. Convoke refuses a folder that holds a different repository or a clone with its own changes. Worktree chats and chats with a running reply cannot move. Bundles are limited to 64 MB and patches to 32 MB.
+
+## Context from other apps
+
+- **Capture a window** in the composer (desktop app) lists your open windows. Pick one to attach a screenshot. On Windows the text that the window exposes to accessibility tools, such as labels, buttons and document text, is also attached as a text file, so agents without image input can still read it.
+- **Dictate** turns speech into text in the message box. The desktop app on Windows records locally and transcribes with Windows speech recognition, so audio does not leave your computer. Browsers use their built-in speech recognition where available, which may send audio to the browser vendor. Recordings stop after five minutes.
+- **Prompt links** open Convoke with a prefilled draft. Use **Copy a prompt link for this draft** in the command palette, or write one as `convoke://prompt?text=…&project=…&mode=…` (desktop) or `/#prompt?text=…` (web). A link never sends a message. A `project` is attached only if Convoke already knows that folder, and only with Ask permissions. Text is limited to 8,000 characters.
+- **MCP Apps.** When a workspace MCP tool declares an interactive view (`_meta.ui.resourceUri`), its result shows that view under the tool call in the activity list. Views run in a sandboxed frame with a content security policy built from the HTTPS domains the server declares. A view can resize itself, open http and https links in your browser, and add text to your draft. It cannot call tools.
+
 ## Local runtime access
 
 From the app directory, run `npm run --silent convoke -- help` for JSON CLI commands. `list` shows conversation IDs. `launch` accepts a JSON prompt and mode, including Compare and Discuss. `spawn` takes a parent project conversation and starts an Ask agent in its own worktree. Both commands accept `-` to read JSON from stdin. The returned turn ID works with `wait`. `browser` prints the loopback URL and sign-in credentials for the same running workspace. Treat the password as private.

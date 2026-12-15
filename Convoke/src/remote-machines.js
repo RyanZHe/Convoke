@@ -71,8 +71,9 @@ export function sshArgs(machine, { tty = false } = {}) {
 export const posixScript = script => `sh -c ${shellQuote(script)}`;
 
 // Runs a shell script on the machine. `runImpl` replaces SSH in tests.
-export function runRemote(machine, script, { env = process.env, timeoutMs = 20000, runImpl } = {}) {
-  if (runImpl) return runImpl(machine, script, { timeoutMs });
+// `input` is written to the script's standard input, for sending files without a second channel.
+export function runRemote(machine, script, { env = process.env, timeoutMs = 20000, runImpl, input } = {}) {
+  if (runImpl) return runImpl(machine, script, { timeoutMs, ...(input !== undefined ? { input } : {}) });
   return new Promise(resolve => {
     let stdout = '';
     let stderr = '';
@@ -84,6 +85,8 @@ export function runRemote(machine, script, { env = process.env, timeoutMs = 2000
     child.stderr.on('data', chunk => { if (stderr.length < 64 * 1024) stderr += chunk; });
     child.on('error', error => finish({ code: null, stdout, stderr: error.code === 'ENOENT' ? 'OpenSSH was not found. Install the OpenSSH client or set CONVOKE_SSH to its path.' : error.message }));
     child.on('close', code => finish({ code, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input === undefined ? undefined : input);
   });
 }
 

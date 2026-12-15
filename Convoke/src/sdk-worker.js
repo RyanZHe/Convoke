@@ -10,6 +10,7 @@ import { SUBAGENT_SERVER, SUBAGENT_TOOL_ID, subagentToolTimeout } from './subage
 import { TODO_MCP_SERVER, TODO_MCP_TOOL_IDS, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
 import { FEATURE_MCP_SERVER, FEATURE_MCP_TOOL_IDS, FEATURE_TOOL_TIMEOUT_MS } from './features.js';
 import { workspaceServerName } from './workspace-tools.js';
+import { PREVIEW_MCP_SERVER, PREVIEW_MCP_TOOL_IDS, PREVIEW_TOOL_TIMEOUT_MS, PREVIEW_URL_PATTERN } from './preview-broker.js';
 const privateValues = new Set();
 let quotaRequest = false;
 
@@ -24,6 +25,7 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
   const subagents = typeof packet.subagents?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/subagents\/[a-f0-9]+$/.test(packet.subagents.url) ? packet.subagents : null;
   const todoMcp = typeof packet.todoMcp?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/todos\/[a-f0-9]+$/.test(packet.todoMcp.url) ? packet.todoMcp : null;
   const featureMcp = typeof packet.featureMcp?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/features\/[a-f0-9]+$/.test(packet.featureMcp.url) ? packet.featureMcp : null;
+  const previewMcp = typeof packet.previewMcp?.url === 'string' && PREVIEW_URL_PATTERN.test(packet.previewMcp.url) ? packet.previewMcp : null;
   const workspaceMcp = packet.workspaceMcp || [];
   const workspaceTools = workspaceMcp.flatMap(server => server.tools.map(tool => 'mcp__' + workspaceServerName(server.id) + '__' + tool));
   const mcpServers = {
@@ -33,6 +35,7 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
     ...(subagents ? { [SUBAGENT_SERVER]: { type: 'http', url: subagents.url, timeout: subagentToolTimeout(subagents), alwaysLoad: true } } : {}),
     ...(todoMcp ? { [TODO_MCP_SERVER]: { type: 'http', url: todoMcp.url, timeout: TODO_TOOL_TIMEOUT_MS, alwaysLoad: true } } : {}),
     ...(featureMcp ? { [FEATURE_MCP_SERVER]: { type: 'http', url: featureMcp.url, timeout: FEATURE_TOOL_TIMEOUT_MS, alwaysLoad: true } } : {}),
+    ...(previewMcp ? { [PREVIEW_MCP_SERVER]: { type: 'http', url: previewMcp.url, timeout: PREVIEW_TOOL_TIMEOUT_MS, alwaysLoad: true } } : {}),
   };
   return {
     cwd: packet.cwd, env: cleanEnv, systemPrompt: packet.systemPrompt,
@@ -41,7 +44,7 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
     ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
-    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : []), ...(featureMcp ? FEATURE_MCP_TOOL_IDS : []), ...workspaceTools],
+    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : []), ...(featureMcp ? FEATURE_MCP_TOOL_IDS : []), ...(previewMcp ? PREVIEW_MCP_TOOL_IDS : []), ...workspaceTools],
     ...(ask.length ? { settings: { permissions: { ask, blockWritesOutsideWorkingDirectories: true } } } : {}),
     canUseTool: async (tool, input) => {
       if (ask.includes(tool)) {
