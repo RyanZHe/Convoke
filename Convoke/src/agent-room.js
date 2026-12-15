@@ -30,6 +30,9 @@ export const SEND_LIMIT = 20; // per agent per window, so two apps waiting on ea
 export const DEFAULT_WAIT_SECONDS = 45;
 export const MAX_WAIT_SECONDS = 600;
 export const ROOM_FILE = 'agent-room.json';
+// How an app reached the room: the MCP installed once for every Space, a per-Space MCP config, the
+// PowerShell launcher, the HTTPS gateway, or an unnamed local client.
+export const CONNECTION_METHODS = new Set(['workspace-mcp', 'mcp', 'launcher', 'remote', 'local']);
 const HISTORY_MESSAGES = 20;
 const READ_LIMIT = 50;
 const ID_RE = /^xa_[a-z0-9]{12}$/;
@@ -327,6 +330,12 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
     agent.lastSeenAt = new Date(now()).toISOString();
   }
 
+  // Remember how the app last reached the room, so the Space can show it.
+  function noteVia(agent, method) {
+    if (!CONNECTION_METHODS.has(method)) return;
+    agent.via = { method, at: new Date(now()).toISOString() };
+  }
+
   function markRead(agent, messages) {
     const last = messages.at(-1);
     if (!last) return;
@@ -467,11 +476,13 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
     const args = params.arguments || {};
     if (!remoteTools.some(tool => tool.name === params.name)) throw Object.assign(new Error('Unknown tool.'), { code: -32602 });
     try {
+      const localListener = params.name === 'room_read' && waitingIds().has(agent.id);
       const text = params.name === 'room_info' ? info(agent, true)
         : params.name === 'room_send' ? send(agent, args, remote)
-        : waitingIds().has(agent.id) ? 'A local listener is active. Finish silently.'
+        : localListener ? 'A local listener is active. Finish silently.'
         : read(agent, args, null, remote);
       remote.checkedAt = new Date(now()).toISOString();
+      if (!localListener) noteVia(agent, 'remote');
       store.save();
       onStateChange();
       return { content: [{ type: 'text', text }] };
@@ -545,12 +556,12 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
         }
         return { content: [{ type: 'text', text: `Pass \`space\` to choose which Convoke Space to use: ${list}.` }], isError: true };
       }
-      return rpc(agent, { ...message, params: { ...params, arguments: args } }, signal);
+      return rpc(agent, { ...message, params: { ...params, arguments: args } }, signal, 'workspace-mcp');
     }
     throw Object.assign(new Error(`Method not found: ${method}`), { code: -32601 });
   }
 
-  async function rpc(agent, message, signal) {
+  async function rpc(agent, message, signal, via = 'local') {
     const { method, params } = message || {};
     if (method === 'initialize') return { protocolVersion: typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2025-06-18', capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'convoke-agent-room', version: '0.1.0' }, instructions: `You are "${agent.name}" in a shared Convoke room with other AI agents and a person. For wake checks call room_read with if_needed first. Otherwise call room_info first.` };
     if (method === 'ping') return {};
@@ -559,6 +570,7 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
       if (params?.name === 'room_wait' || (params?.name === 'room_read' && !params.arguments?.if_needed) || params?.name === 'room_send') seen(agent);
       const tool = { room_info: () => info(agent), room_read: args => read(agent, args), room_send: args => send(agent, args), room_wait: args => wait(agent, args, signal, params._meta) }[params?.name];
       if (!tool) throw Object.assign(new Error(`Unknown tool: ${params?.name}`), { code: -32602 });
+      noteVia(agent, via);
       try {
         const result = await tool(params.arguments || {});
         store.save();
@@ -586,6 +598,9 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
       const bearer = header.startsWith('Bearer ') ? header.slice(7).trim() : '';
       const agent = agentForToken(store.data, bearer);
       const workspaceApp = agent ? null : workspaceAppForToken(store.data, bearer);
+      // The stdio bridge and the room command say which they are. Anything else is a plain local client.
+      const client = req.headers['x-convoke-client'];
+      const via = client === 'mcp' || client === 'launcher' ? client : 'local';
       if (!agent && !workspaceApp) return reply(res, 401, { error: 'This connection was removed or its secret was replaced. Reconnect it from the Space in Convoke.' });
       if (req.method === 'DELETE') return reply(res, 200);
       if (req.method !== 'POST') return reply(res, 405, undefined, { Allow: 'POST, DELETE' });
@@ -598,7 +613,7 @@ export function createAgentRoom({ store, readNotes = () => '', onStateChange = (
       const answer = async message => {
         try {
           const result = agent
-            ? await rpc(agent, message, controller.signal)
+            ? await rpc(agent, message, controller.signal, via)
             : await workspaceRpc(workspaceApp, message, controller.signal);
           return { jsonrpc: '2.0', id: message.id, result };
         } catch (error) {

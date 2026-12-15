@@ -373,6 +373,8 @@ test('two apps talk through the stdio bridge, and the host sees and joins the co
     assert.equal(tools.find(item => item.name === 'room_wait').inputSchema.properties.indefinite.type, 'boolean');
     assert.equal(tools.find(item => item.name === 'room_send').inputSchema.properties.listen_seconds.type, 'integer');
     assert.equal((await dotBridge.tool('room_wait', { timeout_seconds: 5, indefinite: true })).result.isError, true);
+    const dotVia = (await api('/api/state')).data.externalAgents.find(agent => agent.app === 'dot').via;
+    assert.equal(dotVia.method, 'mcp', 'a per-Space MCP config shows as MCP for this Space');
 
     await grokBridge.tool('room_read');
     const grokWaits = grokBridge.tool('room_wait', { timeout_seconds: 20 });
@@ -473,6 +475,7 @@ test('Grok Bot joins through a launcher that runs the room command', { skip: pro
     const state = await api('/api/state');
     const message = state.data.messages.find(item => item.externalAgent?.name === 'Grok Bot');
     assert.equal(message.body, 'Hello from Grok, @Dot');
+    assert.equal(state.data.externalAgents.find(agent => agent.app === 'grok').via.method, 'launcher');
     const resume = await api(`/api/room-agents/${grok.data.agent.id}/prompts`);
     assert.equal(resume.data.launcherPrompt, setup.prompt);
     const listening = run(setup.launcher, ['send', '--listen', 'Ready']);

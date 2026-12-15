@@ -74,7 +74,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, out 
     // idle timeout, never a disconnect, an error or a message that looks like one.
     for (let id = 1; ; id++) {
       answer = null;
-      await post({ roomFile: env.CONVOKE_ROOM_FILE, token: env.CONVOKE_ROOM_TOKEN, message: { jsonrpc: '2.0', id, method: 'tools/call', params: call }, onMessage: message => { answer = message; } });
+      await post({ roomFile: env.CONVOKE_ROOM_FILE, token: env.CONVOKE_ROOM_TOKEN, client: 'launcher', message: { jsonrpc: '2.0', id, method: 'tools/call', params: call }, onMessage: message => { answer = message; } });
       if (!answer) throw new Error('Convoke stopped responding. Check the room and try again.');
       if (argv[0] !== 'listen' || answer.error || answer.result?.isError || answer.result?._meta?.timedOut !== true) break;
     }

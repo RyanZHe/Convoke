@@ -25,7 +25,7 @@ export function roomEndpoint(roomFile) {
 
 // Sends one JSON-RPC message (or batch) and calls onMessage for each answer. Long room_wait calls
 // stream as server-sent events, so the response starts at once and keepalives hold it open.
-async function postOnce({ roomFile, token, message, onMessage, fetchImpl = fetch, signal }) {
+async function postOnce({ roomFile, token, client, message, onMessage, fetchImpl = fetch, signal }) {
   const url = roomEndpoint(roomFile);
   let response;
   try {
@@ -33,7 +33,7 @@ async function postOnce({ roomFile, token, message, onMessage, fetchImpl = fetch
       method: 'POST',
       redirect: 'error',
       signal,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: `Bearer ${token}`, ...(client && { 'X-Convoke-Client': client }) },
       body: JSON.stringify(message),
     });
   } catch {

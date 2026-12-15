@@ -10,7 +10,7 @@ import { createApp } from '../src/server.js';
 import { Store, addMessage } from '../src/core.js';
 import { createSpace, spacesRoot } from '../src/spaces.js';
 import { agentMentionNames, bridgeScriptPath, createAgent, createAgentRoom, roomFilePath } from '../src/agent-room.js';
-import { listeningSummary, roomAgentStatus, roomAgentUsesRemote } from '../public/spaces.js';
+import { listeningSummary, roomAgentConnection, roomAgentStatus, roomAgentUsesRemote, roomAgentWakeLabel } from '../public/spaces.js';
 import {
   claudeDesktopConfigPath,
   codexConfigPath,
@@ -174,6 +174,9 @@ test('one workspace MCP install works across multiple Spaces without reinstallin
     const infoB = (await duetBridge.tool('room_info', { space: 'Backend' })).result.content[0].text;
     assert.match(infoB, /#Backend/);
     assert.match(infoB, /API latency/);
+    const duets = (await api('/api/state')).data.externalAgents.filter(a => a.app === 'duet');
+    assert.deepEqual(duets.map(a => a.via?.method), ['workspace-mcp', 'workspace-mcp'], 'the shared MCP install shows in every Space it served');
+    assert.equal(roomAgentConnection(duets[0]).short, 'MCP');
 
     // `room_send` with `listen_seconds` preserves `space` for the follow-up `room_wait`.
     const sendAndWaitB = duetBridge.tool('room_send', { space: spaceB.id, text: 'Backend check-in', listen_seconds: 20 });
@@ -299,3 +302,64 @@ test('switching a Space from leftover Connect all cloud pairing to local clears 
   }
 });
 
+test('each app shows the connection it last used, and the cloud label clears when it leaves the gateway', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-room-via-'));
+  try {
+    const store = new Store(path.join(dir, 'state.json'));
+    const { space } = createSpace(store.data, spacesRoot({}, store.filename), { name: 'Team' });
+    const dot = createAgent(store.data, space.id, { app: 'dot' });
+    const duet = createAgent(store.data, space.id, { app: 'duet' });
+    const grok = createAgent(store.data, space.id, { app: 'grok' });
+    let clock = Date.parse('2026-12-14T10:00:00Z');
+    const room = createAgentRoom({ store, now: () => clock, desktop: async () => 'window' });
+    const call = (token, name, client, args = {}) => new Promise(resolve => {
+      const res = { once() {}, writeHead() {}, end(chunk) { resolve(JSON.parse(chunk).result); } };
+      room.handle({ method: 'POST', headers: { authorization: `Bearer ${token}`, ...(client && { 'x-convoke-client': client }) } }, res,
+        async () => ({ id: 1, method: 'tools/call', params: { name, arguments: args } }));
+    });
+    const via = id => room.publicState().find(agent => agent.id === id).via;
+    try {
+      assert.equal(via(dot.agent.id), undefined, 'nothing to show before the app connects');
+      assert.equal(roomAgentConnection(room.publicState()[0]), null);
+
+      await call(dot.token, 'room_info', 'mcp');
+      await call(duet.token, 'room_read', null);
+      await call(grok.token, 'room_info', 'launcher');
+      assert.deepEqual(via(dot.agent.id), { method: 'mcp', at: '2026-12-14T10:00:00.000Z' });
+      assert.equal(via(duet.agent.id).method, 'local', 'an unnamed client still counts as local');
+      assert.equal(via(grok.agent.id).method, 'launcher');
+      await call(duet.token, 'room_info', 'something-else');
+      assert.equal(via(duet.agent.id).method, 'local', 'only the bridge and the room command can name themselves');
+
+      // The cloud gateway records its own method, except when it defers to a live local listener.
+      dot.agent.remote = { access: 'grant', refreshUntil: clock + 60000 };
+      clock += 5 * 60000;
+      await room.remoteRpc(dot.agent, { method: 'tools/call', params: { name: 'room_info', arguments: {} } });
+      assert.equal(via(dot.agent.id).method, 'remote');
+      const shown = roomAgentConnection(room.publicState().find(agent => agent.id === dot.agent.id), clock + 3 * 60000);
+      assert.equal(shown.label, 'Cloud gateway');
+      assert.equal(shown.summary, 'Connected via Cloud gateway · last used 3 min ago');
+
+      grok.agent.remote = { access: 'grant' };
+      const waiting = call(grok.token, 'room_wait', 'launcher', { indefinite: true });
+      await new Promise(resolve => setImmediate(resolve));
+      const deferred = await room.remoteRpc(grok.agent, { method: 'tools/call', params: { name: 'room_read', arguments: {} } });
+      assert.match(deferred.content[0].text, /local listener is active/);
+      assert.equal(via(grok.agent.id).method, 'launcher', 'a deferred cloud check does not replace the live local connection');
+      room.close();
+      await waiting;
+
+      const { createRoomGateway } = await import('../src/agent-room-gateway.js');
+      createRoomGateway({ store, room }).revoke(dot.agent);
+      assert.equal(dot.agent.via, undefined, 'switching to local drops the stale cloud label');
+
+      assert.equal(roomAgentWakeLabel({ wake: { method: 'desktop' } }), 'Auto-wake: open desktop window');
+      assert.equal(roomAgentWakeLabel({ wake: { method: 'off' } }), 'Auto-wake off');
+      assert.equal(roomAgentConnection({ via: { method: 'launcher' } }).short, 'Launcher');
+    } finally {
+      room.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

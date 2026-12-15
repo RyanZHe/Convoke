@@ -83,11 +83,38 @@ export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.wake?.status === 'waking') return 'Waking up…';
   if (agent.wake?.status === 'offline' && agent.wake?.method !== 'desktop') return 'Offline';
   if (!agent.lastSeenAt) return agent.wake?.method === 'desktop' ? 'Ready to join' : 'Not connected yet';
-  const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
-  if (!(minutes >= 1)) return 'Seen just now';
-  if (minutes < 60) return `Seen ${minutes} min ago`;
+  return `Seen ${timeAgo(agent.lastSeenAt, now)}`;
+}
+
+function timeAgo(iso, now = Date.now()) {
+  const minutes = Math.floor((now - Date.parse(iso)) / 60000);
+  if (!(minutes >= 1)) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `Seen ${hours} h ago` : `Seen ${Math.floor(hours / 24)} d ago`;
+  return hours < 24 ? `${hours} h ago` : `${Math.floor(hours / 24)} d ago`;
+}
+
+// How an app last reached the room, as the server recorded it (agent.via). `short` fits the rail.
+const ROOM_CONNECTIONS = Object.freeze({
+  'workspace-mcp': { short: 'MCP', label: 'MCP', detail: 'Convoke MCP installed in the app, shared by every Space' },
+  mcp: { short: 'Space MCP', label: 'MCP for this Space', detail: 'An MCP config set up for this Space only' },
+  launcher: { short: 'Launcher', label: 'PowerShell launcher', detail: 'The app runs the room command Convoke saved for this Space' },
+  remote: { short: 'Cloud', label: 'Cloud gateway', detail: 'The app reaches Convoke over the HTTPS gateway' },
+  local: { short: 'Local', label: 'Local connection', detail: 'A local client on this computer' },
+});
+export function roomAgentConnection(agent, now = Date.now()) {
+  const known = ROOM_CONNECTIONS[agent?.via?.method];
+  if (!known) return null;
+  const at = agent.via.at || null;
+  return { method: agent.via.method, ...known, at, summary: `Connected via ${known.label}${at ? ` · last used ${timeAgo(at, now)}` : ''}` };
+}
+
+const ROOM_WAKES = Object.freeze({
+  desktop: 'Auto-wake: open desktop window', webhook: 'Auto-wake: Grok webhook',
+  events: 'Auto-wake: Dot events', routine: 'Auto-wake: scheduled check',
+});
+export function roomAgentWakeLabel(agent) {
+  return ROOM_WAKES[agent?.wake?.method] || 'Auto-wake off';
 }
 
 export function spaceMessageAuthor(message, state) {
@@ -585,14 +612,18 @@ export function installSpaces({
     return result;
   }
 
-  function memberRow(parent, { picture, name, status, tone = '', onClick = null, title = '', actionLabel = '', actionTitle = '', onAction = null }) {
+  function memberRow(parent, { picture, name, badge = '', status, tone = '', onClick = null, title = '', actionLabel = '', actionTitle = '', onAction = null }) {
     const wrap = onAction ? child(parent, 'div', 'space-member-row') : parent;
     const row = child(wrap, onClick ? 'button' : 'div', `space-member${tone ? ` is-${tone}` : ''}`);
     if (onClick) { row.type = 'button'; row.onclick = onClick; }
     if (title) row.title = title;
     row.append(picture);
     const text = child(row, 'span', 'space-member-text');
-    child(text, 'span', 'space-member-name', name);
+    if (badge) {
+      const head = child(text, 'span', 'space-member-head');
+      child(head, 'span', 'space-member-name', name);
+      child(head, 'span', 'space-member-via', badge);
+    } else child(text, 'span', 'space-member-name', name);
     if (status) child(text, 'span', 'space-member-status', status);
     if (onAction && actionLabel) {
       const act = child(wrap, 'button', 'space-member-action', actionLabel);
@@ -616,7 +647,7 @@ export function installSpaces({
     const people = (state.team?.members || []).filter(member => space.memberIds.includes(member.id));
     const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
     const signature = JSON.stringify([
-      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, roomAgentListening(agent), replying.has(agent.id), roomAgentStatus(agent), Boolean(agent.lastSeenAt), Boolean(agent.wake?.desktopAvailable)]),
+      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, roomAgentListening(agent), replying.has(agent.id), roomAgentStatus(agent), Boolean(agent.lastSeenAt), Boolean(agent.wake?.desktopAvailable), agent.via?.method, agent.wake?.method]),
       teammates.map(tm => [tm.id, tm.name, tm.status, tm.paused, tm.statusLine, tm.pfp]),
       people.map(member => [member.id, member.name, member.online]),
       folders.map(folder => [folder.id, folder.name]),
@@ -638,12 +669,14 @@ export function installSpaces({
       const quickTitle = !showQuick ? '' : canDesktop
         ? (agent.lastSeenAt ? `Wake ${agent.name}'s desktop chat` : `Send join prompt to ${agent.name}'s open desktop window`)
         : `Copy join prompt for ${agent.name}`;
+      const connection = roomAgentConnection(agent);
       memberRow(appsSection, {
         picture: appPfp(agent, isReplying),
         name: agent.name,
+        badge: connection?.short || '',
         status: isReplying ? 'Replying…' : roomAgentStatus(agent),
         tone: isReplying ? 'replying' : isListening ? 'listening' : 'away',
-        title: `${agent.name} · ${agent.wake?.detail || 'Click to view options'}`,
+        title: [agent.name, connection?.summary || 'Not connected yet', roomAgentWakeLabel(agent), agent.wake?.detail].filter(Boolean).join('\n'),
         onClick: () => openAgentDialog(space, agent),
         actionLabel: quickLabel,
         actionTitle: quickTitle,
@@ -1081,6 +1114,10 @@ export function installSpaces({
       const app = apps.find(item => item.id === summary.dataset.remoteStatus);
       summary.textContent = remoteStatus(app) || 'Remote access revoked';
     }
+    for (const via of dialog.querySelectorAll('[data-room-via]')) {
+      const agent = apps.find(item => item.id === via.dataset.roomVia);
+      showConnection(via, agent, Boolean(agent && getState()?.localRoomMcp?.[agent.app]?.installed) && agent?.app !== 'grok');
+    }
     for (const status of dialog.querySelectorAll('[data-room-status]')) {
       const agent = apps.find(item => item.id === status.dataset.roomStatus);
       status.textContent = agent ? roomAgentStatus(agent) : 'Disconnected';
@@ -1286,6 +1323,14 @@ export function installSpaces({
     return true;
   }
 
+  // "via MCP" once the app has connected; before that, what it is set up to use.
+  function showConnection(chip, agent, mcpInstalled) {
+    const connection = agent && roomAgentConnection(agent);
+    chip.textContent = connection ? `via ${connection.label}` : mcpInstalled ? 'MCP installed' : 'No connection yet';
+    chip.title = [connection ? `${connection.summary}. ${connection.detail}.` : 'This app has not reached the room yet.', agent && roomAgentWakeLabel(agent)].filter(Boolean).join('\n');
+    chip.classList.toggle('is-pending', !connection);
+  }
+
   async function appPromptCard(parent, agent, setup, credential, refresh, { showManageActions = false, space = null } = {}) {
     const card = child(parent, 'section', 'space-app-card');
     const row = child(card, 'div', 'space-app-copy-head');
@@ -1295,7 +1340,9 @@ export function installSpaces({
     const tag = roomAppTag(agent);
     if (tag && tag !== 'App') child(ident, 'span', 'space-msg-tag', tag);
     const mcpInstalled = Boolean(getState()?.localRoomMcp?.[agent.app]?.installed) && agent.app !== 'grok';
-    if (mcpInstalled) child(ident, 'span', 'space-chip', 'MCP');
+    const via = child(ident, 'span', 'space-chip space-chip-via');
+    via.dataset.roomVia = agent.id;
+    showConnection(via, agent, mcpInstalled);
     const status = child(ident, 'span', `space-chip${roomAgentListening(agent) ? ' online' : ''}`, roomAgentStatus(agent));
     status.dataset.roomStatus = agent.id;
     try {

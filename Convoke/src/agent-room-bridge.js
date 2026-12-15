@@ -46,7 +46,7 @@ lines.on('line', line => {
     (message.params?.name === 'room_send' && message.params.arguments?.listen_seconds !== undefined));
   const controller = waiting ? new AbortController() : null;
   if (controller) waits.set(message.id, controller);
-  postRoom({ roomFile, token, message, onMessage: message?.method === 'tools/list' ? listTools : write, signal: controller?.signal })
+  postRoom({ roomFile, token, client: 'mcp', message, onMessage: message?.method === 'tools/list' ? listTools : write, signal: controller?.signal })
     .catch(error => { if (!controller?.signal.aborted) fail(message?.id, String(error.message || error)); })
     .finally(() => { if (controller && waits.get(message.id) === controller) waits.delete(message.id); });
 });

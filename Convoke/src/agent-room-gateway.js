@@ -182,6 +182,7 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
 
   function revoke(agent) {
     if (agent.wakeConfig?.remote) room.autoWake.forget(agent);
+    if (agent.via?.method === 'remote') delete agent.via;
     delete agent.remote;
   }
 

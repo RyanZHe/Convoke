@@ -6258,6 +6258,8 @@ button.space-member:hover { background: var(--theme-surface-hover); }
 .space-member-text { display: flex; flex-direction: column; min-width: 0; }
 .space-member-name { font-size: var(--text-md); font-weight: 600; color: var(--theme-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .space-member-status { font-size: var(--text-xs); color: var(--theme-text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.space-member-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.space-member-via { flex: none; padding: 0 5px; border-radius: var(--radius-xs); border: 1px solid var(--theme-border); font-size: var(--text-2xs, 11px); font-weight: 600; line-height: 16px; color: var(--theme-text-secondary); }
 .space-member.is-listening .space-member-status { color: var(--theme-success-text); }
 .space-member.is-replying .space-member-status { color: var(--theme-info-text); }
 .space-member.is-away :is(.tm-pfp, .space-monogram) { opacity: .55; }
@@ -6297,6 +6299,7 @@ button.space-member:hover { background: var(--theme-surface-hover); }
 }
 .space-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--theme-border); font-size: var(--text-xs, 12px); color: var(--theme-text-secondary); }
 .space-chip.online::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--theme-success-text); }
+.space-chip.is-pending { color: var(--theme-text-muted); border-style: dashed; }
 .space-app-form { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .space-app-form .dialog-header { margin: 0; gap: 10px; overflow-wrap: anywhere; }
 .space-app-form .dialog-help { font-size: var(--text-sm, 13px); overflow-wrap: anywhere; }
