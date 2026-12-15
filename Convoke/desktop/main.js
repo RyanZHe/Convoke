@@ -679,6 +679,135 @@ Also \(x_i^2\) and \[y = x + 1\].
       while (document.querySelector('[data-room-id="smoke-room"] .nav-team') && Date.now() < deadline + 5000) await frame();
     })()`);
     console.log('Team mode: a teammate joined from an invite, posted under their name, and the host saw it');
+    const reviewRepo = mkdtempSync(path.join(app.getPath('temp'), 'convoke-smoke-ask-worktree-'));
+    execFileSync('git', ['init', '-q', reviewRepo], { windowsHide: true });
+    writeFileSync(path.join(reviewRepo, 'review-source.txt'), 'first line\nsecond line\n');
+    execFileSync('git', ['-C', reviewRepo, 'add', 'review-source.txt'], { windowsHide: true });
+    execFileSync('git', ['-C', reviewRepo, '-c', 'user.name=Convoke', '-c', 'user.email=test@example.com', 'commit', '-qm', 'Base'], { windowsHide: true });
+    await window.webContents.executeJavaScript(`(async () => {
+      const byId = id => document.getElementById(id);
+      const previous = localStorage.getItem('teammates-room');
+      const previousHash = location.hash;
+      location.hash = '#chat';
+      const waitFor = async (read, message) => {
+        const deadline = Date.now() + 15000;
+        let result;
+        while (!(result = await read())) {
+          if (Date.now() > deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return result;
+      };
+      const created = await fetch('/api/conversations', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Worktree source', project: { path: ${JSON.stringify(reviewRepo)}, access: 'auto' } }),
+      });
+      const { room, error } = await created.json();
+      if (!room) throw new Error(error || 'Could not create a worktree source chat');
+      let askWorktreeId;
+      try {
+        (await waitFor(() => document.querySelector('[data-room-id="' + room.id + '"]'), 'Project chat missing')).click();
+        byId('askWorktreeButton').click();
+        await waitFor(() => byId('askWorktreeDialog').open && !byId('chooseAskWorktree').disabled, 'Ask worktree base options did not load');
+        byId('askWorktreeForm').requestSubmit();
+        byId('draft').value = 'Worktree review smoke request';
+        byId('draft').dispatchEvent(new Event('input'));
+        await waitFor(() => !byId('sendButton').disabled, 'Ask model was not ready');
+        byId('composerForm').requestSubmit();
+        await waitFor(async () => {
+          const state = await fetch('/api/state').then(response => response.json());
+          const worktree = state.conversations.find(item => item.askWorkspace);
+          if (worktree) askWorktreeId = worktree.id;
+          return askWorktreeId && state.messages.some(item => item.conversationId === askWorktreeId && item.workspaceChanges);
+        }, 'Ask did not create a worktree and capture its turn');
+        await waitFor(() => byId('projectChip').textContent.startsWith('convoke/ask-'), 'Worktree branch was not shown in the composer');
+        (await waitFor(() => byId('messages').querySelector('.turn-changes-button'), 'Turn changes button missing')).click();
+        await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open');
+        byId('inspectorTabFiles').click();
+        (await waitFor(() => byId('inspectorFiles').querySelector('.workspace-file-item'), 'Workspace files did not load')).click();
+        const lineButtons = await waitFor(() => {
+          const buttons = byId('inspectorFiles').querySelectorAll('.workspace-line-number');
+          return buttons.length === 2 && buttons;
+        }, 'Workspace file text did not load');
+        for (const [index, button] of [...lineButtons].entries()) {
+          button.click();
+          await waitFor(() => byId('reviewDialog').open, 'Line review dialog did not open');
+          byId('reviewInput').value = 'Review note ' + (index + 1);
+          byId('reviewConfirm').click();
+          await waitFor(() => byId('quoteTray').children.length === index + 1, 'Review comment did not join the draft');
+        }
+        byId('composerForm').requestSubmit();
+        await waitFor(async () => {
+          const state = await fetch('/api/state').then(response => response.json());
+          return state.messages.some(item => item.conversationId === askWorktreeId && item.body.includes('Review note 1') && item.body.includes('Review note 2')) &&
+            !state.operations?.some(item => item.conversationId === askWorktreeId);
+        }, 'Review comments were not sent together');
+      } finally {
+        (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
+        for (const id of [room.id, askWorktreeId].filter(Boolean)) await fetch('/api/conversations/' + id, { method: 'DELETE' });
+        if (room.folderId) await fetch('/api/folders/' + room.folderId, { method: 'DELETE' });
+        location.hash = previousHash;
+      }
+    })()`);
+    console.log('Ask worktrees, turn diffs, workspace files, and batched review passed');
+    await window.webContents.executeJavaScript(`(async () => {
+      const byId = id => document.getElementById(id);
+      const previous = localStorage.getItem('teammates-room');
+      const previousHash = location.hash;
+      location.hash = '#chat';
+      const waitFor = async (read, message) => {
+        const deadline = Date.now() + 15000;
+        let result;
+        while (!(result = await read())) {
+          if (Date.now() > deadline) throw new Error(message);
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        return result;
+      };
+      const make = async title => {
+        const response = await fetch('/api/conversations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title }) });
+        const { room, error } = await response.json();
+        if (!room) throw new Error(error || 'Could not create ' + title);
+        return room;
+      };
+      const rooms = [];
+      try {
+        rooms.push(await make('Palette smoke alpha'), await make('Palette smoke later'));
+        const [alpha, later] = rooms;
+        const until = new Date(Date.now() + 3600_000).toISOString();
+        await fetch('/api/conversations/' + later.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snoozedUntil: until }) });
+        await waitFor(() => !byId('snoozedRooms').hidden && byId('snoozedList').querySelector('[data-room-id="' + later.id + '"]') && !byId('roomList').querySelector('[data-room-id="' + later.id + '"]'), 'Snoozed chat did not move to Snoozed');
+        (await waitFor(() => byId('roomList').querySelector('[data-room-id="' + alpha.id + '"]'), 'Chat missing')).click();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+        await waitFor(() => byId('commandPalette').open, 'Ctrl+K did not open the command palette');
+        byId('commandPaletteInput').value = 'smoke later';
+        byId('commandPaletteInput').dispatchEvent(new Event('input'));
+        const first = await waitFor(() => byId('commandPaletteList').querySelector('[aria-selected="true"]'), 'Palette has no selection');
+        if (!first.textContent.includes('Palette smoke later') || !first.textContent.includes('Snoozed')) throw new Error('Palette did not rank the snoozed chat first: ' + first.textContent);
+        byId('commandPaletteInput').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await waitFor(() => !byId('commandPalette').open && byId('roomTitle').textContent === 'Palette smoke later', 'Palette did not open the chat');
+        await fetch('/api/conversations/' + later.id, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ snoozedUntil: null }) });
+        await waitFor(() => byId('roomList').querySelector('[data-room-id="' + later.id + '"]'), 'Unsnoozed chat did not return');
+        const before = byId('roomTitle').textContent;
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+        await waitFor(() => byId('roomTitle').textContent !== before, 'Alt+Down did not move to the next chat');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', ctrlKey: true, shiftKey: true, bubbles: true }));
+        await waitFor(() => byId('commandPalette').open && byId('commandPaletteInput').value === '>', 'Ctrl+Shift+P did not open commands');
+        byId('commandPaletteInput').value = '>pull requests';
+        byId('commandPaletteInput').dispatchEvent(new Event('input'));
+        const command = await waitFor(() => byId('commandPaletteList').querySelector('[aria-selected="true"]'), 'No command result');
+        if (!command.textContent.includes('Open pull requests')) throw new Error('Pull requests command missing: ' + command.textContent);
+        command.click();
+        await waitFor(() => !byId('reviewsPage').hidden && byId('reviewsPageBody').querySelector('.pr-queue-section'), 'Pull requests page did not load');
+      } finally {
+        if (byId('commandPalette').open) byId('commandPalette').close();
+        location.hash = '#chat';
+        (document.querySelector('[data-room-id="' + previous + '"]') || byId('newChat')).click();
+        for (const room of rooms) await fetch('/api/conversations/' + room.id, { method: 'DELETE' });
+        location.hash = previousHash;
+      }
+    })()`);
+    console.log('Command palette, Working and Snoozed sections, chat navigation, and pull request queue passed');
     // Phase 1 Teammates, Today's Brief & Basic Interactive Pfp smoke verification.
     const teammateSmoke = await window.webContents.executeJavaScript(`(async () => {
       const wait = async (test, label) => {

@@ -34,8 +34,12 @@ import { CHAT_RUNTIME_IDS, EFFORT_LEVELS, PROJECT_RUNTIME_IDS, validateCompareEf
 import { selectSynthesisModels, synthesisCandidates, synthesisUnavailable, topProviders } from './synthesis-models.js';
 import { runDiscussion, isPass, ALLOWED_REACTIONS, validateDiscussionSettings, restoreDiscussionRooms, readDiscussionDecision, readNoveltyClaim, appendDiscussionDecision } from './discussion.js';
 import { finalizeActivity } from './activity.js';
-import { projectBase, createCandidate, checkCandidate, checkReviewBranch, candidatePatch, reviewAction, runGh } from './git-review.js';
+import { projectBase, createCandidate, checkCandidate, checkReviewBranch, candidatePatch, reviewAction, runGh, git } from './git-review.js';
+import { createAskWorkspace, inspectAskWorkspace, listWorkspaceFiles, readWorkspaceFile, validateAskWorkspace } from './ask-workspace.js';
+import { captureWorkspace, recentWorkspaceCommits, restoreWorkspace, turnImports, workspaceRevisionDiff } from './turn-changes.js';
 import { createPullRequestReader, rememberPullRequest } from './pull-requests.js';
+import { createPullRequestWatcher } from './pr-watch.js';
+import { createPullRequestQueue } from './pr-queue.js';
 import { nativeWorkspaceTools, projectToolSelection, validateWorkspaceTools, workspaceToolsFor } from './workspace-tools.js';
 import { stripVTControlCharacters } from 'node:util';
 import { createMemoryRetriever } from './conversation-memory.js';
@@ -164,6 +168,10 @@ const CHARACTER_SPRITE_IDS = CHAT_RUNTIME_IDS.filter(id => existsSync(path.join(
 // The bottom terminal drawer: each terminal runs in its own same-origin frame (see TERMINAL_FRAME_CSP).
 allowedAssets.set('/terminal.js', ['terminal.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/terminal-drawer.js', ['terminal-drawer.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/workspace-files.js', ['workspace-files.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/pr-queue.js', ['pr-queue.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/command-palette.js', ['command-palette.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/thread-groups.js', ['thread-groups.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-preview.js', ['project-preview.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-preview-url.js', ['project-preview-url.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/pull-requests.js', ['pull-requests.js', 'text/javascript; charset=utf-8']);
@@ -692,6 +700,7 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     // The folder may have been moved or deleted since it was attached.
     try {
       project = validateProject(room.project);
+      if (room.askWorkspace) await validateAskWorkspace(room);
       if (promptTurn.requestOptions?.reviewTree) {
         const tree = room.worktrees?.find(item => item.id === promptTurn.requestOptions.reviewTree);
         if (!tree) throw new Error('Candidate unavailable.');
@@ -781,12 +790,13 @@ async function executeMode({ store, env, room, mode, runtimeId, model, effort, w
     throw error;
   }
 }
-export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl, runTeammateGitImpl, executeTeammateActionImpl, teammateBrowserDriverImpl, webSocketImpl = globalThis.WebSocket, hostInfo = { mode: 'local', label: 'This computer', alwaysOn: false }, allowedHosts = [], wslImpl = { list: listWslDistros, gitRoot: wslGitRoot } } = {}) {
+export function createApp({ store, env = process.env, fetchImpl = fetch, detectRuntimesImpl = detectRuntimes, discoverChatModelsImpl = discoverChatModels, readPlanUsageImpl = readCodexPlanUsage, readClaudePlanUsageImpl = readClaudePlanUsage, readCursorPlanUsageImpl = readCursorPlanUsage, readAntigravityCliUsageImpl = readAntigravityCliUsage, readOpenCodePlanUsageImpl = readOpenCodePlanUsage, readOpenRouterUsageImpl = readOpenRouterUsage, accessToken, backgroundRuntime, runLocalAgentImpl, runCommandImpl = runShellCommand, readClaudeDefaultModelImpl = readClaudeDefaultModel, readCursorDefaultModelImpl = readCursorDefaultModel, pickFolderImpl, cloneGitProjectImpl = cloneGitProject, repoNameImpl = repoNameForFolder, readGitDiffImpl = readGitDiff, ghImpl = runGh, antigravityImpl, providerHubImpl, providerAdapters, attachmentsRoot, terminalManager, createMobileLanImpl = createMobileLan, tailscaleImpl, desktopAvatars = false, runRemoteImpl, teamInterfacesImpl, runTeammateGitImpl, executeTeammateActionImpl, teammateBrowserDriverImpl, webSocketImpl = globalThis.WebSocket, hostInfo = { mode: 'local', label: 'This computer', alwaysOn: false }, allowedHosts = [], wslImpl = { list: listWslDistros, gitRoot: wslGitRoot }, pullRequestWatchMs = 60_000 } = {}) {
   // Which machine runs this runtime (the desktop's own, or `convoke serve`), shown in the app.
   const runtimeHost = { mode: hostInfo.mode === 'headless' ? 'headless' : 'local', label: String(hostInfo.label || 'This computer').slice(0, 40), alwaysOn: Boolean(hostInfo.alwaysOn) };
   // Host names besides loopback that requests may use, such as a `tailscale serve` name. Requests still need the token.
   const extraHosts = new Set(allowedHosts.map(name => String(name).toLowerCase()));
   const pullRequests = createPullRequestReader(ghImpl);
+  const pullRequestQueue = createPullRequestQueue({ gh: ghImpl, reader: pullRequests, conversations: () => storage.data.conversations });
   const pullRequestBadge = createPullRequestBadges(ghImpl);
   const recallMemory = createMemoryRetriever({ env, fetchImpl });
   const storage = store || new Store(env.DATA_FILE || path.join(__dirname, '..', '.local', 'state.json'));
@@ -855,6 +865,22 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   // Discovery scans run as independent sessions with no tools; only the owner's routes start them.
   const discovery = createDiscoveryRunner({ store: storage, run: trackedRun, detectRuntimes: detectRuntimesImpl, env, onStateChange: () => pushState() });
   const reviewLocks = new Set();
+  const recordingTurns = new Map();
+  const checkpointObjects = room => path.join(projectsRoot(env, storage.filename), 'turn-objects', room.id);
+  const askDevTerminals = new Map();
+  function stopAskDev(room) {
+    const id = askDevTerminals.get(room.id);
+    if (id) terminals.close(id);
+    askDevTerminals.delete(room.id);
+  }
+  async function runAskScript(room, phase, signal) {
+    const tree = await validateAskWorkspace(room);
+    if (!canEditProject(room.project) || !tree.enabledScripts || !tree.scripts[phase]) throw new Error('This repository action is unavailable.');
+    const envForCommand = Object.fromEntries(Object.entries(env).filter(([key]) => !/^CONVOKE_|^ELECTRON_RUN_AS_NODE$/i.test(key)));
+    const result = await runCommandImpl(tree.scripts[phase], { cwd: tree.path, env: envForCommand, signal, timeoutMs: 5 * 60_000 });
+    const output = [result.stdout, result.stderr].filter(Boolean).join('\n').slice(-16000);
+    return { status: result.aborted ? 'Stopped' : result.timedOut ? 'Timed out' : result.code === 0 ? 'Passed' : 'Failed', output };
+  }
   const candidateVerifications = new Map();
   const verificationControllers = new Set();
   const runningRooms = new Set();
@@ -1068,6 +1094,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   // the mode and agents; models and thinking levels follow the room's previous turns.
   function mobileRequestOptions(room, runtimes, { mode = 'ask', runtimeId, compareRuntimeIds } = {}) {
     if (!MOBILE_MODES.includes(mode)) throw mobileFailure(400, 'Choose Ask, Compare, or Synthesize.');
+    if (room?.askWorkspace && mode !== 'ask') throw mobileFailure(409, 'This conversation uses Ask in its own worktree.');
     if (room?.isolatedAgent && mode !== 'ask') throw mobileFailure(409, 'This isolated agent chat uses Ask in its own worktree.');
     const agents = mobileAgents(runtimes, { full: true });
     const previous = room && storage.data.messages.findLast(message => message.conversationId === room.id && message.senderId === 'you' && message.requestOptions)?.requestOptions;
@@ -1647,6 +1674,38 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (syncTaskOnTurnStart(storage.data, room.id)) storage.save();
     pushState();
     let featureOutcome = {};
+    const folder = mode === 'ask' && !requestOptions.worktrees && !turn.researchId && !turn.featureRun
+      ? (requestOptions.reviewTree ? room.worktrees?.find(tree => tree.id === requestOptions.reviewTree)?.path : room.project?.path)
+      : null;
+    const recordings = folder && (recordingTurns.get(folder) || new Set());
+    const recording = recordings && { overlap: Boolean(recordings.size) };
+    if (recordings) {
+      for (const other of recordings) other.overlap = true;
+      recordings.add(recording);
+      recordingTurns.set(folder, recordings);
+    }
+    const runWithChanges = async run => {
+      let before;
+      if (recording && !recording.overlap && !parseWslPath(folder) && existsSync(path.join(folder, '.git'))) {
+        try {
+          const root = await gitWorkTreeRoot(folder);
+          if (root && !path.relative(root, folder)) before = await captureWorkspace(folder, checkpointObjects(room));
+        } catch { /* A snapshot failure does not prevent the requested run. */ }
+      }
+      try { return await run(); }
+      finally {
+        if (before && !recording.overlap) {
+          try {
+            const after = await captureWorkspace(folder, checkpointObjects(room));
+            const imports = await turnImports(folder, before, after);
+            if (!recording.overlap) {
+              turn.workspaceChanges = { folder, before, after, imports, changed: before.workTree !== after.workTree };
+              storage.save();
+            }
+          } catch { /* An incomplete snapshot is never advertised as a turn diff. */ }
+        }
+      }
+    };
     const refreshTitle = async () => {
       if (turn.goalId || turn.researchId || !room.autoTitle || regeneration || synthesisRetry || synthesizeCompare) return;
       try {
@@ -1666,11 +1725,20 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       }
     };
     try {
-      await executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns: featureExecution,
+      if (room.askWorkspace?.setupStatus === 'pending') {
+        const setup = await runAskScript(room, 'setup', controller.signal);
+        room.askWorkspace.setupStatus = setup.status;
+        room.askWorkspace.lastAction = { phase: 'setup', ...setup };
+        storage.save();
+        pushState();
+        if (setup.status !== 'Passed') throw new Error('Worktree setup ' + setup.status.toLowerCase() + '. Open Workspace to see its output and retry setup.');
+      }
+      if (room.askWorkspace?.setupStatus && room.askWorkspace.setupStatus !== 'Passed') throw new Error('Retry setup or disable repository actions in Workspace before running this turn.');
+      await runWithChanges(() => executeMode({ store: storage, env, room, mode, runtimeId, model: multiAgent ? '' : model, effort: multiAgent ? '' : effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, detectRuntimesImpl, discoverModels, runLocalAgent: trackedRun, runCommandImpl, signal: controller.signal, turnId: turn.id, operation, approvals, regeneration, synthesisRetry, synthesizeCompare, openSubagents, openTodoMcp, openFeatureMcp, recallMemory, featureTurns: featureExecution,
         onOperationsChange: immediate => immediate ? pushOperationsNow() : scheduleOperationsPush(),
         onStateChange: pushState,
         avatarExpressions: desktopAvatars && avatars.settings().enabled && avatars.settings().expressions, avatarCharacterIds: characterArt,
-        onAgentDone: (agentId, outcome, expression) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id, ...(expression ? { expression } : {}) }; } });
+        onAgentDone: (agentId, outcome, expression) => { avatarOutcomes[agentId] = { seq: ++avatarOutcomeSeq, outcome, conversationId: room.id, ...(expression ? { expression } : {}) }; } }));
       if (regeneration) {
         controller.signal.throwIfAborted();
         if (!storage.data.messages.some(message => message.replyToId === turn.id)) {
@@ -1701,6 +1769,10 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       pushState();
       if (res) return respond(res, 424, { error: err.message, state: publicState() });
     } finally {
+      if (recordings) {
+        recordings.delete(recording);
+        if (!recordings.size) recordingTurns.delete(folder);
+      }
       runningRooms.delete(room.id);
       runControllers.delete(room.id);
       operations.delete(room.id);
@@ -1715,6 +1787,42 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   }
   function canRunScheduledTask(room) {
     return !runningRooms.has(room.id) && !reviewLocks.has(room.project?.path);
+  }
+
+  // Watched pull requests wake the conversation's agent, in the PR's checkout, when checks fail or reviewers respond.
+  const pullRequestWatcher = createPullRequestWatcher({
+    reader: pullRequests, gh: ghImpl,
+    rooms: () => storage.data.conversations,
+    canRun: room => !closing && !room.archivedAt && canRunScheduledTask(room),
+    intervalMs: pullRequestWatchMs,
+    wake(room, link, body) {
+      const runtimeId = link.watch.runtimeId;
+      const previous = storage.data.messages.findLast(message => message.conversationId === room.id && message.senderId === 'you' && message.requestOptions?.mode === 'ask' && message.requestOptions.runtimeId === runtimeId)?.requestOptions;
+      const requestOptions = {
+        mode: 'ask', runtimeId, model: previous?.model || '', effort: previous?.effort || '', webSearch: false,
+        reviewPullRequest: link.id, ...(link.candidateId ? { reviewTree: link.candidateId } : {}),
+        ...(!link.candidateId && room.isolatedAgent ? { worktrees: true, isolated: true } : {}),
+      };
+      const turn = addMessage(storage.data, room.id, 'you', body, 'message', { mode: 'ask', requestOptions, pullRequestWatch: link.id });
+      storage.save();
+      pushState();
+      void runTurn({ room, turn, body, requestOptions });
+    },
+    notice(room, text) { saveReply(storage, room.id, 'system', text, 'info', { pullRequestWatch: true }); },
+    save() { storage.save(); pushState(); },
+  });
+
+  // Snoozed conversations come back on their own when the time passes.
+  function wakeSnoozed(time = Date.now()) {
+    let changed = false;
+    for (const room of storage.data.conversations) {
+      if (room.snoozedUntil && !(Date.parse(room.snoozedUntil) > time)) {
+        delete room.snoozedUntil;
+        delete room.snoozedAt;
+        changed = true;
+      }
+    }
+    if (changed) { storage.save(); pushState(); }
   }
 
   function startScheduledTask(room, schedule) {
@@ -2010,6 +2118,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         const project = conversation.project;
         if (!project?.path) throw new Error('Attach a Git project folder to open a terminal.');
+        if (conversation.askWorkspace) await validateAskWorkspace(conversation);
         if (projectPath && projectPath !== project.path) throw new Error('The attached project changed. Reopen the terminal from the current project.');
         // A folder inside WSL opens a Linux shell in its distro, optionally starting a Linux CLI agent there.
         const wsl = parseWslPath(project.path);
@@ -2053,6 +2162,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         const current = getRoom(storage, conversation.id);
         if (current.archivedAt || current.project?.path !== project.path) throw new Error('The project conversation changed. Reopen the terminal from the current project.');
+        if (reviewLocks.has(project.path)) throw new Error('Wait for the current workspace operation to finish before opening a terminal.');
         return respond(res, 200, { terminal: terminals.create({ conversationId: conversation.id, cwd: path.resolve(root), cols, rows }) });
       }
       const terminalMatch = pathname.match(/^\/api\/terminals\/([\w-]+)(?:\/(stream|input|resize))?$/);
@@ -3232,15 +3342,29 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         return respond(res, 200, { state: getState() });
       }
       if (req.method === 'POST' && pathname === '/api/conversations') {
-        const { title, autoTitle = false, folderId = null, project = null, discussion } = await readBody(req);
+        const { title, autoTitle = false, folderId = null, project = null, discussion, askWorktree } = await readBody(req);
         if (autoTitle !== undefined && typeof autoTitle !== 'boolean') throw new Error('autoTitle must be true or false');
         if (folderId !== null && folderId !== undefined && typeof folderId !== 'string') throw new Error('folderId must be a folder id or null');
         const attachedProject = validateProject(project);
         const discussionSettings = discussion === undefined ? null : validateDiscussionSettings(discussion);
+        if (askWorktree !== undefined && (discussionSettings || !attachedProject || parseWslPath(attachedProject.path))) throw new Error('Choose a local Git repository for an Ask worktree.');
         if (discussionSettings?.worktrees && !attachedProject) throw new Error('Attach a Git repository to use worktrees.');
         const repoName = attachedProject && !folderId ? await repoNameImpl(attachedProject.path).catch(() => null) : null;
-        const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle), folderId });
-        if (attachedProject) room.project = attachedProject;
+        if (typeof title !== 'string' || !title.trim() || title.trim().length > 80) throw new Error('Provide a title (max 80 characters)');
+        if (folderId && !storage.data.folders.some(folder => folder.id === folderId)) throw new Error('Folder not found');
+        const workspace = askWorktree === undefined ? null : await createAskWorkspace(path.join(projectsRoot(env, storage.filename), 'worktrees'), attachedProject, askWorktree, { gh: ghImpl });
+        const room = newConversation(storage.data, title, { autoTitle: Boolean(autoTitle), folderId: storage.data.folders.some(folder => folder.id === folderId) ? folderId : null });
+        if (workspace) {
+          room.askWorkspace = workspace;
+          room.project = { ...attachedProject, path: workspace.path };
+          // A worktree started from a pull request stays linked to it, so PRs, Watch and Merge work right away.
+          if (workspace.pullRequest) {
+            const pr = workspace.pullRequest;
+            rememberPullRequest(room, { url: pr.url, branch: workspace.branch, head: pr.headRef, pushUrl: pr.pushUrl }, room.project.path, null);
+            room.title = ('PR #' + pr.number + (pr.title ? ': ' + pr.title : '')).slice(0, 80);
+            delete room.autoTitle;
+          }
+        } else if (attachedProject) room.project = attachedProject;
         if (discussionSettings) room.discussion = discussionSettings;
         if (repoName) fileUnderRepoFolder(storage.data, room, repoName);
         storage.save();
@@ -3257,23 +3381,50 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           const hasArchived = payload && Object.hasOwn(payload, 'archived');
           const hasPinned = payload && Object.hasOwn(payload, 'pinned');
           const hasFolder = payload && Object.hasOwn(payload, 'folderId');
-          if (!hasTitle && !hasArchived && !hasPinned && !hasFolder) return respond(res, 400, { error: 'Provide a title, archived status, pinned status, or folderId' });
+          const hasSnooze = payload && Object.hasOwn(payload, 'snoozedUntil');
+          if (!hasTitle && !hasArchived && !hasPinned && !hasFolder && !hasSnooze) return respond(res, 400, { error: 'Provide a title, archived status, pinned status, snooze time, or folderId' });
+          const snoozeTime = hasSnooze && payload.snoozedUntil !== null ? Date.parse(payload.snoozedUntil) : null;
+          if (hasSnooze && payload.snoozedUntil !== null && (typeof payload.snoozedUntil !== 'string' || !Number.isFinite(snoozeTime) || snoozeTime <= Date.now() || snoozeTime > Date.now() + 366 * 86400_000)) return respond(res, 400, { error: 'Snooze until a time within the next year' });
           if (hasTitle && (typeof payload.title !== 'string' || !payload.title.trim() || payload.title.trim().length > 80)) return respond(res, 400, { error: 'Provide a title (max 80 characters)' });
           if (hasArchived && typeof payload.archived !== 'boolean') return respond(res, 400, { error: 'Archived must be true or false' });
           if (hasPinned && typeof payload.pinned !== 'boolean') return respond(res, 400, { error: 'Pinned must be true or false' });
           if (hasFolder && payload.folderId !== null && typeof payload.folderId !== 'string') return respond(res, 400, { error: 'folderId must be a folder id or null' });
           if (hasArchived && runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before archiving this conversation.' });
+          if (hasArchived) {
+            if (payload.archived && room.askWorkspace && !room.archivedAt) {
+              const key = room.project.path;
+              if (reviewLocks.has(key)) return respond(res, 409, { error: 'Wait for the workspace operation to finish before archiving.' });
+              reviewLocks.add(key);
+              try {
+                stopAskDev(room);
+                if (room.askWorkspace.enabledScripts && room.askWorkspace.scripts.cleanup && canEditProject(room.project)) {
+                  const result = await runAskScript(room, 'cleanup', AbortSignal.timeout(5 * 60_000));
+                  room.askWorkspace.lastAction = { phase: 'cleanup', ...result };
+                  storage.save();
+                  if (result.status !== 'Passed') {
+                    pushState();
+                    return respond(res, 409, { error: 'Worktree cleanup ' + result.status.toLowerCase() + '. See Workspace for the output.' });
+                  }
+                }
+              } finally { reviewLocks.delete(key); }
+            }
+            room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null;
+            wakeGoal(room);
+          }
           if (hasTitle) {
             room.title = payload.title.trim();
             // A manual rename stops future automatic title updates.
             delete room.autoTitle;
           }
-          if (hasArchived) { room.archivedAt = payload.archived ? room.archivedAt || new Date().toISOString() : null; wakeGoal(room); }
           if (hasPinned) {
             if (payload.pinned) room.pinnedAt = room.pinnedAt || new Date().toISOString();
             else delete room.pinnedAt;
           }
           if (hasFolder) setConversationFolder(storage.data, room, payload.folderId);
+          if (hasSnooze) {
+            if (snoozeTime) Object.assign(room, { snoozedUntil: new Date(snoozeTime).toISOString(), snoozedAt: new Date().toISOString() });
+            else { delete room.snoozedUntil; delete room.snoozedAt; }
+          }
         } else {
           if (runningRooms.has(room.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before deleting this conversation.' });
           if (reviewLocks.has(room.project?.path)) return respond(res, 409, { error: 'Wait for the current Git action to finish before deleting this conversation.' });
@@ -3654,6 +3805,56 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const multi = !found.root && found.repos.length > 0;
         return respond(res, 200, { repo: false, multi, ...(multi ? { repoCount: found.repos.length } : {}) });
       }
+      if (req.method === 'POST' && pathname === '/api/project/ask-worktree') {
+        const { project, ref, pullRequest } = await readBody(req);
+        const validated = validateProject(project);
+        if (!canEditProject(validated) || parseWslPath(validated.path)) throw new Error('Attach a local Git repository with edit access.');
+        if (pullRequest !== undefined && typeof pullRequest !== 'string') throw new Error('Enter a pull request number or its GitHub URL.');
+        return respond(res, 200, await inspectAskWorkspace(validated, ref, { pullRequest, gh: ghImpl }));
+      }
+      const askAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/workspace-actions$/);
+      if (req.method === 'POST' && askAction) {
+        const room = getRoom(storage, askAction[1]);
+        const { action } = await readBody(req);
+        const key = room.project?.path;
+        if (!room.askWorkspace || room.archivedAt || !canEditProject(room.project)) throw new Error('Open an active Ask worktree with edit access.');
+        if (action === 'stop-dev') {
+          stopAskDev(room);
+          return respond(res, 200, {});
+        }
+        if (!['setup', 'test', 'dev', 'cleanup', 'disable'].includes(action)) throw new Error('Choose a repository action.');
+        if (runningRooms.has(room.id) || reviewLocks.has(key)) throw new Error('Wait for the current workspace operation to finish.');
+        reviewLocks.add(key);
+        const controller = new AbortController();
+        verificationControllers.add(controller);
+        try {
+          const tree = action === 'disable' ? room.askWorkspace : await validateAskWorkspace(room);
+          if (action === 'disable') {
+            tree.enabledScripts = false;
+            delete tree.setupStatus;
+            stopAskDev(room);
+          } else if (tree.enabledScripts && tree.scripts[action]) {
+            if (action === 'dev') {
+              stopAskDev(room);
+              const launch = process.platform === 'win32'
+                ? { file: 'powershell.exe', args: ['-NoProfile', '-Command', tree.scripts.dev] }
+                : { file: '/bin/sh', args: ['-c', tree.scripts.dev] };
+              const terminal = terminals.create({ conversationId: room.id, cwd: tree.path, launch: { ...launch, title: 'Dev server' } });
+              askDevTerminals.set(room.id, terminal.id);
+              return respond(res, 200, { terminal });
+            }
+            const result = await runAskScript(room, action, controller.signal);
+            if (action === 'setup') tree.setupStatus = result.status;
+            tree.lastAction = { phase: action, ...result };
+          } else throw new Error('This repository action is unavailable.');
+          storage.save();
+          pushState();
+          return respond(res, 200, { action: tree.lastAction });
+        } finally {
+          verificationControllers.delete(controller);
+          reviewLocks.delete(key);
+        }
+      }
       // Autoresearch sessions: isolated Git worktree + .auto/ ledger + deterministic keep/revert loop.
       const researchMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/research(?:\/(control|finalize|commit))?$/);
       if (researchMatch) {
@@ -3717,6 +3918,38 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         }
         return respond(res, 404, { error: 'Not found' });
       }
+      if (req.method === 'GET' && pathname === '/api/pull-request-queue') {
+        return respond(res, 200, await pullRequestQueue.load({ fresh: url.searchParams.get('refresh') === '1' }));
+      }
+      const pullRequestAction = pathname.match(/^\/api\/conversations\/([\w-]+)\/pull-requests\/([\w-]+)\/(watch|merge|ready)$/);
+      if (pullRequestAction && req.method === 'POST') {
+        const [, conversationId, linkId, action] = pullRequestAction;
+        const room = getRoom(storage, conversationId);
+        const link = room.pullRequests?.find(item => item.id === linkId);
+        if (!link) return respond(res, 404, { error: 'Pull request not linked to this conversation.' });
+        const payload = await readBody(req) || {};
+        if (action === 'watch') {
+          if (payload.enabled === false) {
+            pullRequestWatcher.stop(link);
+            pushState();
+            return respond(res, 200, { watch: link.watch || null });
+          }
+          if (room.archivedAt) throw new Error('Restore this conversation before watching its pull request.');
+          if (link.projectPath !== room.project?.path) throw new Error('Attach the original project to watch this pull request.');
+          const watch = await pullRequestWatcher.start(room, link, { runtimeId: payload.runtimeId });
+          pushState();
+          return respond(res, 200, { watch });
+        }
+        if (room.archivedAt) throw new Error('Restore this conversation before changing its pull request.');
+        const result = action === 'merge' ? await pullRequests.merge(link, payload) : await pullRequests.ready(link);
+        if (action === 'merge' && link.watch?.enabled) {
+          Object.assign(link.watch, { enabled: false, status: 'done', note: 'Merged' });
+          storage.save();
+        }
+        if (action === 'merge') saveReply(storage, room.id, 'system', `Merged pull request #${result.number} (${payload.method}).${result.branchDeleted ? ' Deleted its branch on GitHub.' : ''}`, 'info');
+        pushState();
+        return respond(res, 200, result);
+      }
       const pullRequestMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/pull-requests\/([\w-]+)(\/log)?$/);
       if (pullRequestMatch) {
         const [, conversationId, linkId, log] = pullRequestMatch;
@@ -3778,6 +4011,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (['GET', 'POST'].includes(req.method) && diffMatch) {
         const conversation = getRoom(storage, diffMatch[1]);
         if (!conversation.project?.path) return respond(res, 200, { repo: false, project: false });
+        if (conversation.askWorkspace) await validateAskWorkspace(conversation);
         const id = url.searchParams.get('candidate');
         const candidates = (conversation.worktrees || []).filter(tree => tree.source === conversation.project.path);
         const tree = candidates.find(item => item.id === id);
@@ -3794,6 +4028,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             let pullRequest;
             const message = await reviewAction(conversation.project, tree, body, {
               ghImpl,
+              pullRequest: !tree ? conversation.askWorkspace?.pullRequest || null : null,
               onPullRequest: result => {
                 pullRequest = rememberPullRequest(getRoom(storage, conversation.id), result, key, tree?.id);
                 storage.save();
@@ -3827,7 +4062,46 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           });
           if (multiResult.repo) result = multiResult;
         }
-        return respond(res, 200, { project: true, candidates, ...result, ...(tree ? { patch: await candidatePatch(tree) } : {}) });
+        const source = url.searchParams.get('source') || 'working';
+        const folder = result.root;
+        const revisionId = url.searchParams.get('revision');
+        const savedTurns = folder && !parseWslPath(folder) ? storage.data.messages.filter(message =>
+          message.conversationId === conversation.id && message.workspaceChanges?.folder && !path.relative(message.workspaceChanges.folder, folder)) : [];
+        let commits = [];
+        let branchBase = null;
+        if (result.repo && folder && url.searchParams.has('source') && !parseWslPath(folder)) {
+          commits = await recentWorkspaceCommits(folder);
+          const worktree = tree || conversation.askWorkspace;
+          for (const ref of worktree ? [worktree.baseRef, worktree.base] : ['@{upstream}', 'refs/remotes/origin/HEAD', 'refs/heads/main', 'refs/heads/master']) {
+            if (!ref || ref === 'HEAD') continue;
+            branchBase = await git(folder, ['rev-parse', '--verify', ref + '^{commit}']).catch(() => null);
+            if (branchBase) break;
+          }
+          if (source !== 'working') {
+            const turn = savedTurns.find(message => message.id === revisionId)?.workspaceChanges;
+            const commit = commits.find(item => item.id === revisionId)?.id;
+            Object.assign(result, await workspaceRevisionDiff(folder, source, { turn, commit, base: branchBase, objects: checkpointObjects(conversation) }));
+          }
+        }
+        return respond(res, 200, { project: true, candidates, ...result, source, commits, branchBase,
+          turns: savedTurns.map(message => ({ id: message.id, label: message.body.slice(0, 100), changed: message.workspaceChanges.changed })),
+          ...(tree ? { patch: await candidatePatch(tree) } : {}) });
+      }
+      const filesMatch = pathname.match(/^\/api\/conversations\/([\w-]+)\/workspace-files$/);
+      if (req.method === 'GET' && filesMatch) {
+        const room = getRoom(storage, filesMatch[1]);
+        if (room.askWorkspace) await validateAskWorkspace(room);
+        const project = validateProject(room.project);
+        if (!project || parseWslPath(project.path)) throw new Error('Attach a local repository to browse its files.');
+        const candidateId = url.searchParams.get('candidate');
+        const candidate = room.worktrees?.find(item => item.id === candidateId && item.source === project.path);
+        if (candidateId && !candidate) throw new Error('Candidate unavailable.');
+        if (candidate) await checkCandidate(candidate, project);
+        const folder = candidate?.path || project.path;
+        const root = await gitWorkTreeRoot(folder);
+        if (!root || path.relative(root, folder)) throw new Error('Attach the repository root to browse its workspace files.');
+        const file = url.searchParams.get('file');
+        return respond(res, 200, file === null ? await listWorkspaceFiles(root) : await readWorkspaceFile(root, file));
       }
       if (pathname === '/api/settings/workspace-tools' && ['GET', 'PUT'].includes(req.method)) {
         if (req.method === 'PUT') {
@@ -4087,6 +4361,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
             delete conversation.remote;
             for (const terminal of terminals.list(conversation.id)) if (terminal.machine) terminals.close(terminal.id);
           } else {
+            if (conversation.askWorkspace) throw new Error('Start a new conversation to use a remote workspace.');
             const machine = findMachine(remote?.machineId);
             if (!machine) throw new Error('Choose a remote machine from Settings.');
             const requested = validateRemotePath(remote.path);
@@ -4120,6 +4395,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (runningRooms.has(conversation.id)) return respond(res, 409, { error: 'Wait for the running reply to finish before changing the project folder.' });
         if (reviewLocks.has(conversation.project?.path)) return respond(res, 409, { error: 'Wait for the current Git action to finish before changing the project folder.' });
         const validated = validateProject(project === undefined ? null : project);
+        if (conversation.askWorkspace && validated?.path !== conversation.askWorkspace.path) throw new Error('Start a new conversation to use a different workspace.');
         if (!validated && conversation.discussion?.worktrees) conversation.discussion.worktrees = false;
         if (validated) conversation.project = validated; else delete conversation.project;
         if (validated && conversation.remote) {
@@ -4263,6 +4539,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const files = attachments.length ? { attachments } : {};
         if (room.archivedAt) return respond(res, 409, { error: 'Restore this conversation before sending a message.' });
         if (!VALID_MODES.has(mode)) throw new Error('Invalid execution mode');
+        if (room.askWorkspace && mode !== 'ask') throw new Error('This conversation uses Ask in its own worktree.');
         if (pinSynthesis != null && (pinSynthesis !== true || mode !== 'fusion' || runtimeId === 'auto')) throw new Error('Choose a specific agent to pin for synthesis.');
         if (templateSkills != null && (!Array.isArray(templateSkills) || templateSkills.length > 32 || templateSkills.some(id => typeof id !== 'string' || (!retryPrompt && !storage.data.workspaceTools?.some(item => item.kind === 'skill' && item.id === id))))) throw new Error('Choose valid workspace skills.');
         if (typeof runtimeId !== 'string' || !['auto', ...CHAT_RUNTIME_IDS].includes(runtimeId)) throw new Error('Invalid local chat agent');
@@ -4411,7 +4688,30 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         if (retryPrompt) {
           // A response change invalidates provider memory built from the previous transcript.
           runningRooms.add(room.id);
-          try { await providers.reset(room.id); } finally { runningRooms.delete(room.id); }
+          let rewindKey;
+          try {
+            if (editingPrompt && payload.restoreFiles === true) {
+              const changes = retryPrompt.workspaceChanges;
+              const tree = await validateAskWorkspace(room);
+              if (!canEditProject(room.project) || changes?.folder !== tree.path || !changes.before?.indexTree) throw new Error('This prompt has no workspace checkpoint to restore.');
+              const inWorktree = folder => {
+                if (!folder) return false;
+                const relative = path.relative(tree.path, folder);
+                return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+              };
+              const sameWorkspace = storage.data.conversations.some(other => other !== room && inWorktree(other.project?.path));
+              const openTerminal = storage.data.conversations.some(other => terminals.list(other.id).some(item => !item.exited && !item.machine && inWorktree(item.cwd)));
+              if (sameWorkspace || openTerminal) throw new Error('Close worktree terminals and any other conversation using this folder before restoring files.');
+              if (reviewLocks.has(tree.path)) throw new Error('Wait for the workspace operation to finish before restoring files.');
+              rewindKey = tree.path;
+              reviewLocks.add(rewindKey);
+              await providers.reset(room.id);
+              await restoreWorkspace(tree.path, checkpointObjects(room), changes.before);
+            } else await providers.reset(room.id);
+          } finally {
+            if (rewindKey) reviewLocks.delete(rewindKey);
+            runningRooms.delete(room.id);
+          }
           const history = storage.data.messages.filter(message => message.conversationId === room.id);
           const original = history.find(message => message.id === (retryPrompt.responseVersionOf || retryPrompt.id));
           if (editingPrompt) {
@@ -4490,6 +4790,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       teammateRunner.dispatchDue(Date.now());
       channels.dispatchDue(Date.now());
       void teammateTriggers.poll(Date.now());
+      wakeSnoozed();
+      if (pullRequestWatchMs > 0) void pullRequestWatcher.poll();
     }, 1000);
     scheduleTimer.unref();
   });
@@ -4512,6 +4814,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
   server.teammateRunner = teammateRunner;
   server.teammateTriggers = teammateTriggers;
   server.teammateBrowser = teammateBrowser;
+  server.pullRequestWatcher = pullRequestWatcher;
   server.channels = channels;
   server.cancelRuns = () => { channels.stop(); teammateTriggers.close(); teammateRunner.close(); featureExecution.close(); terminals.closeAll(); stopGoalTimers(); clearInterval(scheduleTimer); closeSseClients(); clearAllUndo(); for (const controller of [...runControllers.values(), ...verificationControllers]) controller.abort(); subagentBroker.close(); roomGateway.close(); agentRoom.close(); todoBroker.close(); featureBroker.close(); discovery.close(); for (const setup of Object.values(accountSetups)) setup.controller?.abort(); return Promise.all([mobile.stop(), team.stop({ forget: false }), providers.close()]); };
   server.once('close', () => roomGateway.close());

@@ -58,7 +58,7 @@ export function installProjectPreview({ panel, child, candidateLabel, openTermin
     const preview = room && projectState(room);
     const candidates = room && (room.worktrees || []).filter(tree => tree.source === room.project.path);
     const targets = room && new Map([
-      ['', 'Attached project'],
+      ['', room.askWorkspace?.branch || 'Attached project'],
       ...candidates.map(tree => [tree.id, candidateLabel(tree)]),
     ]);
     if (preview) {

@@ -117,12 +117,14 @@ export function branchConversation(data, source, messages, title) {
   for (const key of ['project', 'compareSettings', 'discussion']) {
     if (source[key]) branch[key] = structuredClone(source[key]);
   }
+  if (source.askWorkspace) branch.project = { path: source.askWorkspace.source, access: 'read' };
   if (source.folderId) branch.folderId = source.folderId;
   if (source.repoFolder) branch.repoFolder = true;
   branch.branchedFromId = source.id;
   const ids = new Map(messages.map(message => [message.id, randomUUID()]));
   for (const message of messages) {
     const copy = { ...structuredClone(message), id: ids.get(message.id), conversationId: branch.id };
+    delete copy.workspaceChanges;
     for (const key of ['replyToId', 'comparisonId', 'retryOfId', 'replyToMessageId', 'responseVersionOf', 'responseVersionId']) {
       if (copy[key]) { if (ids.has(copy[key])) copy[key] = ids.get(copy[key]); else delete copy[key]; }
     }

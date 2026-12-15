@@ -23,6 +23,7 @@ export const ATTENTION_PRIORITY = Object.freeze({
   goal_paused: 74,
   feature_paused: 72,
   discuss_paused: 70,
+  pr_watch_paused: 68,
   worktrees_ready: 60,
   team_message: 58,
   goal_complete: 55,
@@ -42,6 +43,7 @@ export const ATTENTION_FILTER_GROUP = Object.freeze({
   goal_budget: 'issue',
   goal_paused: 'issue',
   discuss_paused: 'issue',
+  pr_watch_paused: 'issue',
   worktrees_ready: 'finished',
   team_message: 'finished',
   goal_complete: 'finished',
@@ -112,7 +114,7 @@ function toMap(entries) {
   return new Map(Object.entries(entries));
 }
 
-const ATTENTION_KEY = /^(?:error|goal|discuss_paused|worktrees|reminder|finished|terminal):[^\s]{1,400}$/;
+const ATTENTION_KEY = /^(?:error|goal|discuss_paused|pr_watch|worktrees|reminder|finished|terminal):[^\s]{1,400}$/;
 const ATTENTION_ROOM = /^[\w-]{1,80}$/;
 const FINISHED_MODES = new Set(['ask', 'compare', 'fusion', 'discuss']);
 
@@ -321,6 +323,23 @@ export function deriveAttentionItems({ state, dismissedKeys = null, finishedRoom
         });
         hasHigherSignal = true;
       }
+    }
+
+    // 2b'. A watched pull request stopped waking the agent and needs you.
+    for (const link of room.pullRequests || []) {
+      const watch = link.watch;
+      if (!watch?.enabled || watch.status !== 'paused') continue;
+      const key = `pr_watch:${room.id}:${link.id}:${watch.lastWakeAt || watch.startedAt || 'w'}`;
+      if (dismissed.has(key)) continue;
+      const number = String(link.url || '').split('/').filter(Boolean).at(-1) || '';
+      items.push({
+        key, kind: 'pr_watch_paused', group: 'issue', priority: ATTENTION_PRIORITY.pr_watch_paused, urgency: 'warning',
+        conversationId: room.id, roomTitle: room.title || 'Chat', agentName: 'Pull request', runtimeId: null,
+        label: 'PR watch paused', summary: `Pull request #${number} needs you`,
+        detail: clip(watch.note || 'Review the pull request, then resume watching.', 140),
+        timestamp: timestampOf(watch.lastWakeAt || watch.lastCheckedAt, latestTs), dismissible: true,
+      });
+      hasHigherSignal = true;
     }
 
     // 2c. Paused Discuss room (hit the 8-message agent pause limit).
@@ -606,7 +625,7 @@ export function detectCompletedRuns(prevOperations = [], nextState = null, now =
 export function notificationCategoryFor(kind) {
   if (kind === 'approval' || kind === 'terminal_blocked' || kind === 'feature_question') return 'approvals';
   if (kind === 'error') return 'errors';
-  if (['discuss_paused', 'goal_blocked', 'goal_budget', 'goal_paused', 'feature_blocked', 'feature_paused'].includes(kind)) return 'paused';
+  if (['discuss_paused', 'pr_watch_paused', 'goal_blocked', 'goal_budget', 'goal_paused', 'feature_blocked', 'feature_paused'].includes(kind)) return 'paused';
   return 'finished';
 }
 

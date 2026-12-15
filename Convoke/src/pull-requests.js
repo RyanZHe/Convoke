@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 
 const MAX_FEEDBACK = 12000;
-const FAILED = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE', 'ERROR']);
+export const FAILED_CHECK_STATES = new Set(['FAILURE', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE', 'ERROR']);
+const FAILED = FAILED_CHECK_STATES;
+export const PENDING_CHECK_STATES = new Set(['PENDING', 'QUEUED', 'IN_PROGRESS', 'EXPECTED', 'WAITING', 'REQUESTED']);
+export const MERGE_METHODS = ['squash', 'merge', 'rebase'];
 
 export function pullRequestLocation(value) {
   const url = typeof value === 'string' && URL.parse(value);
@@ -12,11 +15,11 @@ export function pullRequestLocation(value) {
   return { url, repository: url.host + '/' + owner + '/' + repo, apiBase: 'repos/' + owner + '/' + repo, number };
 }
 
-export function rememberPullRequest(room, { url, branch, head }, projectPath, candidateId = null) {
+export function rememberPullRequest(room, { url, branch, head, pushUrl }, projectPath, candidateId = null) {
   const location = pullRequestLocation(url);
   room.pullRequests ??= [];
   const existing = room.pullRequests.find(item => item.url === location.url.href && item.projectPath === projectPath && item.candidateId === candidateId);
-  const linked = { id: existing?.id || randomUUID(), url: location.url.href, branch, head, projectPath, candidateId, linkedAt: existing?.linkedAt || new Date().toISOString() };
+  const linked = { id: existing?.id || randomUUID(), url: location.url.href, branch, head, projectPath, candidateId, linkedAt: existing?.linkedAt || new Date().toISOString(), ...(pushUrl ? { pushUrl } : {}), ...(existing?.watch ? { watch: existing.watch } : {}) };
   if (existing) Object.assign(existing, linked);
   else room.pullRequests.push(linked);
   return linked;
@@ -65,7 +68,7 @@ export function createPullRequestReader(runGh) {
   async function loadStatus(location) {
     const github = args => runGh(undefined, args);
     const result = await Promise.allSettled([
-      github(['pr', 'view', location.number, '--repo', location.repository, '--json', 'title,state,isDraft,headRefOid,reviewDecision,statusCheckRollup,reviews,comments']),
+      github(['pr', 'view', location.number, '--repo', location.repository, '--json', 'title,state,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository,mergeable,mergeStateStatus,reviewDecision,statusCheckRollup,reviews,comments']),
       github(['api', '--hostname', location.url.host, location.apiBase + '/pulls/' + location.number + '/comments?per_page=50&sort=created&direction=desc']),
     ]);
     if (result[0].status === 'rejected') throw result[0].reason;
@@ -74,6 +77,7 @@ export function createPullRequestReader(runGh) {
     return {
       number: location.number, title: pr.title, prState: pr.isDraft && pr.state === 'OPEN' ? 'DRAFT' : pr.state,
       headSha: pr.headRefOid, reviewDecision: pr.reviewDecision,
+      headRef: pr.headRefName || '', baseRef: pr.baseRefName || '', mergeable: pr.mergeable || '', mergeState: pr.mergeStateStatus || '', crossRepository: Boolean(pr.isCrossRepository),
       checks: (pr.statusCheckRollup || []).map(check => normalizeCheck(check, location)),
       feedback: [
         ...(pr.reviews || []).slice(-50).map(item => reviewFeedback(item, 'Review')),
@@ -114,5 +118,33 @@ export function createPullRequestReader(runGh) {
     return { excerpt, check };
   }
 
-  return { status, log };
+  // Merges only the commit you reviewed: GitHub refuses if the branch moved since.
+  async function merge(link, { method, headSha, deleteBranch = false } = {}) {
+    if (!MERGE_METHODS.includes(method)) throw new Error('Choose squash, merge, or rebase.');
+    if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/i.test(headSha)) throw new Error('Refresh the pull request before merging.');
+    const location = pullRequestLocation(link.url);
+    const snapshot = await status(link, { fresh: true });
+    if (snapshot.headSha !== headSha) throw new Error('The pull request changed. Review the new commit before merging.');
+    if (snapshot.prState !== 'OPEN') throw new Error(snapshot.prState === 'DRAFT' ? 'Mark the draft ready for review before merging.' : 'This pull request is ' + snapshot.prState.toLowerCase() + '.');
+    await runGh(undefined, ['pr', 'merge', location.number, '--repo', location.repository, '--' + method, '--match-head-commit', headSha]);
+    snapshots.delete(link.url);
+    let branchDeleted = false;
+    // Only a branch in the same repository is removed; a fork's branch belongs to its owner.
+    if (deleteBranch && snapshot.headRef && !snapshot.crossRepository && snapshot.headRef !== snapshot.baseRef) {
+      try {
+        await runGh(undefined, ['api', '--hostname', location.url.host, '-X', 'DELETE', location.apiBase + '/git/refs/heads/' + snapshot.headRef.split('/').map(encodeURIComponent).join('/')]);
+        branchDeleted = true;
+      } catch {}
+    }
+    return { ...await status(link, { fresh: true }), branchDeleted };
+  }
+
+  async function ready(link) {
+    const location = pullRequestLocation(link.url);
+    await runGh(undefined, ['pr', 'ready', location.number, '--repo', location.repository]);
+    snapshots.delete(link.url);
+    return status(link, { fresh: true });
+  }
+
+  return { status, log, merge, ready };
 }

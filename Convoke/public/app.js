@@ -18,8 +18,12 @@ import { acceptFiles, attachmentFileName, attachmentUrl, draggingFiles, formatBy
 import { parseSlashCommand, renderCommandTokens, installMentionAutocomplete } from './mention-autocomplete.js';
 import { clearThreadHighlights, highlightThreadMatches, setActiveMatch } from './thread-search.js';
 import { installTerminalDrawer } from './terminal-drawer.js';
+import { installWorkspaceFiles } from './workspace-files.js';
 import { installProjectPreview } from './project-preview.js';
 import { installPullRequests } from './pull-requests.js';
+import { installPullRequestQueue } from './pr-queue.js';
+import { groupConversations, snoozeActive, snoozeLabel, snoozePresets } from './thread-groups.js';
+import { installCommandPalette } from './command-palette.js';
 import { installWorkspaceTools } from './workspace-tools.js';
 import { installSchedulesPanel } from './schedules-panel.js';
 import { installMemoryPanel } from './memory-panel.js';
@@ -68,6 +72,7 @@ if (globalThis.convokeNavigation) {
 }
 // Ctrl/⌘+J terminal drawer under the chat, for conversations attached to a Git project.
 const terminalDrawer = installTerminalDrawer({ getRoom: () => room(), request, toast, onHide: () => { if (!$('draft').disabled) $('draft').focus({ preventScroll: true }); } });
+const workspaceFiles = installWorkspaceFiles({ panel: $('inspectorFiles'), child, request, addComment: addWorkspaceComment });
 const projectPreview = installProjectPreview({
   panel: $('inspectorLive'),
   child,
@@ -82,6 +87,19 @@ const pullRequests = installPullRequests({
   child, request, getRoom: () => room(), canSend: (selected, link) => Boolean(pullRequestAgent(selected, link)),
   confirmFeedback: confirmPullRequestFeedback,
   toast,
+  watchAgent: (selected, link) => pullRequestWatchAgent(selected, link),
+  agentName: id => chatRuntimeNames[id] || id,
+  confirm: (title, detail, accept) => confirmAction(title, detail, false, accept, { confirmLabel: 'Merge' }),
+  canEdit: selected => Boolean(selected && !selected.archivedAt && projectMode(selected.project) !== 'read'),
+});
+const pullRequestQueue = installPullRequestQueue({
+  body: $('reviewsPageBody'), child, request, toast, timeAgo: value => timeAgo(value),
+  openLinked: (conversationId, linkId) => {
+    pullRequests.select(conversationId, linkId);
+    setRoom(conversationId);
+    openWorkspacePanel('prs');
+  },
+  startWorktree: (project, url) => startPullRequestWorktree(project, url),
 });
 const workspaceTools = installWorkspaceTools({ request, child, toast, getRoom: () => room() });
 const schedulePanel = installSchedulesPanel({ request, child, toast,
@@ -550,7 +568,7 @@ for (const button of document.querySelectorAll('[data-toggle-sidebar]')) button.
 wideLayout.addEventListener('change', () => { rightOverlayOpen = false; renderPanels(); });
 // Right panel views: workspace summary, project tasks, or the project folder's uncommitted Git changes.
 const PLUGIN_TAB = /^plugin:[a-z][a-z0-9-]{1,39}:[a-z][a-z0-9-]{0,39}$/;
-let preferredInspectorTab = ['workspace', 'tasks', 'research', 'diff'].includes(localStorage.getItem('convoke-inspector-tab')) || PLUGIN_TAB.test(localStorage.getItem('convoke-inspector-tab') || '')
+let preferredInspectorTab = ['workspace', 'tasks', 'research', 'diff', 'files'].includes(localStorage.getItem('convoke-inspector-tab')) || PLUGIN_TAB.test(localStorage.getItem('convoke-inspector-tab') || '')
   ? localStorage.getItem('convoke-inspector-tab')
   : 'workspace';
 let inspectorTab = 'workspace';
@@ -570,6 +588,7 @@ const INSPECTOR_TABS = {
   tasks: ['inspectorTabTasks', 'inspectorTasks'],
   research: ['inspectorTabResearch', 'inspectorResearch'],
   diff: ['inspectorTabDiff', 'inspectorDiff'],
+  files: ['inspectorTabFiles', 'inspectorFiles'],
   preview: ['inspectorTabPreview', 'inspectorPreview'],
   live: ['inspectorTabLive', 'inspectorLive'],
   prs: ['inspectorTabPullRequests', 'inspectorPullRequests'],
@@ -580,6 +599,8 @@ function currentResearchAvailable() {
 }
 function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvailable = currentTasksAvailable(), researchAvailable = currentResearchAvailable()) {
   const diffTab = $('inspectorTabDiff');
+  const filesTab = $('inspectorTabFiles');
+  const filesAvailable = diffProject?.single === true && Boolean(!room()?.draft && !parseWslFolder(room()?.project?.path));
   const tasksTab = $('inspectorTabTasks');
   const researchTab = $('inspectorTabResearch');
   const liveTab = $('inspectorTabLive');
@@ -587,12 +608,14 @@ function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvaila
   const prsAvailable = Boolean(room()?.pullRequests?.length);
   const moveFocus = expanded && (
     (!diffAvailable && (diffTab === document.activeElement || $('inspectorDiff').contains(document.activeElement))) ||
+    (!filesAvailable && (filesTab === document.activeElement || $('inspectorFiles').contains(document.activeElement))) ||
     (!tasksAvailable && (tasksTab === document.activeElement || $('inspectorTasks').contains(document.activeElement))) ||
     (!researchAvailable && (researchTab === document.activeElement || $('inspectorResearch').contains(document.activeElement))) ||
     (!liveAvailable && (liveTab === document.activeElement || $('inspectorLive').contains(document.activeElement))) ||
     (!prsAvailable && (prTab === document.activeElement || $('inspectorPullRequests').contains(document.activeElement)))
   );
   diffTab.hidden = !diffAvailable;
+  filesTab.hidden = !filesAvailable;
   tasksTab.hidden = !tasksAvailable;
   researchTab.hidden = !researchAvailable;
   liveTab.hidden = !liveAvailable;
@@ -601,6 +624,7 @@ function renderInspectorTabs(diffAvailable, expanded, liveAvailable, tasksAvaila
   if (!INSPECTOR_TABS[inspectorTab] || !sticky || $(INSPECTOR_TABS[inspectorTab][0]).hidden) {
     if (preferredInspectorTab === 'research' && researchAvailable) inspectorTab = 'research';
     else if (preferredInspectorTab === 'diff' && diffAvailable) inspectorTab = 'diff';
+    else if (preferredInspectorTab === 'files' && filesAvailable) inspectorTab = 'files';
     else if (preferredInspectorTab === 'tasks' && tasksAvailable) inspectorTab = 'tasks';
     else if (PLUGIN_TAB.test(preferredInspectorTab) && INSPECTOR_TABS[preferredInspectorTab]) inspectorTab = preferredInspectorTab;
     else inspectorTab = 'workspace';
@@ -774,6 +798,22 @@ function inspectorOpen() {
 function diffVisible() {
   return inspectorTab === 'diff' && inspectorOpen();
 }
+function openWorkspacePanel(tab) {
+  if (tab === 'diff' || tab === 'files' || tab === 'workspace') {
+    preferredInspectorTab = tab;
+    localStorage.setItem('convoke-inspector-tab', tab);
+  }
+  if (!inspectorOpen()) {
+    if (inDraftView()) draftPanels.right = true;
+    else {
+      layoutPrefs.rightCollapsed = false;
+      rightOverlayOpen = true;
+    }
+    renderPanels();
+  }
+  if (!inspectorTabs().includes(tab)) inspectorTab = tab;
+  setInspectorTab(tab);
+}
 function pullRequestAgent(selected, link) {
   if (!selected || selected.archivedAt || selected.project?.path !== link.projectPath || roomBusy(selected.id)) return null;
   const candidate = selected.worktrees?.find(tree => tree.id === link.candidateId && tree.source === link.projectPath);
@@ -782,6 +822,16 @@ function pullRequestAgent(selected, link) {
   return eligible.find(runtime => runtime.id === candidate?.runtimeId)?.id
     || eligible.find(runtime => runtime.id === resolvedRuntime()?.id)?.id
     || eligible[0]?.id;
+}
+// The agent a watched PR wakes: the one that built the candidate, else the chat's current pick.
+function pullRequestWatchAgent(selected, link) {
+  if (!selected || selected.archivedAt || selected.project?.path !== link.projectPath) return null;
+  const candidate = selected.worktrees?.find(tree => tree.id === link.candidateId && tree.source === link.projectPath);
+  if (link.candidateId && !candidate) return null;
+  const eligible = chatRuntimes.filter(runtime => runtime.enabled && PROJECT_AGENTS.includes(runtime.id));
+  return eligible.find(runtime => runtime.id === candidate?.runtimeId)?.id
+    || eligible.find(runtime => runtime.id === resolvedRuntime()?.id)?.id
+    || eligible[0]?.id || null;
 }
 function confirmPullRequestFeedback(link, prompt) {
   const selected = room();
@@ -803,11 +853,13 @@ function syncDiff() {
   const running = Boolean(folder && state.operations?.some(operation => operation.conversationId === selected.id));
   if (!folder || diffProject?.path !== folder) diffProject = null;
   if (expanded && folder && (diffProject?.id !== selected.id || diffProject.running !== running)) {
-    const check = { id: selected.id, path: folder, running, repo: diffProject?.path === folder && diffProject.repo };
+    const check = { id: selected.id, path: folder, running, repo: diffProject?.path === folder && diffProject.repo,
+      single: diffProject?.path === folder && diffProject.single };
     diffProject = check;
     request('/api/project/git-status', { method: 'POST', body: JSON.stringify({ path: folder }) }).catch(() => null).then(result => {
       if (diffProject !== check) return;
       check.repo = result?.repo === true || result?.multi === true;
+      check.single = result?.repo === true;
       syncDiff();
     });
   }
@@ -817,6 +869,7 @@ function syncDiff() {
   renderInspectorTabs(repo, expanded, live);
   projectPreview.sync(expanded && inspectorTab === 'live' ? selected : null);
   pullRequests.sync(expanded && inspectorTab === 'prs' ? selected : null);
+  workspaceFiles.sync(expanded && inspectorTab === 'files' ? selected : null, selected && selectedTrees.get(selected.id));
   if (wasLive && inspectorTab !== 'live') applyRightWidth();
   const visible = expanded && inspectorTab === 'diff';
   if (visible && running && !diffPoll) diffPoll = setInterval(() => loadDiff({ quiet: true }), DIFF_POLL_MS);
@@ -834,6 +887,7 @@ function diffMessage(text) {
   child(body, 'p', 'project-empty diff-empty', text);
 }
 const selectedTrees = new Map();
+const diffSelections = new Map();
 function reviewUrl(id, treeId) {
   return '/api/conversations/' + encodeURIComponent(id) + '/diff' + (treeId ? '?candidate=' + encodeURIComponent(treeId) : '');
 }
@@ -845,6 +899,11 @@ async function loadDiff({ quiet = false } = {}) {
   const generation = ++diffGeneration;
   const shownFor = JSON.stringify([selected.id, folder]);
   const treeId = selectedTrees.get(selected.id);
+  let selection = diffSelections.get(selected.id) || { source: 'working' };
+  if (selection.source === 'turn' && !state.messages.some(message => message.id === selection.revision && message.workspaceChanges)) {
+    diffSelections.delete(selected.id);
+    selection = { source: 'working' };
+  }
   const isCurrent = () => generation === diffGeneration && diffVisible() && room()?.id === selected.id && room()?.project?.path === folder;
   $('refreshDiff').disabled = false;
   if (selected.draft) return diffMessage('Send the first message to see changes in this folder.');
@@ -853,7 +912,10 @@ async function loadDiff({ quiet = false } = {}) {
     if (diffShownFor !== shownFor) { diffShownFor = null; diffMessage('Reading changes…'); }
   }
   try {
-    const result = await request(reviewUrl(selected.id, treeId));
+    const query = new URLSearchParams({ source: selection.source });
+    if (treeId) query.set('candidate', treeId);
+    if (selection.revision) query.set('revision', selection.revision);
+    const result = await request(reviewUrl(selected.id) + '?' + query);
     if (!isCurrent()) return;
     if (!result.repo && !treeId) {
       diffProject = { ...diffProject, repo: false };
@@ -867,6 +929,41 @@ async function loadDiff({ quiet = false } = {}) {
     if (isCurrent()) { diffShownFor = null; diffMessage(error.message); }
   } finally {
     if (generation === diffGeneration) $('refreshDiff').disabled = false;
+  }
+}
+function setDiffSelection(id, source, revision) {
+  diffSelections.set(id, { source, revision });
+  void loadDiff();
+}
+function renderDiffSources(result, conversation) {
+  const controls = $('diffSources');
+  const active = diffSelections.get(conversation.id);
+  const key = JSON.stringify([conversation.id, active, result.turns, result.commits, result.branchBase]);
+  if (controls.dataset.key === key) return;
+  controls.dataset.key = key;
+  controls.replaceChildren();
+  const add = (options, label, value, change, disabled = false) => {
+    const picker = child(controls, 'select', 'review-target');
+    picker.setAttribute('aria-label', label);
+    picker.replaceChildren(...options.map(item => new Option(item.label, item.id)));
+    picker.value = value;
+    picker.disabled = disabled;
+    picker.onchange = () => change(picker.value);
+    return picker;
+  };
+  const choices = [{ id: 'working', label: 'Uncommitted' }];
+  if (result.turns?.length) choices.push({ id: 'turn', label: 'Turn changes' });
+  if (result.branchBase) choices.push({ id: 'branch', label: 'Branch changes' });
+  if (result.commits?.length) choices.push({ id: 'commit', label: 'Commits' });
+  const source = active?.source || 'working';
+  if (choices.length > 1) {
+    add(choices, 'Diff source', source, next =>
+      setDiffSelection(conversation.id, next, next === 'turn' ? result.turns.at(-1)?.id : next === 'commit' ? result.commits[0]?.id : undefined));
+  }
+  if (source === 'turn') add([...result.turns].reverse(), 'Turn', active?.revision, id => setDiffSelection(conversation.id, source, id));
+  if (source === 'commit') {
+    const commits = result.commits.map(item => ({ ...item, label: item.id.slice(0, 8) + ' · ' + item.label }));
+    add(commits, 'Commit', active?.revision, id => setDiffSelection(conversation.id, source, id));
   }
 }
 let diffShownFor = null;
@@ -997,11 +1094,12 @@ function renderDiff(result) {
   if (!result.repo) return diffMessage('This project folder is not a Git repository.');
   const summary = $('diffSummary'); summary.replaceChildren();
   const conversation = room();
+  renderDiffSources(result, conversation);
   const id = conversation.id;
   const treeId = selectedTrees.get(id);
   const tree = result.candidates?.find(item => item.id === treeId);
   const busy = roomBusy(id);
-  const edits = Boolean(conversation.project && projectMode(conversation.project) !== 'read');
+  const edits = result.source !== 'working' ? false : Boolean(conversation.project && projectMode(conversation.project) !== 'read');
   const button = (parent, label, callback) => {
     const el = child(parent, 'button', 'secondary-button', label);
     el.type = 'button'; el.disabled = busy;
@@ -1049,7 +1147,7 @@ function renderDiff(result) {
       picker.add(new Option((chatRuntimeNames[item.label] || 'Synthesis') + ' / ' + prompt.slice(0, 48), item.id));
     }
     picker.value = treeId || '';
-    picker.onchange = () => { selectedTrees.set(id, picker.value); loadDiff(); };
+    picker.onchange = () => { selectedTrees.set(id, picker.value); setDiffSelection(id, 'working'); };
     if (tree) {
       button(summary, 'Compare diffs', async () => {
         const group = result.candidates.filter(item => item.turnId === tree.turnId);
@@ -1082,7 +1180,7 @@ function renderDiff(result) {
   }
   if (result.branch) child(summary, 'span', 'diff-branch', result.branch).title = result.root || '';
   if (!result.files.length) {
-    body.replaceChildren(); child(body, 'p', 'project-empty diff-empty', 'No uncommitted changes.');
+    body.replaceChildren(); child(body, 'p', 'project-empty diff-empty', result.source === 'working' ? 'No uncommitted changes.' : 'No changes in this selection.');
     return;
   }
   const chunks = splitDiff(result.diff);
@@ -1131,9 +1229,7 @@ function renderDiff(result) {
           const location = file.path + ':' + (cls === 'del' ? before + ' (removed)' : after);
           if (cls !== 'add') before++;
           if (cls !== 'del') after++;
-          const agent = tree?.runtimeId || (PROJECT_AGENTS.includes(resolvedRuntime()?.id) ? resolvedRuntime().id : PROJECT_AGENTS.find(key => chatRuntimes.some(r => r.id === key && r.enabled)));
-          if (agent) button(row, 'Comment', () => confirmAction('Send line comment to ' + agent, location + ' ' + line, true, msg =>
-            runPromptRequest(id, '/api/conversations/' + id + '/messages', { body: location + '\n' + line + '\n\n' + msg, mode: 'ask', runtimeId: agent, ...(tree ? { reviewTree: treeId } : {}) })));
+          if (!conversation.archivedAt) button(row, 'Comment', () => addWorkspaceComment(id, treeId, location, line));
         }
         fragment.append(row);
       }
@@ -2222,6 +2318,7 @@ function createAvatar(id, fallbackText) {
 // A draft becomes a conversation when its first message or room notes are saved.
 const DRAFT_ID = 'new';
 let draftProject = null;
+let draftAskWorktree = null;
 function draftRoom() {
   return { id: DRAFT_ID, draft: true, type: 'chat', title: 'New chat', project: draftProject };
 }
@@ -2302,7 +2399,7 @@ function tasksFolderHash() {
 function isBriefHash(hash = location.hash) {
   return !hash || hash === '#brief';
 }
-function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(parseSpaceHash()) || Boolean(tasksFolderHash()); }
+function auxiliaryHash() { return isSettingsHash() || ['#status', '#usage', '#reviews'].includes(location.hash) || isBriefHash() || Boolean(parseTeammateHash()) || Boolean(parseSpaceHash()) || Boolean(tasksFolderHash()); }
 function onDraftScreen() { return !currentRoomId || currentRoomId === DRAFT_ID; }
 // Keep a real conversation selected even if one poll response briefly omits it; falling
 // back to the draft would light up New chat and show the empty-chat hero mid-run.
@@ -2322,19 +2419,21 @@ async function createFromDraft(body) {
   const firstLine = body.split('\n').find(line => line.trim())?.trim() || 'New chat';
   const title = firstLine.length > 60 ? firstLine.slice(0, 57).trimEnd() + '…' : firstLine;
   const discussion = currentMode === 'discuss' ? { ...initialDiscussionSettings(), ...draftDiscussion } : undefined;
-  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true, project: draftProject, discussion }) });
+  const askWorktree = currentMode === 'ask' ? draftAskWorktree : null;
+  const { room: created } = await request('/api/conversations', { method: 'POST', body: JSON.stringify({ title, autoTitle: true, project: draftProject, discussion, askWorktree: askWorktree || undefined }) });
   for (const [selections, key] of [[chatRuntimeSelections, 'convoke-chat-runtimes-by-chat'], [compareSelections, 'teammates-compare-agents'], [compareModelSelections, 'convoke-compare-models'], [chatModelSelections, 'convoke-chat-models-by-chat'], [chatEffortSelections, 'convoke-chat-efforts'], [autoRouteSelections, 'convoke-auto-route'], [webSearchSelections, 'convoke-web-search']]) {
     if (!Object.hasOwn(selections, DRAFT_ID)) continue;
     selections[created.id] = selections[DRAFT_ID]; delete selections[DRAFT_ID];
     localStorage.setItem(key, JSON.stringify(selections));
   }
   draftProject = null;
+  draftAskWorktree = null;
   draftDiscussion = {};
   localStorage.removeItem(`convoke-draft:${DRAFT_ID}`);
   currentRoomId = created.id; localStorage.setItem('teammates-room', created.id);
   return created.id;
 }
-function defaultMode() { return room().discussion ? 'discuss' : 'ask'; }
+function defaultMode() { return room().discussion && !room().askWorkspace ? 'discuss' : 'ask'; }
 function setRoom(id) {
   $('conversationContextMenu').hidePopover();
   $('roomActionsMenu').hidePopover();
@@ -2553,10 +2652,29 @@ function folderBadgeHue(name) {
 // Polling refreshes navigation often while an agent works. Rebuilding the whole list
 // every tick empties #roomList for a frame, so New chat (just above it) visibly flashes.
 let navStructureKey = '';
+function attentionTimesByRoom() {
+  const times = new Map();
+  for (const item of latestAttention?.items || []) {
+    if (!item.conversationId) continue;
+    // Approvals are live and always count; other items count from when they happened.
+    const time = item.kind === 'approval' ? Infinity : Number(item.timestamp) || 0;
+    if (time > (times.get(item.conversationId) ?? -1)) times.set(item.conversationId, time);
+  }
+  return times;
+}
+// Working, Snoozed, and everything else, for the visible conversations.
+function navigationGroups(conversations, times = conversationActivityTimes()) {
+  const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
+  const groups = groupConversations(active, {
+    runningIds: new Set((state.operations || []).map(operation => operation.conversationId)),
+    attentionTimes: attentionTimesByRoom(),
+    searching: Boolean(conversationSearch.trim()),
+  });
+  return { ...groups, archived: sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times) };
+}
 function navigationStructureKey(conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId }).filter(c => c.id === currentRoomId || remoteMachines.matches(c))) {
   const times = conversationActivityTimes();
-  const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
-  const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
+  const { working, snoozed, rest: active, archived } = navigationGroups(conversations, times);
   // Titles are patched in place; including them here forced a full rebuild when auto-title landed.
   // Sorted ids are part of the key so Recent reorders when activity moves a chat.
   return JSON.stringify({
@@ -2567,6 +2685,8 @@ function navigationStructureKey(conversations = filterConversations(state.conver
     }),
     tasksHash: tasksFolderHash() || '',
     rooms: active.map(c => [c.id, c.folderId || '', c.pinnedAt || '', c.remote?.machineId || '', c.team?.access || '']),
+    working: working.map(c => [c.id, c.remote?.machineId || '', c.team?.access || '']),
+    snoozed: snoozed.map(c => [c.id, c.snoozedUntil]),
     machineFilter: remoteMachines.filter,
     machines: (state.machines || []).map(machine => [machine.id, machine.name]),
     archived: archived.map(c => [c.id, c.pinnedAt || '']),
@@ -2644,16 +2764,15 @@ function renderNavigation() {
   const conversations = filterConversations(state.conversations, state.messages, conversationSearch, { openId: currentRoomId }).filter(c => c.id === currentRoomId || remoteMachines.matches(c));
   remoteMachines.renderFilter();
   const searching = Boolean(conversationSearch.trim());
-  const active = sortConversations(conversations.filter(c => !c.archivedAt), conversationSort, times);
-  const archived = sortConversations(conversations.filter(c => c.archivedAt), conversationSort, times);
+  const { working, snoozed, rest: active, archived } = navigationGroups(conversations, times);
   const key = navigationStructureKey(conversations);
   const searchStatus = $('conversationSearchStatus');
   searchStatus.hidden = !searching;
   const statusText = conversations.length ? `${conversations.length} conversation${conversations.length === 1 ? '' : 's'} found` : 'No conversations found';
   if (searchStatus.textContent !== statusText) searchStatus.textContent = statusText;
   if (key === navStructureKey) {
-    let intact = document.querySelectorAll('#roomList .nav-item[data-room-id]').length === active.length;
-    for (const c of active) {
+    let intact = document.querySelectorAll('#roomList .nav-item[data-room-id]').length === active.length + working.length;
+    for (const c of [...working, ...active]) {
       const button = conversationNavNode(c);
       if (!button) { intact = false; break; }
       syncConversationNavStatus(button, c, times);
@@ -2664,10 +2783,23 @@ function renderNavigation() {
       syncConversationNavStatus(button, c, times);
       button.title = c.title;
     }
+    for (const c of snoozed) {
+      const button = document.querySelector(`#snoozedList .nav-item[data-room-id="${CSS.escape(c.id)}"]`);
+      if (!button) { intact = false; break; }
+      syncConversationNavStatus(button, c, times);
+    }
     if (intact) return;
   }
   navStructureKey = key;
   const rooms = $('roomList'); rooms.replaceChildren();
+  if (working.length) {
+    const section = child(rooms, 'div', 'nav-working');
+    section.setAttribute('role', 'group');
+    section.setAttribute('aria-label', 'Working');
+    const head = child(section, 'p', 'nav-section-label', 'Working');
+    child(head, 'span', 'nav-section-count', String(working.length));
+    for (const c of working) section.append(conversationNavButton(c, times));
+  }
   const folderIds = new Set((state.folders || []).map(folder => folder.id));
   for (const folder of state.folders || []) {
     const members = active.filter(c => c.folderId === folder.id);
@@ -2737,6 +2869,17 @@ function renderNavigation() {
     for (const c of members) nested.append(conversationNavButton(c, times));
   }
   for (const c of active.filter(c => !c.folderId || !folderIds.has(c.folderId))) rooms.append(conversationNavButton(c, times));
+  $('snoozedRooms').hidden = !snoozed.length;
+  $('snoozeCount').textContent = snoozed.length;
+  const snoozedList = $('snoozedList'); snoozedList.replaceChildren();
+  for (const c of snoozed) {
+    const button = conversationNavButton(c, times);
+    button.draggable = false;
+    button.title = `${c.title}\nSnoozed until ${new Date(c.snoozedUntil).toLocaleString()}`;
+    const until = child(button.querySelector('.item-meta'), 'span', 'nav-snooze-until', snoozeLabel(c.snoozedUntil));
+    until.setAttribute('aria-label', 'Snoozed until ' + new Date(c.snoozedUntil).toLocaleString());
+    snoozedList.append(button);
+  }
   $('archiveCount').textContent = archived.length;
   if (searching) $('archivedRooms').open = archived.length > 0;
   const archiveList = $('archiveList'); archiveList.replaceChildren();
@@ -3208,6 +3351,7 @@ function renderMessages({ preserveScroll = true } = {}) {
     if (original.createdAt) { timeNode.dateTime = original.createdAt; timeNode.title = new Date(original.createdAt).toLocaleString(); }
     if (['comparison', 'fusion', 'task', 'summary'].includes(msg.kind)) child(heading, 'span', 'kind-pill', msg.kind === 'summary' ? 'Compacted summary' : msg.kind);
     if (msg.scheduled) child(heading, 'span', 'kind-pill', 'Scheduled');
+    if (msg.pullRequestWatch) child(heading, 'span', 'kind-pill', msg.senderId === 'you' ? 'PR watch' : 'Pull request');
     if (runtimeName && !msg.senderId.startsWith('local:')) child(heading, 'span', 'kind-pill', runtimeName);
     if (msg.runtimeId || msg.senderId.startsWith('local:')) {
       const sessionLabel = msg.sessionMode === 'resumed' ? ' · Session resumed' : msg.sessionMode === 'started' ? ' · New session' : '';
@@ -3313,6 +3457,20 @@ function renderMessages({ preserveScroll = true } = {}) {
         actions.append(button);
         button.disabled = isBusy || conversationMutation || Boolean(operation) || Boolean(currentRoom.archivedAt);
         button.onclick = () => promptAction(msg, action);
+      }
+      if (msg.workspaceChanges) {
+        const changes = child(actions, 'button', 'prompt-action turn-changes-button', 'Turn changes');
+        changes.type = 'button';
+        changes.onclick = () => {
+          const tree = currentRoom.worktrees?.find(item => item.path === msg.workspaceChanges.folder);
+          if (!tree && currentRoom.project?.path !== msg.workspaceChanges.folder) {
+            toast('Attach the original project to view this turn’s changes.');
+            return;
+          }
+          selectedTrees.set(currentRoom.id, tree?.id || '');
+          diffSelections.set(currentRoom.id, { source: 'turn', revision: msg.id });
+          openWorkspacePanel('diff');
+        };
       }
       const del = iconButton('trash', 'Delete turn', 'prompt-action', { iconOnly: true });
       del.title = 'Delete this prompt and its replies (with Undo)';
@@ -3518,7 +3676,10 @@ function renderModes() {
   $('chatPage').classList.toggle('is-draft', Boolean(selected.draft));
   $('chatPage').classList.toggle('is-discuss', currentMode === 'discuss');
   syncChatPanelToggles();
-  document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === currentMode));
+  document.querySelectorAll('#modeSwitch [data-mode]').forEach(b => {
+    b.classList.toggle('active', b.dataset.mode === currentMode);
+    b.disabled = Boolean(selected.askWorkspace && b.dataset.mode !== 'ask');
+  });
   const hints = { ask: 'Type / for commands', compare: 'Independent answers · Selected agents (minimum 2)', fusion: 'Best model from each enabled provider, then best overall model', discuss: '@mention an agent to request a reply' };
   syncPromptSuggestion();
   const folder = selected.project ? projectApplies() ? ` · Works in ${projectName(selected.project)} (${accessLabel(selected.project).toLowerCase()})` : worktreeMode() ? ' · Isolated Git worktrees' : ' · Conversation only' : '';
@@ -3582,11 +3743,16 @@ function renderProject() {
   const isBusy = roomBusy(selected.id);
   const project = selected.project;
   const remote = selected.remote;
+  const workspace = selected.askWorkspace;
+  const worktreeButton = $('askWorktreeButton');
+  worktreeButton.hidden = !project || workspace || currentMode !== 'ask' || Boolean(remote || selected.archivedAt || parseWslFolder(project.path)) || projectMode(project) === 'read';
+  worktreeButton.disabled = isBusy;
+  worktreeButton.textContent = selected.draft && draftAskWorktree ? 'Worktree from ' + draftAskWorktree.label : selected.draft ? 'New worktree' : 'New worktree chat';
   $('newProjectChat').hidden = !project?.path || selected.draft;
   const chip = $('projectChip');
-  chip.textContent = remote ? remoteLabel(remote, state.machines) : project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
+  chip.textContent = workspace ? workspace.branch : remote ? remoteLabel(remote, state.machines) : project ? `${projectName(project)} · ${accessLabel(project)}` : 'Add project folder';
   chip.className = `project-chip${project ? ` attached access-${projectMode(project)}` : ''}${remote ? ' attached remote' : ''}`;
-  chip.title = remote ? `${remoteMachines.machineName(remote.machineId)}:${remote.path}\nRemote folder over SSH. Terminals and agents you start here run on that machine. Click to change.` : project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let an agent work inside a folder on this computer or on a remote machine.';
+  chip.title = workspace ? `${workspace.branch}\n${workspace.path}\nOpen workspace actions` : remote ? `${remoteMachines.machineName(remote.machineId)}:${remote.path}\nRemote folder over SSH. Terminals and agents you start here run on that machine. Click to change.` : project ? `${project.path}\nAsk replies run in this folder. Click to change.` : 'Let an agent work inside a folder on this computer or on a remote machine.';
   $('worktreeOption').hidden = !project || currentMode === 'ask';
   $('useWorktrees').checked = worktreeMode();
   $('useWorktrees').disabled = currentMode === 'discuss' && (isBusy || discussionSaves.has(selected.id));
@@ -3615,8 +3781,157 @@ function renderProject() {
     tab.onclick = () => { if (project.access !== value) saveProject({ path: project.path, access: value }); };
   }
   child(panel, 'p', 'project-empty', projectPermissions.find(([mode]) => mode === projectMode(project))?.[2] || 'Read-only until you choose a permission mode.');
+  if (workspace) {
+    renderAskWorktreeActions(panel, selected, isBusy);
+    return;
+  }
   const change = child(panel, 'button', 'secondary-button', 'Change or detach…'); change.type = 'button'; change.disabled = isBusy; change.onclick = openProjectDialog;
   multiRepo.render(panel, selected, { busy: isBusy });
+}
+let worktreeOptionsRequest = 0;
+let worktreeOptions = null;
+let worktreeSource = 'branch';
+function setAskWorktreeSource(source) {
+  worktreeSource = source;
+  $('askWorktreeFromBranch').setAttribute('aria-pressed', String(source === 'branch'));
+  $('askWorktreeFromPullRequest').setAttribute('aria-pressed', String(source === 'pr'));
+  $('askWorktreeBranchFields').hidden = source !== 'branch';
+  $('askWorktreePullRequestFields').hidden = source !== 'pr';
+}
+async function loadAskWorktreeOptions(ref, { pullRequest } = {}) {
+  const requestId = ++worktreeOptionsRequest;
+  const project = room()?.project;
+  const dialog = $('askWorktreeDialog');
+  const select = $('askWorktreeBase');
+  const status = $('askWorktreeStatus');
+  const scriptToggle = $('askWorktreeEnableScripts');
+  worktreeOptions = null;
+  $('chooseAskWorktree').disabled = true;
+  $('askWorktreeScripts').hidden = true;
+  select.disabled = true;
+  if (worktreeSource === 'pr' && !pullRequest) {
+    status.textContent = 'Enter a pull request from this repository, then choose Find.';
+    return;
+  }
+  status.textContent = pullRequest ? 'Fetching the pull request…' : 'Reading base branches…';
+  try {
+    const info = await request('/api/project/ask-worktree', { method: 'POST', body: JSON.stringify({ project, ref, ...(pullRequest ? { pullRequest } : {}) }) });
+    if (requestId !== worktreeOptionsRequest || !dialog.open || room()?.project?.path !== project?.path) return;
+    worktreeOptions = info;
+    select.replaceChildren(...info.branches.map(branch => new Option(branch.label, branch.ref)));
+    select.value = info.ref;
+    select.disabled = false;
+    status.textContent = info.pullRequest
+      ? `#${info.pullRequest.number} ${info.pullRequest.title} · ${info.pullRequest.headRef} at ${info.commit.slice(0, 8)}${info.pullRequest.crossRepository ? ' · from a fork' : ''}`
+      : 'The new branch starts at ' + info.commit.slice(0, 8) + '.';
+    $('askWorktreeScripts').hidden = !Object.keys(info.scripts).length;
+    $('askWorktreeCommands').textContent = Object.entries(info.scripts).map(([phase, command]) => phase + '\n' + command).join('\n\n');
+    scriptToggle.checked = Boolean(draftAskWorktree?.enableScripts && draftAskWorktree.fingerprint === info.fingerprint);
+    $('chooseAskWorktree').disabled = false;
+  } catch (error) {
+    if (requestId !== worktreeOptionsRequest || !dialog.open) return;
+    status.textContent = error.message;
+    select.disabled = !select.options.length;
+  }
+}
+// From the review queue: a new chat in the matching local repository, starting the worktree dialog at the PR.
+function startPullRequestWorktree(project, url) {
+  setRoom(DRAFT_ID);
+  currentMode = 'ask';
+  draftProject = { path: project.path, access: project.access };
+  draftAskWorktree = null;
+  render();
+  openAskWorktreeDialog({ pullRequest: url });
+}
+// Opens New worktree for the current project; a pull request (number or URL) starts it from that PR.
+function openAskWorktreeDialog({ pullRequest, source } = {}) {
+  const selected = room();
+  if (!selected?.project || roomBusy(selected.id)) return;
+  if (!selected.draft) {
+    setRoom(DRAFT_ID);
+    draftProject = { path: selected.askWorkspace ? selected.askWorkspace.source : selected.project.path, access: selected.project.access };
+    draftAskWorktree = null;
+    render();
+  }
+  $('askWorktreeBase').replaceChildren();
+  $('clearAskWorktree').hidden = !draftAskWorktree;
+  const prDraft = pullRequest || draftAskWorktree?.pullRequest || '';
+  setAskWorktreeSource(prDraft || source === 'pr' ? 'pr' : 'branch');
+  $('askWorktreePullRequest').value = prDraft;
+  $('askWorktreeDialog').showModal();
+  void loadAskWorktreeOptions(draftAskWorktree?.ref, { pullRequest: prDraft || undefined });
+}
+$('askWorktreeButton').onclick = () => openAskWorktreeDialog();
+$('askWorktreeFromBranch').onclick = () => { setAskWorktreeSource('branch'); void loadAskWorktreeOptions(); };
+$('askWorktreeFromPullRequest').onclick = () => {
+  setAskWorktreeSource('pr');
+  $('askWorktreePullRequest').focus();
+  const value = $('askWorktreePullRequest').value.trim();
+  void loadAskWorktreeOptions(undefined, { pullRequest: value || undefined });
+};
+$('askWorktreeFindPullRequest').onclick = () => void loadAskWorktreeOptions(undefined, { pullRequest: $('askWorktreePullRequest').value.trim() || undefined });
+$('askWorktreePullRequest').addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  $('askWorktreeFindPullRequest').click();
+});
+$('askWorktreePullRequest').addEventListener('input', () => {
+  worktreeOptionsRequest++;
+  worktreeOptions = null;
+  $('chooseAskWorktree').disabled = true;
+});
+$('closeAskWorktree').onclick = () => $('askWorktreeDialog').close();
+$('clearAskWorktree').onclick = () => {
+  draftAskWorktree = null;
+  $('askWorktreeDialog').close();
+  renderProject();
+};
+$('askWorktreeBase').onchange = event => void loadAskWorktreeOptions(event.target.value);
+$('askWorktreeForm').onsubmit = event => {
+  event.preventDefault();
+  if (!worktreeOptions || !room()?.draft) return;
+  const { ref, fingerprint, branches, pullRequest } = worktreeOptions;
+  draftAskWorktree = pullRequest
+    ? { pullRequest: pullRequest.url, fingerprint, enableScripts: $('askWorktreeEnableScripts').checked, label: 'PR #' + pullRequest.number }
+    : { ref, fingerprint, enableScripts: $('askWorktreeEnableScripts').checked, label: branches.find(branch => branch.ref === ref).label };
+  $('askWorktreeDialog').close();
+  renderProject();
+  $('draft').focus();
+};
+function renderAskWorktreeActions(panel, selected, busy) {
+  const workspace = selected.askWorkspace;
+  child(panel, 'p', 'project-empty', 'Base: ' + workspace.baseRef.replace(/^refs\/(heads|remotes)\//, '') + ' · ' + workspace.base.slice(0, 8));
+  if (!workspace.enabledScripts) return;
+  const controls = child(panel, 'div', 'review-actions');
+  const enabled = !busy && !selected.archivedAt && projectMode(selected.project) !== 'read';
+  const addAction = (action, label) => {
+    const button = child(controls, 'button', 'secondary-button', label);
+    button.type = 'button';
+    button.disabled = !enabled;
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        const result = await request('/api/conversations/' + selected.id + '/workspace-actions', {
+          method: 'POST', body: JSON.stringify({ action }),
+        });
+        if (result.terminal) await terminalDrawer.showTerminal(selected.id, result.terminal.id);
+        else if (action === 'stop-dev') toast('Dev server stopped.');
+        else if (result.action?.phase === action) toast(label + ' · ' + result.action.status);
+        if (room()?.id === selected.id) { await refreshChatProgress(); renderProject(); }
+      } catch (error) { toast(error.message, { tone: 'error' }); }
+      finally { button.disabled = !enabled; }
+    };
+  };
+  if (workspace.scripts.setup) addAction('setup', workspace.setupStatus === 'Passed' ? 'Run setup' : 'Retry setup');
+  if (workspace.scripts.dev) { addAction('dev', 'Start dev server'); addAction('stop-dev', 'Stop dev server'); }
+  if (workspace.scripts.test) addAction('test', 'Run tests');
+  if (workspace.scripts.cleanup) addAction('cleanup', 'Run cleanup');
+  addAction('disable', 'Disable actions');
+  if (workspace.lastAction) {
+    const output = child(panel, 'details', '');
+    child(output, 'summary', '', workspace.lastAction.phase + ' · ' + workspace.lastAction.status);
+    child(output, 'pre', 'workspace-action-log', workspace.lastAction.output || 'No command output.');
+  }
 }
 // Child repositories of a multi-repo project folder, shown under the folder in the inspector.
 const multiRepo = installMultiRepo({
@@ -3629,6 +3944,7 @@ async function saveProject(project) {
   const selected = room(); if (!selected || roomBusy(selected.id)) return false;
   // The draft has no server record yet; its folder is attached when the chat is created.
   if (selected.draft) {
+    if (draftProject?.path !== project?.path || project?.access === 'read') draftAskWorktree = null;
     draftProject = project;
     if (!project) delete draftDiscussion.worktrees;
     render();
@@ -3723,7 +4039,7 @@ function openProjectDialog() {
   $('projectDialog').showModal();
   (remote ? $('projectRemotePath') : projectSource === 'wsl' ? $('projectWslPath') : $('projectPath')).focus();
 }
-$('projectChip').onclick = openProjectDialog;
+$('projectChip').onclick = () => room()?.askWorkspace ? openWorkspacePanel('workspace') : openProjectDialog();
 $('useWorktrees').onchange = () => {
   const worktrees = $('useWorktrees').checked;
   if (currentMode === 'discuss') return saveDiscussionSettings({ worktrees });
@@ -3817,6 +4133,8 @@ function render() {
   document.querySelector('.compose-area').hidden = !selected || Boolean(selected.archivedAt);
   $('pinRoom').textContent = selected?.pinnedAt ? 'Unpin' : 'Pin';
   $('pinRoom').disabled = conversationMutation;
+  $('snoozeRoom').textContent = snoozeActive(selected) ? 'Unsnooze' : 'Snooze…';
+  $('snoozeRoom').disabled = conversationMutation || Boolean(selected?.archivedAt);
   $('archiveRoom').textContent = selected?.archivedAt ? 'Restore' : 'Archive';
   const running = roomBusy(selected?.id);
   const substantiveCount = selected && !selected.draft ? threadMessages(selected.id).filter(m => !['info', 'error'].includes(m.kind)).length : 0;
@@ -3903,12 +4221,14 @@ function syncConversationContextMenu() {
   $('contextTeamRoom').disabled = conversationMutation || Boolean(selected.archivedAt);
   $('contextPinRoom').textContent = selected.pinnedAt ? 'Unpin' : 'Pin';
   $('contextPinRoom').disabled = conversationMutation;
+  $('contextSnoozeRoom').textContent = snoozeActive(selected) ? 'Unsnooze' : 'Snooze…';
+  $('contextSnoozeRoom').disabled = conversationMutation || Boolean(selected.archivedAt);
   $('contextArchiveRoom').textContent = selected.archivedAt ? 'Restore' : 'Archive';
   $('contextArchiveRoom').disabled = Boolean(conversationArchiveBlocked(selected));
   syncMenuDividers(menu);
 }
 document.addEventListener('contextmenu', event => {
-  const source = event.target.closest('#roomList .nav-item[data-room-id], #archiveList .nav-item[data-room-id], #roomTitle');
+  const source = event.target.closest('#roomList .nav-item[data-room-id], #snoozedList .nav-item[data-room-id], #archiveList .nav-item[data-room-id], #roomTitle');
   if (!source) return;
   const id = source.dataset.roomId || currentRoomId;
   const selected = state?.conversations.find(conversation => conversation.id === id);
@@ -3948,6 +4268,11 @@ $('contextPinRoom').onclick = () => {
   closeConversationContextMenu();
   pinConversation(selected);
 };
+$('contextSnoozeRoom').onclick = () => {
+  const selected = contextConversation();
+  closeConversationContextMenu();
+  snoozeConversation(selected);
+};
 $('contextTeamRoom').onclick = () => {
   const selected = contextConversation();
   closeConversationContextMenu();
@@ -3970,6 +4295,48 @@ async function pinConversation(selected) {
   finally { conversationMutation = false; render(); }
 }
 $('pinRoom').onclick = () => pinConversation(room());
+// Snooze hides a chat until a time; choosing it again on a snoozed chat brings it back now.
+let snoozeTarget = null;
+async function setConversationSnooze(selected, until) {
+  if (!selected || selected.draft || conversationMutation) return false;
+  conversationMutation = true; render();
+  try {
+    await request('/api/conversations/' + selected.id, { method: 'PATCH', body: JSON.stringify({ snoozedUntil: until ? until.toISOString() : null }) });
+    toast(until ? `Snoozed until ${until.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : 'Conversation is back');
+    return true;
+  } catch (error) { toast(error.message, { tone: 'error' }); return false; }
+  finally { conversationMutation = false; render(); }
+}
+function snoozeConversation(selected) {
+  if (!selected || selected.draft || selected.archivedAt || conversationMutation) return;
+  if (snoozeActive(selected)) { void setConversationSnooze(selected, null); return; }
+  snoozeTarget = selected;
+  const presets = $('snoozePresets');
+  presets.replaceChildren();
+  for (const preset of snoozePresets()) {
+    const button = child(presets, 'button', 'secondary-button snooze-preset');
+    button.type = 'button';
+    button.dataset.snooze = preset.id;
+    child(button, 'span', '', preset.label);
+    child(button, 'span', 'snooze-preset-time', snoozeLabel(preset.until));
+    button.onclick = async () => { if (await setConversationSnooze(snoozeTarget, preset.until)) $('snoozeDialog').close(); };
+  }
+  const later = new Date(Date.now() + 3 * 3600_000);
+  const local = new Date(later.getTime() - later.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  $('snoozeCustom').value = local;
+  $('snoozeCustom').min = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  $('snoozeTitle').textContent = 'Snooze “' + selected.title.slice(0, 48) + '”';
+  $('snoozeDialog').showModal();
+  presets.querySelector('button')?.focus();
+}
+$('closeSnooze').onclick = () => $('snoozeDialog').close();
+$('snoozeForm').onsubmit = async event => {
+  event.preventDefault();
+  const until = new Date($('snoozeCustom').value);
+  if (!Number.isFinite(until.getTime()) || until.getTime() <= Date.now()) { toast('Choose a time in the future.'); return; }
+  if (await setConversationSnooze(snoozeTarget, until)) $('snoozeDialog').close();
+};
+$('snoozeRoom').onclick = () => snoozeConversation(room());
 const regeneratingTitles = new Set();
 function titleRegenerable(selected) {
   return Boolean(selected && !selected.draft && !conversationMutation && !regeneratingTitles.has(selected.id)
@@ -4168,6 +4535,7 @@ function syncRoomControls(conversationId) {
 }
 $('modeSwitch').addEventListener('click', event => {
   const button = event.target.closest('[data-mode]'); if (!button) return;
+  if (room()?.askWorkspace && button.dataset.mode !== 'ask') return;
   currentMode = button.dataset.mode; renderModes(); renderInspector();
 });
 let chatPollTask;
@@ -4936,16 +5304,36 @@ function renderAttachmentTray() {
 function setComposerFiles(items) { composerFiles = items; renderAttachmentTray(); syncSendButton(); renderUsageForecast(); }
 // Quoted excerpts wait above the textarea and become Markdown blockquotes only when the message is sent.
 let composerQuotes = [];
+const quoteText = quote => typeof quote === 'string' ? quote : quote.text;
+function addWorkspaceComment(roomId, candidateId, location, excerpt) {
+  const selected = room();
+  if (!selected || selected.id !== roomId || selected.archivedAt) return;
+  const candidate = candidateId || '';
+  if (composerQuotes.some(quote => typeof quote !== 'string' && quote.candidate !== candidate)) {
+    toast('Send or remove the other worktree’s review comments first.');
+    return;
+  }
+  const code = excerpt.slice(0, 2400);
+  confirmAction('Add review comment', location + '\n' + code, true, message => {
+    if (room()?.id !== roomId) return;
+    const text = 'Review comment at ' + location + '\n' + code + '\n\n' + message.slice(0, 4000);
+    if (currentMode !== 'ask') { currentMode = 'ask'; renderModes(); }
+    setComposerQuotes([...composerQuotes, { text, candidate }]);
+    toast('Review comment added to the draft.');
+  }, { confirmLabel: 'Add to draft' });
+}
 function renderQuoteTray() {
   const tray = $('quoteTray');
   tray.replaceChildren();
   tray.hidden = !composerQuotes.length;
-  composerQuotes.forEach((text, index) => {
+  composerQuotes.forEach((quote, index) => {
+    const text = quoteText(quote);
     const card = child(tray, 'div', 'quote-card');
     card.setAttribute('role', 'listitem');
     child(card, 'span', 'quote-text', text).title = text;
     const remove = child(card, 'button', 'attachment-remove', '×');
-    remove.type = 'button'; remove.title = 'Remove quote'; remove.setAttribute('aria-label', 'Remove quote');
+    const label = typeof quote === 'string' ? 'Remove quote' : 'Remove review comment';
+    remove.type = 'button'; remove.title = label; remove.setAttribute('aria-label', label);
     remove.onclick = () => { setComposerQuotes(composerQuotes.filter((_, i) => i !== index)); $('draft').focus(); };
   });
 }
@@ -5032,7 +5420,7 @@ function renderQueueTray() {
   });
 }
 function withQuotes(text) {
-  const quoted = composerQuotes.map(quote => quote.split('\n').map(line => `> ${line}`).join('\n'));
+  const quoted = composerQuotes.map(quote => quoteText(quote).split('\n').map(line => `> ${line}`).join('\n'));
   return [...quoted, text].filter(Boolean).join('\n\n');
 }
 async function uploadComposerFile(item, file, roomId) {
@@ -5318,6 +5706,8 @@ $('composerForm').addEventListener('submit', async event => {
   if (composerFiles.some(item => item.status === 'uploading')) { toast('Wait for the files to finish attaching.'); return; }
   const typed = $('draft').value.trim();
   const sentQuotes = composerQuotes;
+  const review = sentQuotes.find(quote => typeof quote !== 'string');
+  if (review && currentMode !== 'ask') { toast('Choose Ask to send review comments.'); return; }
   const body = withQuotes(typed);
   const sentFiles = composerFiles.filter(item => item.status === 'ready');
   const attachments = sentFiles.length ? sentFiles.map(item => item.attachment.id) : undefined;
@@ -5416,7 +5806,10 @@ $('composerForm').addEventListener('submit', async event => {
   const working = projectApplies();
   if (projectBlocked()) { renderCompareAgents(); return; }
   const worktrees = worktreeMode();
-  const payload = { ...(autoOptions?.freeOnly ? { freeOnly: true } : {}), ...(worktrees || mode === 'discuss' ? { worktrees } : {}), body, mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
+  const payload = { ...(autoOptions?.freeOnly ? { freeOnly: true } : {}), ...(worktrees || mode === 'discuss' ? { worktrees } : {}),
+    body: review && !typed ? 'Address these workspace review comments.\n\n' + body : body,
+    ...(review?.candidate ? { reviewTree: review.candidate } : {}),
+    mode, runtimeId, model, effort, webSearch, compareRuntimeIds, compareModels, compareEfforts, attachments, ...(replyToMessageId ? { replyToMessageId } : {}) };
   // If Auto's pick fails, the prompt is retried on its next pick for the same text and settings.
   const autoFailover = mode === 'ask' && routed ? { text: typed, options: autoOptions, runtimeId, model, attempt: 0 } : undefined;
   if (roomBusy(selected.id)) {
@@ -5728,6 +6121,9 @@ async function promptAction(prompt, action) {
     editingPrompt = { conversationId: source.id, id: prompt.id, hasFiles };
     $('editPromptBody').value = prompt.body;
     $('editPromptBody').required = !hasFiles;
+    $('editPromptRestoreOption').hidden = !source.askWorkspace || source.project?.access === 'read' ||
+      prompt.workspaceChanges?.folder !== source.askWorkspace.path || !prompt.workspaceChanges?.before?.indexTree;
+    $('editPromptRestoreFiles').checked = false;
     $('editPromptDialog').showModal();
     $('editPromptBody').focus();
     return;
@@ -5764,8 +6160,9 @@ $('editPromptForm').addEventListener('submit', async event => {
   if (!target || (!body && !target.hasFiles) || roomBusy(target.conversationId) || conversationMutation) return;
   const source = state.conversations.find(item => item.id === target.conversationId);
   if (!source || source.archivedAt) return;
+  const restoreFiles = !$('editPromptRestoreOption').hidden && $('editPromptRestoreFiles').checked;
   $('editPromptDialog').close();
-  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body }, { working: Boolean(source.project), label: 'Resending edited prompt...' });
+  await runPromptRequest(source.id, `/api/conversations/${source.id}/messages/${target.id}/edit`, { body, restoreFiles }, { working: Boolean(source.project), label: 'Resending edited prompt...' });
 });
 mentionController = installMentionAutocomplete({
   textarea: $('draft'),
@@ -5862,7 +6259,7 @@ $('addFolder').onclick = () => {
 $('newChat').onclick = () => setRoom(DRAFT_ID);
 $('newProjectChat').onclick = () => {
   const selected = room();
-  if (selected?.project?.path && !selected.draft) void createChatIn(selected.folderId, { ...selected.project, access: 'auto' });
+  if (selected?.project?.path && !selected.draft) void createChatIn(selected.folderId, { path: selected.askWorkspace?.source || selected.project.path, access: 'auto' });
 };
 let creatingScopedChat = false;
 async function createChatIn(folderId, project, trigger = document.activeElement) {
@@ -6058,6 +6455,7 @@ function renderPage() {
   lastSettingsHash = settings ? location.hash : '';
   const status = location.hash === '#status';
   const usage = location.hash === '#usage';
+  const reviews = location.hash === '#reviews';
   const brief = isBriefHash();
   const teammateRoute = parseTeammateHash();
   const activeTeammate = teammateRoute ? (state?.teammates || []).find(item => item.id === teammateRoute.id) : null;
@@ -6084,14 +6482,20 @@ function renderPage() {
   $('teammatePage').hidden = !activeTeammate;
   $('spacePage').hidden = !activeSpace;
   $('usagePage').hidden = !usage;
+  const enteredReviews = reviews && $('reviewsPage').hidden;
+  $('reviewsPage').hidden = !reviews;
   $('tasksPage').hidden = !tasksFolder;
-  const auxiliary = settings || status || usage || brief || Boolean(activeTeammate) || Boolean(activeSpace) || Boolean(tasksFolder);
+  const auxiliary = settings || status || usage || reviews || brief || Boolean(activeTeammate) || Boolean(activeSpace) || Boolean(tasksFolder);
   $('settingsPage').hidden = !settings;
   $('statusPage').hidden = !status;
   $('chatPage').hidden = auxiliary;
   $('inspector').classList.toggle('hidden', auxiliary);
   document.querySelector('.shell').classList.toggle('show-settings', auxiliary);
   $('openBrief')?.classList.toggle('active', brief);
+  $('openReviews').classList.toggle('active', reviews);
+  if (reviews) $('openReviews').setAttribute('aria-current', 'page');
+  else $('openReviews').removeAttribute('aria-current');
+  if (enteredReviews) pullRequestQueue.show();
   if (brief) $('openBrief')?.setAttribute('aria-current', 'page');
   else $('openBrief')?.removeAttribute('aria-current');
   $('openSettings').classList.toggle('active', settings);
@@ -6788,7 +7192,8 @@ function restoreDraft() {
   $('draft').value = localStorage.getItem(`convoke-draft:${currentRoomId}`) || ''; growComposer();
   let quotes = [];
   try { quotes = JSON.parse(localStorage.getItem(`convoke-quotes:${currentRoomId}`) || '[]'); } catch { /* ignore a corrupt entry */ }
-  composerQuotes = Array.isArray(quotes) ? quotes.filter(quote => typeof quote === 'string') : [];
+  composerQuotes = Array.isArray(quotes) ? quotes.filter(quote => typeof quote === 'string' ||
+    (quote && typeof quote.text === 'string' && typeof quote.candidate === 'string')) : [];
   renderQuoteTray();
   syncSendButton();
   syncPromptSuggestion();
@@ -6899,7 +7304,101 @@ $('threadFindInput').addEventListener('keydown', event => {
   }
 });
 // Shortcut hints name the modifier the keydown handler below actually accepts on this platform.
-if (/Mac|iPhone|iPad/.test(navigator.platform)) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl';
+const ALT_KEY = IS_MAC ? '⌥' : 'Alt';
+if (IS_MAC) for (const node of document.querySelectorAll('[data-mod-key]')) node.textContent = '⌘';
+function switchMode(mode) {
+  currentMode = mode; renderModes(); renderInspector(); syncSendButton();
+}
+function focusConversationSearch() {
+  if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click();
+  $('conversationSearch').focus();
+  $('conversationSearch').select();
+}
+// Visible sidebar chats in order (Working first, then folders and the rest); collapsed folders are skipped.
+function sidebarConversationIds() {
+  return [...document.querySelectorAll('#roomList .nav-item[data-room-id], #snoozedRooms[open] .nav-item[data-room-id]')]
+    .filter(node => node.getClientRects().length).map(node => node.dataset.roomId);
+}
+function stepConversation(delta) {
+  const ids = [...new Set(sidebarConversationIds())];
+  if (!ids.length) return false;
+  const index = ids.indexOf(currentRoomId);
+  const next = ids[index < 0 ? (delta > 0 ? 0 : ids.length - 1) : (index + delta + ids.length) % ids.length];
+  if (!next || (next === currentRoomId && !auxiliaryHash())) return false;
+  setRoom(next);
+  document.querySelector(`#roomList .nav-item[data-room-id="${CSS.escape(next)}"], #snoozedList .nav-item[data-room-id="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' });
+  return true;
+}
+function paletteChats() {
+  const times = conversationActivityTimes();
+  const running = new Set((state?.operations || []).map(operation => operation.conversationId));
+  const folders = new Map((state?.folders || []).map(folder => [folder.id, folder.name]));
+  const conversations = (state?.conversations || []).filter(c => !(c.id === currentRoomId && !auxiliaryHash()));
+  const ordered = [...sortConversations(conversations.filter(c => !c.archivedAt), 'recent', times), ...sortConversations(conversations.filter(c => c.archivedAt), 'recent', times)];
+  return ordered.map(c => ({
+    id: 'chat:' + c.id, conversationId: c.id, group: 'Chats', label: c.title,
+    detail: [running.has(c.id) ? 'Working' : '', snoozeActive(c) ? 'Snoozed' : '', c.archivedAt ? 'Archived' : '', folders.get(c.folderId) || '', c.askWorkspace?.branch || (c.project ? projectName(c.project) : ''), timeAgo(times.get(c.id) || Date.parse(c.createdAt))].filter(Boolean).join(' · '),
+    run: () => setRoom(c.id),
+  }));
+}
+function paletteCommands() {
+  const selected = state ? room() : null;
+  const real = Boolean(selected && !selected.draft);
+  const inChat = real && !auxiliaryHash();
+  const link = real ? selected.pullRequests?.at(-1) : null;
+  const worktreeReady = Boolean(selected?.project && !$('askWorktreeButton').hidden && !$('askWorktreeButton').disabled && !auxiliaryHash());
+  const attention = latestAttention?.items?.find(item => item.conversationId && item.conversationId !== currentRoomId);
+  const go = hash => () => { location.hash = hash; };
+  const command = (id, label, run, extra = {}) => ({ id, group: 'Commands', label, run, ...extra });
+  return [
+    command('new-chat', 'New chat', () => $('newChat').click(), { shortcut: MOD_KEY + ' N' }),
+    command('new-worktree', 'New worktree chat', () => openAskWorktreeDialog(), { keywords: 'branch git isolated', disabled: !worktreeReady }),
+    command('pr-worktree', 'Start a worktree from a pull request…', () => openAskWorktreeDialog({ source: 'pr' }), { keywords: 'checkout review pr', disabled: !worktreeReady }),
+    command('attention-next', 'Go to the next chat that needs you', () => setRoom(attention.conversationId), { detail: attention ? attention.roomTitle + ' · ' + attention.label : '', disabled: !attention, keywords: 'inbox approval waiting' }),
+    command('next-chat', 'Next chat', () => stepConversation(1), { shortcut: ALT_KEY + ' ↓' }),
+    command('previous-chat', 'Previous chat', () => stepConversation(-1), { shortcut: ALT_KEY + ' ↑' }),
+    command('search-chats', 'Search chats in the sidebar', focusConversationSearch, { shortcut: MOD_KEY + ' ⇧ F' }),
+    command('find', 'Find in this chat', () => openThreadFind(), { shortcut: MOD_KEY + ' F', disabled: !inChat }),
+    command('inbox', 'Open the attention inbox', () => $('attentionInbox').togglePopover(), { shortcut: ALT_KEY + ' I' }),
+    command('reviews', 'Open pull requests', go('#reviews'), { keywords: 'review queue pr github' }),
+    command('brief', 'Open Today’s Brief', go('#brief')),
+    command('mode-ask', 'Switch to Ask', () => switchMode('ask'), { shortcut: ALT_KEY + ' 1', disabled: auxiliaryHash() }),
+    command('mode-compare', 'Switch to Compare', () => switchMode('compare'), { shortcut: ALT_KEY + ' 2', disabled: auxiliaryHash() }),
+    command('mode-fusion', 'Switch to Synthesize', () => switchMode('fusion'), { shortcut: ALT_KEY + ' 3', disabled: auxiliaryHash() }),
+    command('mode-discuss', 'Switch to Discuss', () => switchMode('discuss'), { shortcut: ALT_KEY + ' 4', disabled: auxiliaryHash() }),
+    command('model', 'Choose model', () => $('singleAgentPicker').togglePopover(), { shortcut: MOD_KEY + ' ⇧ M', disabled: auxiliaryHash() || currentMode !== 'ask' || $('modelPill').disabled }),
+    command('terminal', 'Toggle terminal', () => terminalDrawer.toggle(), { shortcut: MOD_KEY + ' J', disabled: auxiliaryHash() }),
+    command('sidebar', 'Toggle sidebar', () => document.querySelector('[data-toggle-sidebar]')?.click(), { shortcut: MOD_KEY + ' \\' }),
+    command('panel-diff', 'Show Git diff', () => openWorkspacePanel('diff'), { disabled: !inChat || $('inspectorTabDiff').hidden }),
+    command('panel-files', 'Show workspace files', () => openWorkspacePanel('files'), { disabled: !inChat || $('inspectorTabFiles').hidden }),
+    command('panel-prs', 'Show this chat’s pull requests', () => openWorkspacePanel('prs'), { disabled: !inChat || !link }),
+    command('watch-pr', link?.watch?.enabled ? 'Stop watching this pull request' : 'Watch this pull request', () => togglePullRequestWatch(selected, link), { keywords: 'pr ci checks review wake', disabled: !inChat || !link || (!link.watch?.enabled && !pullRequestWatchAgent(selected, link)) }),
+    command('pin', selected?.pinnedAt ? 'Unpin this chat' : 'Pin this chat', () => pinConversation(selected), { disabled: !inChat || conversationMutation }),
+    command('snooze', snoozeActive(selected) ? 'Unsnooze this chat' : 'Snooze this chat…', () => snoozeConversation(selected), { keywords: 'later remind hide', disabled: !inChat || conversationMutation || Boolean(selected?.archivedAt) }),
+    command('rename', 'Rename this chat…', () => openRenameConversation(selected), { disabled: !inChat || conversationMutation }),
+    command('archive', selected?.archivedAt ? 'Restore this chat' : 'Archive this chat', () => archiveConversation(selected), { disabled: !inChat || Boolean(conversationArchiveBlocked(selected)) }),
+    command('settings', 'Open settings', go('#settings')),
+    command('status', 'Open agent status', go('#status')),
+    command('usage', 'Open token usage', go('#usage')),
+    command('shortcuts', 'Show keyboard shortcuts', () => commandPalette.open('>'), { shortcut: MOD_KEY + ' /', keywords: 'keys help' }),
+  ];
+}
+async function togglePullRequestWatch(selected, link) {
+  if (!selected || !link) return;
+  const enabled = !link.watch?.enabled;
+  const runtimeId = enabled ? pullRequestWatchAgent(selected, link) : null;
+  try {
+    await request(`/api/conversations/${encodeURIComponent(selected.id)}/pull-requests/${encodeURIComponent(link.id)}/watch`, { method: 'POST', body: JSON.stringify(enabled ? { enabled, runtimeId } : { enabled: false }) });
+    toast(enabled ? `Watching. ${chatRuntimeNames[runtimeId] || runtimeId} responds here when checks fail or reviewers comment.` : 'Stopped watching this pull request.');
+  } catch (error) { toast(error.message, { tone: 'error' }); }
+}
+const commandPalette = installCommandPalette({
+  dialog: $('commandPalette'), input: $('commandPaletteInput'), list: $('commandPaletteList'), child,
+  getCommands: paletteCommands, getChats: paletteChats,
+  searchMessages: query => new Set(filterConversations(state?.conversations || [], state?.messages || [], query).map(c => c.id)),
+});
 document.addEventListener('keydown', event => {
   if (event.isComposing || event.repeat) return;
   const openDialog = document.querySelector('dialog[open]');
@@ -6919,9 +7418,23 @@ document.addEventListener('keydown', event => {
     if (key === 'k' || key === 'n') {
       event.preventDefault();
       if (key === 'n') $('newChat').click();
-      else { if (leftCollapsed()) document.querySelector('[data-toggle-sidebar]').click(); $('conversationSearch').focus(); $('conversationSearch').select(); }
+      else commandPalette.open();
       return;
     }
+  }
+  // Command palette: commands only (Ctrl+Shift+P, Ctrl+/); sidebar search keeps Ctrl+Shift+F.
+  if ((event.ctrlKey || event.metaKey) && !event.altKey && ((event.shiftKey && ['p', 'f'].includes(event.key.toLowerCase())) || (!event.shiftKey && event.key === '/'))) {
+    if (openDialog && openDialog !== $('commandPalette')) return;
+    event.preventDefault();
+    if (event.key.toLowerCase() === 'f') { commandPalette.close(); focusConversationSearch(); }
+    else commandPalette.open('>');
+    return;
+  }
+  // Alt+Up/Down move through the sidebar's chats. On a Mac, Option+arrows keep moving the caret in text fields.
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'ArrowDown'].includes(event.key)) {
+    if (openDialog || (IS_MAC && event.target.closest?.('input, textarea, [contenteditable="true"]'))) return;
+    if (stepConversation(event.key === 'ArrowDown' ? 1 : -1)) event.preventDefault();
+    return;
   }
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'j') {
     if (!openDialog && !auxiliaryHash() && terminalDrawer.toggle()) event.preventDefault();
@@ -6946,7 +7459,7 @@ document.addEventListener('keydown', event => {
       const targetMode = ['ask', 'compare', 'fusion', 'discuss'][Number(event.key) - 1];
       if (targetMode) {
         event.preventDefault();
-        currentMode = targetMode; renderModes(); renderInspector(); syncSendButton();
+        switchMode(targetMode);
       }
     }
     return;

@@ -62,6 +62,45 @@ Google support uses the official Antigravity ACP runtime, separate provider sign
 
 Native provider adapters share a capability and session contract. Ask and Discuss each retain their own provider sessions per conversation across restarts. Discuss sends current room notes and unread messages when resuming. Branches copy the room configuration and notes with fresh sessions. Compare, Synthesize, and CLI compatibility use fresh sessions. Failed native turns are not retried automatically.
 
+## Ask worktrees and code review
+
+Attach the root of a local Git repository in Ask. Choose **New worktree**, select a base branch, and send the first prompt. Existing project chats offer **New worktree chat** to start a separate conversation. Click the branch chip to open Workspace.
+
+To share repository actions, commit a `convoke.json` file with any of these optional shell commands.
+
+```json
+{
+  "scripts": {
+    "setup": "npm ci",
+    "dev": "npm run dev",
+    "test": "npm test",
+    "cleanup": "npm run clean"
+  }
+}
+```
+
+The worktree dialog shows the commands from the selected commit. If you enable them, setup runs before the first Ask turn. Start the dev server or run tests from Workspace. Archiving stops the dev server started there and runs the configured cleanup. The checkout and branch remain available after archiving.
+
+**Git diff** can show a captured Ask turn, current uncommitted changes, the worktree against its base, or an individual commit. Turn changes come from before-and-after snapshots. **Files** lists tracked and unignored files with a text preview for files up to 256 KB. Add comments from either panel and send them together from the composer.
+
+In an isolated Ask worktree, **Edit prompt** can also restore the worktree files and staging to the checkpoint before the prompt. Close terminals and other chats using the worktree before restoring. The restore covers tracked files and non-ignored untracked files and preserves commit history.
+
+## Pull requests: start, watch, and merge
+
+In **New worktree**, choose **Pull request** and enter its number or GitHub URL. Convoke uses the `gh` CLI to fetch the pull request’s head commit from `origin` into a new worktree, titles the chat after the pull request, and links it in **PRs**. **Push branch**, **Commit and push**, and **Open PR** in **Git diff** update the pull request’s own branch. For a fork, Convoke pushes to the fork’s HTTPS URL, which needs write access there.
+
+In **PRs**, **Watch this PR** checks GitHub every minute. Failed checks on the current head commit and new reviews or comments from anyone other than your `gh` account wake the chat’s agent in the pull request’s checkout. The wake message includes failed log excerpts and the feedback, and asks the agent to fix and push. Activity from before you start watching is skipped. A busy chat gets the message when its reply finishes. After three responses without a new commit, watching pauses and the Attention Inbox asks you to look. A new commit resumes it. A merged or closed pull request stops the watch.
+
+**Merge** in **PRs** squashes, merges, or rebases the commit you reviewed. GitHub refuses the merge if the branch moved since. **Delete branch** removes a same-repository head branch on GitHub after the merge. Draft pull requests show **Ready for review** instead.
+
+**Pull requests** in the sidebar lists pull requests linked to your chats, with failing checks and requested changes first. It also lists open pull requests waiting for your review and your own open pull requests, from `gh search`. When one belongs to a repository attached to a chat, **Review in worktree** opens the worktree dialog at that pull request.
+
+## Thread organization and keyboard
+
+Chats with a running agent move to **Working** at the top of the sidebar. **Snooze** in a chat’s menu hides it under **Snoozed** for an hour, until this evening, until tomorrow morning, until next Monday, or until a time you pick. A snoozed chat returns early when it needs you, such as for an approval, an error, or a finished reply.
+
+**Ctrl+K** (**⌘K** on a Mac) opens the command palette. Type to jump to a chat by title or message, or to run a command such as **New worktree chat**, **Watch this pull request**, **Snooze this chat**, a mode switch, or a panel. Start with `>` for commands only, or press **Ctrl+Shift+P** or **Ctrl+/**. **Ctrl+Shift+F** focuses the sidebar search. **Alt+↑** and **Alt+↓** move to the previous or next chat in sidebar order. On a Mac, they move the caret instead while you type in a text field.
+
 ## Local runtime access
 
 From the app directory, run `npm run --silent convoke -- help` for JSON CLI commands. `list` shows conversation IDs. `launch` accepts a JSON prompt and mode, including Compare and Discuss. `spawn` takes a parent project conversation and starts an Ask agent in its own worktree. Both commands accept `-` to read JSON from stdin. The returned turn ID works with `wait`. `browser` prints the loopback URL and sign-in credentials for the same running workspace. Treat the password as private.

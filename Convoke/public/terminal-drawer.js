@@ -305,6 +305,7 @@ export function installTerminalDrawer({ getRoom, request, toast, onHide }) {
 
   // Opens the drawer on a chat's terminal, e.g. from the Attention Inbox.
   async function showTerminal(roomId, terminalId) {
+    if (!roomTerminals.get(roomId)?.some(item => item.id === terminalId)) roomTerminals.delete(roomId);
     try { await loadTerminals(roomId); } catch (error) { toast('Could not load terminals: ' + error.message, { tone: 'error' }); return false; }
     if (getRoom()?.id !== roomId || !(roomTerminals.get(roomId) || []).some(item => item.id === terminalId)) return false;
     openRooms.add(roomId);

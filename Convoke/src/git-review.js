@@ -8,11 +8,11 @@ import path from 'node:path';
 import { parsePorcelainStatus } from './git-projects.js';
 
 const exec = promisify(execFile);
-async function git(cwd, args, options = {}) {
+export async function git(cwd, args, options = {}) {
   const { stdout } = await exec('git', ['--literal-pathspecs', ...args], { cwd, timeout: 60000, windowsHide: true, maxBuffer: 8 * 1024 * 1024, ...options });
   return stdout.trimEnd();
 }
-async function checkRoot(folder) {
+export async function checkRoot(folder) {
   const top = await realpath(await git(folder, ['rev-parse', '--show-toplevel']));
   if (path.relative(top, await realpath(folder))) throw new Error('Attach the repository root to use Git review actions or worktrees.');
 }
@@ -111,7 +111,17 @@ export async function checkReviewBranch(cwd, branch) {
   if (await git(cwd, ['branch', '--show-current']) !== branch) throw new Error(`Check out ${branch} before sending feedback for this pull request.`);
 }
 
-export async function reviewAction(project, tree, { action, file, message, expectedBranch }, { ghImpl = runGh, generateMessage, onPullRequest } = {}) {
+// A worktree started from a pull request pushes its local branch to the PR's head branch.
+async function pushPullRequest(cwd, branch, pullRequest) {
+  const remote = pullRequest.pushUrl || 'origin';
+  try {
+    await git(cwd, ['push', remote, 'refs/heads/' + branch + ':refs/heads/' + pullRequest.headRef], { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  } catch (error) {
+    throw new Error('Could not push to ' + pullRequest.headRef + '. ' + (error.stderr?.trim() || error.message));
+  }
+}
+
+export async function reviewAction(project, tree, { action, file, message, expectedBranch }, { ghImpl = runGh, generateMessage, onPullRequest, pullRequest = null } = {}) {
   if (!canEditProject(project)) throw new Error('Enable edit access for Git actions.');
   await checkRoot(project.path);
   if (tree) await checkCandidate(tree, project);
@@ -130,7 +140,7 @@ export async function reviewAction(project, tree, { action, file, message, expec
     if (publish) {
       if (!branch) throw new Error('Check out a branch before pushing.');
       if (expectedBranch && branch !== expectedBranch) throw new Error('The checked-out branch changed. Refresh the diff before pushing.');
-      await git(cwd, ['remote', 'get-url', '--push', 'origin']).catch(() => {
+      if (!pullRequest) await git(cwd, ['remote', 'get-url', '--push', 'origin']).catch(() => {
         throw new Error('Configure an origin remote before pushing.');
       });
     }
@@ -138,6 +148,14 @@ export async function reviewAction(project, tree, { action, file, message, expec
       if (message != null && typeof message !== 'string') throw new Error('Invalid commit message.');
       const text = message?.trim() ? message : await generateMessage(await stagedMessageContext(cwd));
       await git(cwd, ['commit', '-m', text]);
+    }
+    if (publish && pullRequest) {
+      try { await pushPullRequest(cwd, branch, pullRequest); }
+      catch (error) {
+        if (action === 'push') throw error;
+        throw new Error('Commit saved locally. ' + error.message);
+      }
+      return (action === 'commit-push' ? 'Committed and pushed to ' : 'Pushed to ') + 'pull request #' + pullRequest.number + ' (' + pullRequest.headRef + ').';
     }
     if (publish) {
       const ref = 'refs/heads/' + branch;
@@ -155,6 +173,11 @@ export async function reviewAction(project, tree, { action, file, message, expec
     if (!branch) throw new Error('Check out a branch before opening a PR.');
     if (expectedBranch && branch !== expectedBranch) throw new Error('The checked-out branch changed. Refresh the diff before opening a PR.');
     if (await git(cwd, ['status', '--porcelain'])) throw new Error('Commit or clear pending changes before publishing.');
+    if (pullRequest) {
+      await pushPullRequest(cwd, branch, pullRequest);
+      onPullRequest?.({ url: pullRequest.url, branch, head: pullRequest.headRef, pushUrl: pullRequest.pushUrl });
+      return pullRequest.url;
+    }
     const gh = args => ghImpl(cwd, args);
     const origin = await git(cwd, ['remote', 'get-url', 'origin']);
     // Resolve the destination and validate GitHub access before publishing any commits.
