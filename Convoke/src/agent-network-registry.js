@@ -8,6 +8,12 @@ import {
   ownerPrincipalId,
 } from './agent-network-contract.js';
 
+function assertConnectorName(connector) {
+  if (typeof connector !== 'string' || !/^(?:local-mcp:(?:dot|duet)|launcher)$/.test(connector)) {
+    throw invalidInput('Unknown local connector.');
+  }
+}
+
 function tokenValue() {
   return NETWORK_TOKEN_PREFIX + randomBytes(24).toString('base64url');
 }
@@ -19,6 +25,7 @@ function publicGrant(row) {
     agent_id: row.agent_id,
     resource: row.resource,
     kind: row.kind,
+    connector: row.connector ?? null,
     scopes: JSON.parse(row.scopes),
     issued_at: row.issued_at,
     expires_at: row.expires_at ?? null,
@@ -92,7 +99,7 @@ export class AgentNetworkRegistry {
     return `${base.slice(0, 30)}-${this.newId('ag').slice(-8)}`.toLowerCase();
   }
 
-  _issueGrantUnsafe(agentId, { kind = 'local', scopes = ALL_NETWORK_SCOPES, expiresAt = null } = {}, at = this._nowIso()) {
+  _issueGrantUnsafe(agentId, { kind = 'local', scopes = ALL_NETWORK_SCOPES, expiresAt = null, connector = null } = {}, at = this._nowIso()) {
     if (!['local', 'remote', 'bearer'].includes(kind)) throw invalidInput('Grant kind must be local, remote, or bearer.');
     if (!Array.isArray(scopes) || !scopes.length) throw invalidInput('Choose at least one network scope.');
     if (new Set(scopes).size !== scopes.length || scopes.some(scope => !ALL_NETWORK_SCOPES.includes(scope))) {
@@ -108,9 +115,9 @@ export class AgentNetworkRegistry {
     const resource = `/mcp/network/${agentId}`;
     this.store.db.prepare(`
       INSERT INTO agent_grants (
-        id, agent_id, owner_network_id, resource, kind, scopes, credential_hash, issued_at, expires_at, revoked_at, revoked_reason
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-    `).run(grantId, agentId, this.ownerNetworkId, resource, kind, JSON.stringify([...scopes]), hashNetworkToken(token), at, expires);
+        id, agent_id, owner_network_id, resource, kind, scopes, credential_hash, issued_at, expires_at, revoked_at, revoked_reason, connector
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)
+    `).run(grantId, agentId, this.ownerNetworkId, resource, kind, JSON.stringify([...scopes]), hashNetworkToken(token), at, expires, connector);
     this.store.audit({
       actorId: this.ownerPrincipalId, operation: 'grant.issued', objectType: 'grant', objectId: grantId, at,
     });
@@ -195,6 +202,39 @@ export class AgentNetworkRegistry {
       });
       const issued = this._issueGrantUnsafe(agentId, input, at);
       return { agent: publicAgent(row), token: issued.token, grant: issued.grant };
+    });
+  }
+
+  // Issues a local credential owned by one connector (for example local-mcp:dot or launcher).
+  // The caller revokes the connector's previous credentials once the new one is installed.
+  issueConnectorGrant(agentId, connector) {
+    assertConnectorName(connector);
+    return this.store.transaction(() => {
+      const row = this._requireAgentRow(agentId);
+      if (row.status === 'revoked') throw invalidInput('A revoked agent cannot receive a new credential.');
+      const at = this._nowIso();
+      const issued = this._issueGrantUnsafe(agentId, { kind: 'local', scopes: ALL_NETWORK_SCOPES, connector }, at);
+      return { agent: publicAgent(this._agentRow(agentId)), token: issued.token, grant: issued.grant };
+    });
+  }
+
+  revokeConnectorGrants(agentId, connector, { exceptGrantId = null, reason = 'connector_removed' } = {}) {
+    assertPrefixedId('ag', agentId, 'agent ID');
+    assertConnectorName(connector);
+    if (!['connector_removed', 'connector_replaced'].includes(reason)) throw invalidInput('Invalid grant revocation reason.');
+    return this.store.transaction(() => {
+      this._requireAgentRow(agentId);
+      const at = this._nowIso();
+      const rows = this.store.db.prepare(`
+        SELECT id FROM agent_grants
+        WHERE agent_id = ? AND owner_network_id = ? AND connector = ? AND revoked_at IS NULL AND id IS NOT ?
+      `).all(agentId, this.ownerNetworkId, connector, exceptGrantId);
+      const update = this.store.db.prepare('UPDATE agent_grants SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL');
+      for (const { id } of rows) {
+        update.run(at, reason, id);
+        this.store.audit({ actorId: this.ownerPrincipalId, operation: 'grant.revoked', objectType: 'grant', objectId: id, reason, at });
+      }
+      return { revoked: rows.length };
     });
   }
 

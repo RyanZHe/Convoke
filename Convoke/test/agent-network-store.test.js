@@ -36,15 +36,28 @@ test('existing v1 databases migrate additively to the current schema without los
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-upgrade-'));
   const filename = path.join(dir, 'agent-network.sqlite');
   try {
+    // Seed with plain SQL: today's registry writes columns that a v1 database does not have yet.
     const old = new AgentNetworkService({ filename, migrations: [AGENT_NETWORK_MIGRATIONS[0]] });
-    const dot = old.createAgent({ provider: 'openai', name: 'Dot' });
+    const dotId = 'ag_00000000-0000-4000-8000-0000000000d1';
+    const grantId = 'grt_00000000-0000-4000-8000-0000000000d1';
+    const at = new Date().toISOString();
+    old.store.db.prepare(`
+      INSERT INTO agents (id, owner_network_id, provider, handle, display_name, description, status, created_at, revoked_at, last_seen_at)
+      VALUES (?, ?, 'openai', 'dot', 'Dot', NULL, 'active', ?, NULL, NULL)
+    `).run(dotId, old.ownerNetworkId, at);
+    old.store.db.prepare(`
+      INSERT INTO agent_grants (id, agent_id, owner_network_id, resource, kind, scopes, credential_hash, issued_at)
+      VALUES (?, ?, ?, ?, 'local', '["agent:read"]', 'hash-v1', ?)
+    `).run(grantId, dotId, old.ownerNetworkId, `/mcp/network/${dotId}`, at);
     assert.equal(old.store.schemaVersion, 1);
     old.close();
 
     const upgraded = new AgentNetworkService({ filename });
     assert.equal(upgraded.store.schemaVersion, AGENT_NETWORK_SCHEMA_VERSION);
-    assert.equal(upgraded.getAgent(dot.agent.id).name, 'Dot');
+    assert.equal(upgraded.getAgent(dotId).name, 'Dot');
     assert.equal(upgraded.store.db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN ('network_oauth', 'network_event_subscriptions')").get().count, 2);
+    assert.equal(upgraded.store.db.prepare('SELECT connector FROM agent_grants WHERE id = ?').get(grantId).connector, null, 'existing grants gain an empty connector column');
+    assert.equal(upgraded.issueConnectorGrant(dotId, 'launcher').grant.connector, 'launcher');
     upgraded.close();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

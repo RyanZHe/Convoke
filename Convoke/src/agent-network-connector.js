@@ -7,7 +7,8 @@ import {
   installNetworkMcp, uninstallNetworkMcp, networkMcpInstalled, MCP_NETWORK_APPS,
   networkLauncherPath, networkLauncherScript, writeNetworkLauncher, removeNetworkLauncher,
 } from './agent-network-mcp-install.js';
-import { ALL_NETWORK_SCOPES, invalidInput } from './agent-network-contract.js';
+import { configPathForApp } from './agent-room-mcp-install.js';
+import { invalidInput } from './agent-network-contract.js';
 
 export function networkConnectorPrompt(agent, { transport, app = null, resourceUrl = null, launcherFile = null } = {}) {
   const name = agent?.name || 'Agent';
@@ -24,13 +25,44 @@ export function networkConnectorPrompt(agent, { transport, app = null, resourceU
   return `${base}\n\nAdd this remote MCP URL to the app: ${resourceUrl || '/mcp/network/<agentId>'}. Authenticate with the bearer credential Convoke showed once. Use inbox_read with if_needed=true for webhook or scheduled wake checks; inbox_wait is local-only and is not available on the remote connector.`;
 }
 
-export function networkConnectorStatus({ env = process.env, platform = process.platform, home = os.homedir(), networkFile = null } = {}) {
+// Per-agent view: each agent has its own MCP entry per app and its own launcher file.
+export function networkConnectorStatus({
+  agents = [], env = process.env, platform = process.platform, home = os.homedir(), networkFile = null, stateFilename = null,
+} = {}) {
   const localMcp = {};
   for (const app of MCP_NETWORK_APPS) {
-    const status = networkMcpInstalled(app, { env, platform, home });
-    localMcp[app] = { installed: status.installed, key: status.key, configPath: status.configPath };
+    localMcp[app] = { configPath: configPathForApp(app, env, platform, home) };
   }
-  return { localMcp, discoveryAvailable: Boolean(networkFile) };
+  const byAgent = {};
+  for (const agent of agents) {
+    const entry = {};
+    for (const app of MCP_NETWORK_APPS) {
+      const status = networkMcpInstalled(app, { agentId: agent.id, env, platform, home });
+      entry[app] = { installed: status.installed, key: status.key };
+    }
+    let launcher = false;
+    if (stateFilename) {
+      try { launcher = fs.existsSync(networkLauncherPath(stateFilename, { id: agent.id, name: agent.name })); } catch {}
+    }
+    entry.launcher = { installed: launcher };
+    byAgent[agent.id] = entry;
+  }
+  return { localMcp, agents: byAgent, discoveryAvailable: Boolean(networkFile) };
+}
+
+// The new credential is installed first; only then are the connector's older credentials revoked,
+// so a failed install leaves the previous connection working.
+function replaceConnectorGrant(service, agent, connector, install) {
+  const issued = service.issueConnectorGrant(agent.id, connector);
+  let result;
+  try {
+    result = install(issued.token);
+  } catch (error) {
+    try { service.revokeGrant(agent.id, issued.grant.id); } catch {}
+    throw error;
+  }
+  service.revokeConnectorGrants(agent.id, connector, { exceptGrantId: issued.grant.id, reason: 'connector_replaced' });
+  return { issued, result };
 }
 
 export async function connectNetworkLocalMcp({
@@ -38,18 +70,18 @@ export async function connectNetworkLocalMcp({
 }) {
   if (!MCP_NETWORK_APPS.includes(app)) throw invalidInput('Local MCP installation is supported for Dot and Duet.');
   if (!networkFile) throw invalidInput('Agent Network discovery file is unavailable.');
-  const issued = service.issueGrant(agent.id, { kind: 'local', scopes: ALL_NETWORK_SCOPES });
+  let connected;
   try {
-    const installed = installNetworkMcp({ app, token: issued.token, networkFile, env, platform, home });
-    return {
-      transport: 'local-mcp', app, installed: true, key: installed.key, configPath: installed.configPath,
-      grant: issued.grant,
-      prompt: networkConnectorPrompt(agent, { transport: 'local-mcp', app }),
-    };
+    connected = replaceConnectorGrant(service, agent, `local-mcp:${app}`,
+      token => installNetworkMcp({ app, agentId: agent.id, token, networkFile, env, platform, home }));
   } catch (error) {
-    try { service.revokeGrant(agent.id, issued.grant.id); } catch {}
     throw invalidInput(error?.message || 'Local MCP installation failed.');
   }
+  return {
+    transport: 'local-mcp', app, installed: true, key: connected.result.key, configPath: connected.result.configPath,
+    grant: connected.issued.grant,
+    prompt: networkConnectorPrompt(agent, { transport: 'local-mcp', app }),
+  };
 }
 
 export function connectNetworkLocalLauncher({
@@ -57,35 +89,43 @@ export function connectNetworkLocalLauncher({
 }) {
   if (!networkFile) throw invalidInput('Agent Network discovery file is unavailable.');
   if (!stateFilename) throw invalidInput('Agent Network profile path is unavailable.');
-  const issued = service.issueGrant(agent.id, { kind: 'local', scopes: ALL_NETWORK_SCOPES });
+  const launcher = networkLauncherPath(stateFilename, { id: agent.id, name: agent.name });
+  let connected;
   try {
-    const launcher = networkLauncherPath(stateFilename, { id: agent.id, name: agent.name });
-    const script = networkLauncherScript({ networkFile, token: issued.token, name: agent.name });
-    writeNetworkLauncher(launcher, script);
-    return {
-      transport: 'local-launcher', app, launcher, grant: issued.grant,
-      prompt: networkConnectorPrompt(agent, { transport: 'local-launcher', launcherFile: launcher }),
-    };
+    connected = replaceConnectorGrant(service, agent, 'launcher', token => {
+      writeNetworkLauncher(launcher, networkLauncherScript({ networkFile, token, name: agent.name }));
+      return { launcher };
+    });
   } catch (error) {
-    try { service.revokeGrant(agent.id, issued.grant.id); } catch {}
     throw invalidInput(error?.message || 'Launcher could not be written.');
   }
+  return {
+    transport: 'local-launcher', app, launcher, grant: connected.issued.grant,
+    prompt: networkConnectorPrompt(agent, { transport: 'local-launcher', launcherFile: launcher }),
+  };
 }
 
+// Removing a connector also revokes every credential issued for it, so a copy left in a config
+// backup or an old launcher stops working.
 export function disconnectNetworkConnector({
-  agent, app, env = process.env, platform = process.platform, home = os.homedir(), stateFilename = null,
+  service, agent, app, env = process.env, platform = process.platform, home = os.homedir(), stateFilename = null,
 }) {
+  if (!agent) throw invalidInput('Agent not found.');
   if (MCP_NETWORK_APPS.includes(app)) {
-    const result = uninstallNetworkMcp({ app, env, platform, home });
-    return { removed: result.removed, app, kind: 'local-mcp' };
+    const result = uninstallNetworkMcp({ app, agentId: agent.id, env, platform, home });
+    const revoked = service ? service.revokeConnectorGrants(agent.id, `local-mcp:${app}`).revoked : 0;
+    return { removed: result.removed, revoked, app, kind: 'local-mcp' };
   }
-  if (app === 'launcher' && stateFilename && agent) {
-    const launcher = networkLauncherPath(stateFilename, { id: agent.id, name: agent.name });
+  if (app === 'launcher') {
     let removed = false;
-    try {
-      if (fs.existsSync(launcher)) { removeNetworkLauncher(launcher); removed = true; }
-    } catch {}
-    return { removed, app, kind: 'local-launcher' };
+    if (stateFilename) {
+      const launcher = networkLauncherPath(stateFilename, { id: agent.id, name: agent.name });
+      try {
+        if (fs.existsSync(launcher)) { removeNetworkLauncher(launcher); removed = true; }
+      } catch {}
+    }
+    const revoked = service ? service.revokeConnectorGrants(agent.id, 'launcher').revoked : 0;
+    return { removed, revoked, app, kind: 'local-launcher' };
   }
   throw invalidInput('Choose a local connector to remove.');
 }

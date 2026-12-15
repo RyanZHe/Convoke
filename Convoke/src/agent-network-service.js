@@ -96,13 +96,28 @@ export class AgentNetworkService {
     return result;
   }
 
+  // Periodic upkeep: the same expiry as recover(), without replacing the startup recovery counts
+  // that status() reports.
+  expireStale() {
+    this._assertOpen();
+    return this.store.transaction(() => ({
+      leases: this.inbox.expireLeases(),
+      chains: this.policy.expireChains(),
+    }));
+  }
+
   _noOp(reason) {
     return { lease_id: null, lease_until: null, items: [], has_more: false, no_op: true, reason };
   }
 
+  // Waiters and delivery listeners claim and dispatch in their own transactions, so they must
+  // only run after the caller's transaction (if any) has committed.
   _nudgeWaiters(agentId) {
-    const waiters = [...(this._waiters.get(agentId) || [])];
-    for (const waiter of waiters) waiter.check();
+    this.store.afterCommit(() => {
+      if (this.closed) return;
+      const waiters = [...(this._waiters.get(agentId) || [])];
+      for (const waiter of waiters) waiter.check();
+    });
   }
 
   onDelivery(listener) {
@@ -112,9 +127,11 @@ export class AgentNetworkService {
   }
 
   _notifyDelivery(agentId) {
-    for (const listener of this._deliveryListeners) {
-      try { listener(agentId); } catch {}
-    }
+    this.store.afterCommit(() => {
+      for (const listener of this._deliveryListeners) {
+        try { listener(agentId); } catch {}
+      }
+    });
   }
 
   close() {
@@ -430,6 +447,21 @@ export class AgentNetworkService {
     const result = this.registry.rotateCredential(agentId, input);
     this._nudgeWaiters(result.agent.id);
     this._notifyDelivery(result.agent.id);
+    return result;
+  }
+
+  issueConnectorGrant(agentId, connector) {
+    this._assertOpen();
+    return this.registry.issueConnectorGrant(agentId, connector);
+  }
+
+  revokeConnectorGrants(agentId, connector, options) {
+    this._assertOpen();
+    const result = this.registry.revokeConnectorGrants(agentId, connector, options);
+    if (result.revoked) {
+      this._nudgeWaiters(agentId);
+      this._notifyDelivery(agentId);
+    }
     return result;
   }
 

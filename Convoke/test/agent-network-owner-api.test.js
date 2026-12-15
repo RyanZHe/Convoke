@@ -316,29 +316,67 @@ test('owner API installs local connectors, maps legacy identities explicitly, an
 
     const initialConnectors = await api('/api/network/connectors');
     assert.equal(initialConnectors.status, 200);
-    assert.equal(initialConnectors.data.localMcp.dot.installed, false);
+    assert.equal(initialConnectors.data.agents[dot.agent.id].dot.installed, false);
+    assert.equal(initialConnectors.data.localMcp.dot.configPath, codexConfig);
     assert.equal(initialConnectors.data.discoveryAvailable, true);
+    const networkService = server.agentNetwork;
+    const tokenIn = (text, key) => new RegExp(`\\[mcp_servers\\.${key}\\.env\\][^[]*?CONVOKE_NETWORK_TOKEN = "(cvk_net_[^"]+)"`).exec(text)?.[1];
+    const authenticates = token => { try { networkService.authenticate(token); return true; } catch { return false; } };
+
     const installedDot = await api(`/api/network/agents/${dot.agent.id}/connect`, 'POST', { transport: 'local-mcp', app: 'dot' });
     assert.equal(installedDot.status, 201);
-    assert.equal(installedDot.data.key, 'convoke_network_dot');
+    assert.match(installedDot.data.key, /^convoke_network_dot_[0-9a-f]{12}$/);
     assert.equal(installedDot.data.configPath, codexConfig);
     assert.equal(installedDot.data.token, undefined);
+    assert.equal(installedDot.data.grant.connector, 'local-mcp:dot');
     assert.match(installedDot.data.prompt, /untrusted peer-authored data/i);
+    const firstDotToken = tokenIn(fs.readFileSync(codexConfig, 'utf8'), installedDot.data.key);
+    assert.ok(authenticates(firstDotToken));
+
+    // Reconnecting the same agent replaces its entry and revokes the old credential.
+    const reinstalledDot = await api(`/api/network/agents/${dot.agent.id}/connect`, 'POST', { transport: 'local-mcp', app: 'dot' });
+    assert.equal(reinstalledDot.data.key, installedDot.data.key);
+    const dotToken = tokenIn(fs.readFileSync(codexConfig, 'utf8'), installedDot.data.key);
+    assert.notEqual(dotToken, firstDotToken);
+    assert.equal(authenticates(firstDotToken), false, 'the replaced credential is revoked');
+    assert.ok(authenticates(dotToken));
+
+    // A second OpenAI identity gets its own entry beside the first.
+    const dot2 = (await api('/api/network/agents', 'POST', { provider: 'openai', name: 'Dot Two' })).data;
+    const installedDot2 = await api(`/api/network/agents/${dot2.agent.id}/connect`, 'POST', { transport: 'local-mcp', app: 'dot' });
+    assert.notEqual(installedDot2.data.key, installedDot.data.key);
     const codexText = fs.readFileSync(codexConfig, 'utf8');
     assert.match(codexText, /\[mcp_servers\.convoke_dot\]/);
-    assert.match(codexText, /\[mcp_servers\.convoke_network_dot\]/);
-    assert.match(codexText, /CONVOKE_NETWORK_TOKEN = "cvk_net_/);
-    assert.equal((await api('/api/network/connectors')).data.localMcp.dot.installed, true);
-    assert.equal((await api(`/api/network/agents/${dot.agent.id}/disconnect`, 'POST', { app: 'dot' })).data.removed, true);
-    assert.match(fs.readFileSync(codexConfig, 'utf8'), /\[mcp_servers\.convoke_dot\]/);
-    assert.doesNotMatch(fs.readFileSync(codexConfig, 'utf8'), /convoke_network_dot/);
+    assert.equal(tokenIn(codexText, installedDot.data.key), dotToken, 'the first agent keeps its entry');
+    const dot2Token = tokenIn(codexText, installedDot2.data.key);
+    const connectors = (await api('/api/network/connectors')).data;
+    assert.equal(connectors.agents[dot.agent.id].dot.installed, true);
+    assert.equal(connectors.agents[dot2.agent.id].dot.installed, true);
+    assert.equal(connectors.agents[duet.agent.id].dot.installed, false);
+
+    // Removing one agent's entry removes only that entry and revokes its credential.
+    const removedDot = (await api(`/api/network/agents/${dot.agent.id}/disconnect`, 'POST', { app: 'dot' })).data;
+    assert.equal(removedDot.removed, true);
+    assert.equal(removedDot.revoked, 1);
+    assert.equal(authenticates(dotToken), false, 'a removed connector credential stops working');
+    assert.ok(authenticates(dot2Token));
+    const afterRemove = fs.readFileSync(codexConfig, 'utf8');
+    assert.match(afterRemove, /\[mcp_servers\.convoke_dot\]/);
+    assert.equal(afterRemove.includes(`[mcp_servers.${installedDot.data.key}]`), false);
+    assert.ok(afterRemove.includes(`[mcp_servers.${installedDot2.data.key}]`));
+    assert.equal((await api(`/api/network/agents/${dot2.agent.id}/disconnect`, 'POST', { app: 'dot' })).data.revoked, 1);
 
     const launcher = await api(`/api/network/agents/${grok.agent.id}/connect`, 'POST', { transport: 'local-launcher', app: 'grok' });
     assert.equal(launcher.status, 201);
     assert.match(launcher.data.launcher.replace(/\\/g, '/'), /agent-network\/grok-bot-.*\.cmd$/);
-    assert.match(fs.readFileSync(launcher.data.launcher, 'utf8'), /CONVOKE_NETWORK_TOKEN/);
-    assert.equal((await api(`/api/network/agents/${grok.agent.id}/disconnect`, 'POST', { app: 'launcher' })).data.removed, true);
+    const launcherToken = /CONVOKE_NETWORK_TOKEN=(cvk_net_[^"]+)"/.exec(fs.readFileSync(launcher.data.launcher, 'utf8'))?.[1];
+    assert.ok(authenticates(launcherToken));
+    assert.equal((await api('/api/network/connectors')).data.agents[grok.agent.id].launcher.installed, true);
+    const removedLauncher = (await api(`/api/network/agents/${grok.agent.id}/disconnect`, 'POST', { app: 'launcher' })).data;
+    assert.equal(removedLauncher.removed, true);
+    assert.equal(removedLauncher.revoked, 1);
     assert.equal(fs.existsSync(launcher.data.launcher), false);
+    assert.equal(authenticates(launcherToken), false, 'a removed launcher credential stops working');
 
     assert.equal((await api(`/api/network/agents/${dot.agent.id}/connect`, 'POST', { transport: 'remote' })).status, 409);
     assert.equal((await api(`/api/network/agents/${dot.agent.id}/connect`, 'POST', { transport: 'oauth' })).status, 409);
@@ -383,6 +421,28 @@ test('owner API installs local connectors, maps legacy identities explicitly, an
         timer.unref?.();
       });
     }
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('a server bound to every interface announces a loopback address local connectors accept', async () => {
+  const { readNetworkDiscovery } = await import('../src/agent-network-discovery.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-wildcard-'));
+  const stateFile = path.join(dir, 'state.json');
+  const server = createApp({
+    store: new Store(stateFile), env: { DATA_FILE: stateFile }, accessToken: 'desktop-token',
+    detectRuntimesImpl: async () => ({ runtimes: [] }), pullRequestWatchMs: 0,
+  });
+  await new Promise(resolve => server.listen(0, '0.0.0.0', resolve));
+  try {
+    assert.ok(server.agentNetwork);
+    const { url } = readNetworkDiscovery(networkDiscoveryPath(stateFile));
+    assert.equal(url, `http://127.0.0.1:${server.address().port}`);
+  } finally {
+    await new Promise(resolve => {
+      server.close(resolve);
+      server.closeAllConnections?.();
+    });
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

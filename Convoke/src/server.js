@@ -961,8 +961,11 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     if (!networkFile || !agentNetworkRuntime) return;
     const address = server.address();
     if (!address || typeof address !== 'object') return;
+    // A wildcard bind (0.0.0.0 / ::) is reachable on loopback; local connectors only accept loopback.
+    const host = address.address === '0.0.0.0' ? '127.0.0.1'
+      : address.address === '::' ? '::1' : address.address;
     try {
-      writeNetworkDiscovery(networkFile, `http://${address.family === 'IPv6' ? `[${address.address}]` : address.address}:${address.port}`);
+      writeNetworkDiscovery(networkFile, `http://${host.includes(':') ? `[${host}]` : host}:${address.port}`);
     } catch (error) {
       console.warn('Could not write the Agent Network address:', error.message);
     }

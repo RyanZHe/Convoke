@@ -99,3 +99,83 @@ test('inbox_wait supports timeout, abort, pause, credential rotation, and close 
     await ws.close();
   }
 });
+
+test('a waiter is woken only after the enclosing transaction commits, never from a rolled-back one', async () => {
+  const ws = await networkWorkspace();
+  try {
+    const service = ws.service;
+    const { dot, duet } = threeAgents(service);
+    allowPair(service, dot, duet);
+    let settled = null;
+    const waiting = service.inboxWait(duet.principal, { timeoutSeconds: 10 }).then(result => { settled = result; return result; });
+
+    // A send inside an outer transaction that later fails must not hand the waiter a lease.
+    assert.throws(() => service.store.transaction(() => {
+      service.messageSend(dot.principal, { to: duet.agent.id, text: 'rolled back', clientMessageId: 'rb-1' });
+      throw new Error('outer failure');
+    }), /outer failure/);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(settled, null, 'the waiter stays blocked after a rollback');
+    assert.equal(service.store.db.prepare("SELECT COUNT(*) AS count FROM deliveries WHERE state = 'CLAIMED'").get().count, 0);
+
+    // Within a committed transaction the waiter runs only after COMMIT, so its lease is durable.
+    let claimedDuringTransaction = null;
+    const sent = service.store.transaction(() => {
+      const result = service.messageSend(dot.principal, { to: duet.agent.id, text: 'committed', clientMessageId: 'rb-2' });
+      claimedDuringTransaction = service.store.db.prepare("SELECT COUNT(*) AS count FROM deliveries WHERE state = 'CLAIMED'").get().count;
+      return result;
+    });
+    assert.equal(claimedDuringTransaction, 0);
+    const result = await waiting;
+    assert.equal(result.items.length, 1);
+    assert.equal(result.items[0].message_id, sent.message_id);
+    const acked = service.inboxAck(duet.principal, { deliveryIds: [result.items[0].delivery_id], leaseId: result.lease_id, outcome: 'processed' });
+    assert.ok(acked);
+  } finally {
+    await ws.close();
+  }
+});
+
+test('store.afterCommit callbacks run after commit and are dropped on rollback', async () => {
+  const ws = await networkWorkspace();
+  try {
+    const { store } = ws.service;
+    const calls = [];
+    store.transaction(() => {
+      store.afterCommit(() => calls.push(store._inTransaction ? 'inside' : 'committed'));
+      calls.push('body');
+    });
+    assert.throws(() => store.transaction(() => {
+      store.afterCommit(() => calls.push('rolled-back'));
+      throw new Error('boom');
+    }), /boom/);
+    store.afterCommit(() => calls.push('immediate'));
+    assert.deepEqual(calls, ['body', 'committed', 'immediate']);
+  } finally {
+    await ws.close();
+  }
+});
+
+test('periodic wake upkeep expires leases without erasing the startup recovery counts', async () => {
+  const { createAgentNetworkWake } = await import('../src/agent-network-wake.js');
+  const ws = await networkWorkspace();
+  let wake;
+  try {
+    const service = ws.service;
+    const { dot, duet } = threeAgents(service);
+    allowPair(service, dot, duet);
+    service.messageSend(dot.principal, { to: duet.agent.id, text: 'stale', clientMessageId: 'stale-1' });
+    assert.equal(service.inboxRead(duet.principal, { leaseSeconds: 30 }).items.length, 1);
+    ws.clock.advance(60_000);
+    const restarted = ws.reopen();
+    assert.equal(restarted.status().recovery.leases, 1);
+
+    wake = createAgentNetworkWake({ service: restarted, now: ws.clock.now, fetchImpl: async () => new Response(null, { status: 204 }) });
+    await wake.dispatchDue();
+    await wake.dispatchDue();
+    assert.equal(restarted.status().recovery.leases, 1, 'the dispatcher tick keeps the startup count');
+  } finally {
+    wake?.close();
+    await ws.close();
+  }
+});

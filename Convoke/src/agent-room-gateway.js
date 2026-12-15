@@ -55,11 +55,14 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
     if (typeof network.current === 'function') return network.current();
     return network;
   }
-  function ensureNetwork() {
+  // Public, unauthenticated paths use only an already-open network (open: false) so internet
+  // traffic cannot create the database; owner actions such as pairing may open it.
+  function ensureNetwork({ open = true } = {}) {
     if (!network) return null;
     let runtime;
     try {
-      if (typeof network === 'function') runtime = network();
+      if (!open) runtime = currentNetwork();
+      else if (typeof network === 'function') runtime = network();
       else if (typeof network.ensure === 'function') runtime = network.ensure();
       else runtime = network;
     } catch {
@@ -119,14 +122,14 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
     };
     if (req.method === 'GET' && req.url === '/.well-known/convoke-room') return reply(200, { instance: current.instance });
     if (req.method === 'GET' && url.pathname.startsWith('/.well-known/oauth-protected-resource/mcp/network/')) {
-      const net = ensureNetwork();
+      const net = ensureNetwork({ open: false });
       if (net) return net.oauth.authorize({ req, res, url, origin, read, reply });
       return reply(404, { error: 'Not found' });
     }
     if ((req.method === 'GET' || req.method === 'POST') && url.pathname === '/oauth/authorize') {
       const resource = url.searchParams.get('resource') || '';
       if (resource.startsWith(origin + '/mcp/network/')) {
-        const net = ensureNetwork();
+        const net = ensureNetwork({ open: false });
         if (net) return net.oauth.authorize({ req, res, url, origin, read, reply });
       }
     }
@@ -136,7 +139,7 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
       const resource = new URLSearchParams(raw).get('resource') || '';
       const cachedRead = async () => raw;
       if (resource.startsWith(origin + '/mcp/network/')) {
-        const net = ensureNetwork();
+        const net = ensureNetwork({ open: false });
         if (net) return net.oauth.authorize({ req, res, url, origin, read: cachedRead, reply });
         return reply(400, { error: 'invalid_grant' });
       }
@@ -144,7 +147,7 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
     }
     const networkMatch = NETWORK_PATH.exec(url.pathname);
     if (networkMatch) {
-      const net = ensureNetwork();
+      const net = ensureNetwork({ open: false });
       if (!net) return reply(404, { error: 'Not found' });
       const agentId = networkMatch[1];
       const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
@@ -310,7 +313,7 @@ export function createRoomGateway({ store, room, env, onChange = () => {}, now =
   }
 
   function revokeNetworkOAuth(agentId) {
-    const net = ensureNetwork();
+    const net = ensureNetwork({ open: false });
     return net ? net.oauth.revoke(agentId) : { revoked: false };
   }
 

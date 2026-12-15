@@ -14,7 +14,7 @@ import {
 } from '../src/agent-network-client.js';
 import { NETWORK_USAGE, main as cliMain, toolCall } from '../src/agent-network-cli.js';
 import {
-  installNetworkMcp, networkLauncherPath, networkLauncherScript, networkMcpInstalled,
+  installNetworkMcp, networkLauncherPath, networkLauncherScript, networkMcpInstalled, networkServerKey,
   uninstallNetworkMcp,
 } from '../src/agent-network-mcp-install.js';
 
@@ -358,37 +358,49 @@ test('network MCP installer keeps existing room and unrelated MCP config intact'
     fs.writeFileSync(env.CONVOKE_CLAUDE_DESKTOP_CONFIG, claudeBefore);
     const networkFile = path.join(dir, 'agent-network.json');
 
-    const dot = installNetworkMcp({ app: 'dot', token: 'cvk_net_test_dot', networkFile, env, platform: 'win32', home: dir });
-    const duet = installNetworkMcp({ app: 'duet', token: 'cvk_net_test_duet', networkFile, env, platform: 'win32', home: dir });
-    assert.equal(dot.key, 'convoke_network_dot');
-    assert.equal(duet.key, 'convoke_network_duet');
-    assert.equal(networkMcpInstalled('dot', { env, platform: 'win32', home: dir }).installed, true);
-    assert.equal(networkMcpInstalled('duet', { env, platform: 'win32', home: dir }).installed, true);
+    const agentA = 'ag_00000000-0000-4000-8000-00000000000a';
+    const agentB = 'ag_00000000-0000-4000-8000-00000000000b';
+    const dotKey = networkServerKey('dot', agentA);
+    const duetKey = networkServerKey('duet', agentA);
+    assert.match(dotKey, /^convoke_network_dot_[0-9a-f]{12}$/);
+    assert.notEqual(networkServerKey('dot', agentB), dotKey, 'each agent gets its own entry');
+    const dot = installNetworkMcp({ app: 'dot', agentId: agentA, token: 'cvk_net_test_dot', networkFile, env, platform: 'win32', home: dir });
+    const duet = installNetworkMcp({ app: 'duet', agentId: agentA, token: 'cvk_net_test_duet', networkFile, env, platform: 'win32', home: dir });
+    assert.equal(dot.key, dotKey);
+    assert.equal(duet.key, duetKey);
+    assert.equal(networkMcpInstalled('dot', { agentId: agentA, env, platform: 'win32', home: dir }).installed, true);
+    assert.equal(networkMcpInstalled('duet', { agentId: agentA, env, platform: 'win32', home: dir }).installed, true);
+    // A second agent installs beside the first instead of overwriting it.
+    installNetworkMcp({ app: 'dot', agentId: agentB, token: 'cvk_net_test_dot_b', networkFile, env, platform: 'win32', home: dir });
+    assert.match(fs.readFileSync(env.CONVOKE_CODEX_CONFIG, 'utf8'), /CONVOKE_NETWORK_TOKEN = "cvk_net_test_dot"/);
+    assert.equal(uninstallNetworkMcp({ app: 'dot', agentId: agentB, env, platform: 'win32', home: dir }).removed, true);
+    assert.equal(networkMcpInstalled('dot', { agentId: agentA, env, platform: 'win32', home: dir }).installed, true);
+    assert.throws(() => installNetworkMcp({ app: 'dot', agentId: 'ag_test', token: 'cvk_net_x', networkFile, env, platform: 'win32', home: dir }), /agent ID/);
     const codexAfter = fs.readFileSync(env.CONVOKE_CODEX_CONFIG, 'utf8');
     assert.match(codexAfter, /\[mcp_servers\.other\]/);
     assert.match(codexAfter, /\[mcp_servers\.convoke_dot\]/);
-    assert.match(codexAfter, /\[mcp_servers\.convoke_network_dot\]/);
+    assert.ok(codexAfter.includes(`[mcp_servers.${dotKey}]`));
     assert.match(codexAfter, /CONVOKE_NETWORK_TOKEN = "cvk_net_test_dot"/);
     assert.doesNotMatch(codexAfter, /CONVOKE_ROOM_TOKEN/);
     const claudeAfter = JSON.parse(fs.readFileSync(env.CONVOKE_CLAUDE_DESKTOP_CONFIG, 'utf8'));
     assert.equal(claudeAfter.theme, 'dark');
     assert.ok(claudeAfter.mcpServers.other);
     assert.ok(claudeAfter.mcpServers.convoke_duet);
-    assert.equal(claudeAfter.mcpServers.convoke_network_duet.env.CONVOKE_NETWORK_TOKEN, 'cvk_net_test_duet');
-    assert.equal(claudeAfter.mcpServers.convoke_network_duet.env.CONVOKE_NETWORK_FILE, networkFile);
-    assert.equal(claudeAfter.mcpServers.convoke_network_duet.env.CONVOKE_ROOM_TOKEN, undefined);
+    assert.equal(claudeAfter.mcpServers[duetKey].env.CONVOKE_NETWORK_TOKEN, 'cvk_net_test_duet');
+    assert.equal(claudeAfter.mcpServers[duetKey].env.CONVOKE_NETWORK_FILE, networkFile);
+    assert.equal(claudeAfter.mcpServers[duetKey].env.CONVOKE_ROOM_TOKEN, undefined);
 
-    assert.throws(() => installNetworkMcp({ app: 'grok', token: 'cvk_net_x', networkFile, env, platform: 'win32', home: dir }), /Dot and Duet/);
-    assert.throws(() => installNetworkMcp({ app: 'dot', token: 'cvk_room_x', networkFile, env, platform: 'win32', home: dir }), /network-scoped/);
-    assert.equal(uninstallNetworkMcp({ app: 'dot', env, platform: 'win32', home: dir }).removed, true);
-    assert.equal(uninstallNetworkMcp({ app: 'duet', env, platform: 'win32', home: dir }).removed, true);
+    assert.throws(() => installNetworkMcp({ app: 'grok', agentId: agentA, token: 'cvk_net_x', networkFile, env, platform: 'win32', home: dir }), /Dot and Duet/);
+    assert.throws(() => installNetworkMcp({ app: 'dot', agentId: agentA, token: 'cvk_room_x', networkFile, env, platform: 'win32', home: dir }), /network-scoped/);
+    assert.equal(uninstallNetworkMcp({ app: 'dot', agentId: agentA, env, platform: 'win32', home: dir }).removed, true);
+    assert.equal(uninstallNetworkMcp({ app: 'duet', agentId: agentA, env, platform: 'win32', home: dir }).removed, true);
     const codexRemoved = fs.readFileSync(env.CONVOKE_CODEX_CONFIG, 'utf8');
     assert.match(codexRemoved, /\[mcp_servers\.convoke_dot\]/);
     assert.doesNotMatch(codexRemoved, /convoke_network_dot/);
     const claudeRemoved = JSON.parse(fs.readFileSync(env.CONVOKE_CLAUDE_DESKTOP_CONFIG, 'utf8'));
     assert.ok(claudeRemoved.mcpServers.convoke_duet);
-    assert.equal(claudeRemoved.mcpServers.convoke_network_duet, undefined);
-    assert.equal(networkMcpInstalled('dot', { env, platform: 'win32', home: dir }).installed, false);
+    assert.equal(claudeRemoved.mcpServers[duetKey], undefined);
+    assert.equal(networkMcpInstalled('dot', { agentId: agentA, env, platform: 'win32', home: dir }).installed, false);
 
     const stateFile = path.join(dir, 'state.json');
     const launcherPath = networkLauncherPath(stateFile, { id: 'ag_test', name: 'Grok Bot' });

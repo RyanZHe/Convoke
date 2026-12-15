@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NETWORK_DB_FILE } from './agent-network-contract.js';
 
-export const AGENT_NETWORK_SCHEMA_VERSION = 4;
+export const AGENT_NETWORK_SCHEMA_VERSION = 5;
 
 export function agentNetworkDbPath(stateFilename) {
   return path.join(path.dirname(path.resolve(stateFilename)), NETWORK_DB_FILE);
@@ -232,11 +232,19 @@ CREATE TABLE network_legacy_links (
 CREATE INDEX idx_network_legacy_network_agent ON network_legacy_links(network_agent_id);
 `;
 
+// Grants issued for a local connector (an MCP config entry or a launcher file) record which
+// connector holds them, so removing or replacing that connector revokes exactly its credential.
+const SCHEMA_V5 = `
+ALTER TABLE agent_grants ADD COLUMN connector TEXT;
+CREATE INDEX idx_agent_grants_connector ON agent_grants(agent_id, connector, revoked_at);
+`;
+
 export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 1, sql: SCHEMA_V1 }),
   Object.freeze({ version: 2, sql: SCHEMA_V2 }),
   Object.freeze({ version: 3, sql: SCHEMA_V3 }),
   Object.freeze({ version: 4, sql: SCHEMA_V4 }),
+  Object.freeze({ version: 5, sql: SCHEMA_V5 }),
 ]);
 
 function normalizeAuditReason(reason) {
@@ -313,16 +321,31 @@ export class AgentNetworkStore {
     if (this._inTransaction) return fn();
     this.db.exec('BEGIN IMMEDIATE');
     this._inTransaction = true;
+    this._afterCommit = [];
+    let result;
     try {
-      const result = fn();
+      result = fn();
       this.db.exec('COMMIT');
-      return result;
     } catch (error) {
       try { this.db.exec('ROLLBACK'); } catch {}
-      throw error;
-    } finally {
       this._inTransaction = false;
+      this._afterCommit = [];
+      throw error;
     }
+    this._inTransaction = false;
+    const callbacks = this._afterCommit;
+    this._afterCommit = [];
+    for (const callback of callbacks) {
+      try { callback(); } catch {}
+    }
+    return result;
+  }
+
+  // Runs fn once the current transaction has committed (or now, outside one). Rolled-back
+  // transactions drop their callbacks, so listeners never observe uncommitted state.
+  afterCommit(fn) {
+    if (this._inTransaction) this._afterCommit.push(fn);
+    else fn();
   }
 
   nextCounter(name) {

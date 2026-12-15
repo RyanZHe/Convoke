@@ -75,7 +75,7 @@ export function setupTransportOptions(agent) {
   if (agent?.provider === 'anthropic') options.push({ transport: 'local-mcp', app: 'duet', label: 'Install local MCP for Duet' });
   if (agent?.provider === 'openai') options.push({ transport: 'oauth', label: 'Pair remote OAuth (Dot events)' });
   const launcherApp = agent?.provider === 'xai' ? 'grok' : agent?.provider === 'openai' ? 'dot' : agent?.provider === 'anthropic' ? 'duet' : 'other';
-  options.push({ transport: 'local-launcher', app: launcherApp, label: 'Create local PowerShell launcher' });
+  options.push({ transport: 'local-launcher', app: launcherApp, label: 'Create local command launcher' });
   options.push({ transport: 'remote', label: 'Create remote bearer link' });
   return options;
 }
@@ -596,31 +596,32 @@ export function installAgentNetwork({
       const manage = child(card, 'div', 'network-manage');
       const setup = child(manage, 'section', 'network-manage-section');
       child(setup, 'h4', '', 'Connect an app');
-      child(setup, 'p', 'settings-help', 'Local MCP installs use a separate Convoke network entry for Dot or Duet and keep existing Agent Room entries. One local MCP entry per app at a time. Remote links require the shared HTTPS gateway to be enabled in Space advanced settings.');
+      child(setup, 'p', 'settings-help', 'Local MCP installs add this agent’s own Convoke network entry to Dot or Duet and keep existing Agent Room entries. Reconnecting replaces this agent’s entry and its old credential; removing an entry or launcher also revokes its credential. Remote links require the shared HTTPS gateway to be enabled in Space advanced settings.');
       const setupButtons = child(setup, 'div', 'network-action-row');
       for (const option of setupTransportOptions(agent)) {
         if (agent.status === 'revoked') break;
         button(setupButtons, option.label, 'secondary-button', () => connectAgent(agent, option));
       }
-      if (data.connectors?.localMcp) {
-        for (const appId of ['dot', 'duet']) {
-          const local = data.connectors.localMcp[appId];
-          if (!local?.installed) continue;
-          button(setupButtons, `Remove local ${appId === 'dot' ? 'Dot' : 'Duet'} MCP entry`, 'secondary-button danger-button', async () => {
-            const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
-              method: 'POST', body: JSON.stringify({ app: appId }),
-            });
-            toast(result.removed ? 'Removed the network MCP entry.' : 'No network MCP entry needed removal.');
-            await refresh({ silent: false });
+      const installed = data.connectors?.agents?.[agent.id];
+      for (const appId of ['dot', 'duet']) {
+        if (!installed?.[appId]?.installed) continue;
+        button(setupButtons, `Remove this agent’s ${appId === 'dot' ? 'Dot' : 'Duet'} MCP entry`, 'secondary-button danger-button', async () => {
+          const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
+            method: 'POST', body: JSON.stringify({ app: appId }),
           });
-        }
-      }
-      button(setupButtons, 'Remove this agent’s launcher', 'secondary-button', async () => {
-        const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
-          method: 'POST', body: JSON.stringify({ app: 'launcher' }),
+          toast(result.removed ? 'Removed the MCP entry and revoked its credential.' : 'No MCP entry was present; its credential was revoked.');
+          await refresh({ silent: false });
         });
-        toast(result.removed ? 'Launcher removed.' : 'No launcher file was present.');
-      });
+      }
+      if (installed?.launcher?.installed) {
+        button(setupButtons, 'Remove this agent’s launcher', 'secondary-button danger-button', async () => {
+          const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
+            method: 'POST', body: JSON.stringify({ app: 'launcher' }),
+          });
+          toast(result.removed ? 'Removed the launcher and revoked its credential.' : 'No launcher file was present; its credential was revoked.');
+          await refresh({ silent: false });
+        });
+      }
 
       const wakeSection = child(manage, 'section', 'network-manage-section');
       child(wakeSection, 'h4', '', 'Wake channel');
@@ -995,8 +996,9 @@ export function installAgentNetwork({
     addFact('Chains', status ? `${status.chains?.open || 0} open · ${status.chains?.stopped || 0} stopped` : '—', status ? `Wake outbox: ${Object.entries(status.wake_outbox || {}).map(([key, value]) => `${key} ${value}`).join(', ') || 'empty'}` : '');
     if (connectors?.localMcp) {
       for (const appId of ['dot', 'duet']) {
-        const local = connectors.localMcp[appId];
-        addFact(`${appId === 'dot' ? 'Dot' : 'Duet'} local MCP`, local?.installed ? 'Installed' : 'Not installed', local?.installed ? local.configPath : 'Use Connect on an agent to install the network entry.');
+        const names = data.agents.filter(agent => connectors.agents?.[agent.id]?.[appId]?.installed).map(agent => agent.name);
+        addFact(`${appId === 'dot' ? 'Dot' : 'Duet'} local MCP`, names.length ? `${names.length} agent${names.length === 1 ? '' : 's'}` : 'Not installed',
+          names.length ? `${names.join(', ')} · ${connectors.localMcp[appId]?.configPath || ''}` : 'Use Connect on an agent to install its network entry.');
       }
     }
 

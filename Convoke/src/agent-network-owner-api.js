@@ -133,7 +133,14 @@ export function createAgentNetworkOwnerApi({
 
       if (path.length === 1 && path[0] === 'connectors') {
         if (!allowedMethod(req, res, ['GET'])) return;
-        return reply(res, 200, networkConnectorStatus(connectorOptions));
+        return reply(res, 200, networkConnectorStatus({
+          agents: service.listAgents().filter(agent => agent.status !== 'revoked'),
+          networkFile: connectorOptions.networkFile ?? null,
+          stateFilename: connectorOptions.stateFilename ?? null,
+          env: connectorOptions.env ?? process.env,
+          platform: connectorOptions.platform ?? process.platform,
+          home: connectorOptions.home ?? undefined,
+        }));
       }
 
       if (path.length === 1 && path[0] === 'legacy') {
@@ -296,7 +303,7 @@ export function createAgentNetworkOwnerApi({
         const body = assertObjectKeys(await readObject(req, readBody), ['app']);
         if (!['dot', 'duet', 'launcher'].includes(body.app)) throw invalidInput('Choose a local connector to remove.');
         const result = disconnectNetworkConnector({
-          agent, app: body.app,
+          service, agent, app: body.app,
           env: connectorOptions.env ?? process.env,
           platform: connectorOptions.platform ?? process.platform,
           home: connectorOptions.home ?? undefined,

@@ -386,3 +386,40 @@ test('network OAuth rejects unverified ChatGPT client metadata and escapes agent
   assert.doesNotMatch(page.text, /<b>Dot<\/b>/);
   assert.equal((await httpCall(f.port, auth, { body: 'pairing=' + pairing.key, headers: { ...form, origin } })).status, 303);
 });
+
+test('unauthenticated gateway requests never open an Agent Network that was not already open', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-gateway-lazy-'));
+  const stateFile = path.join(dir, 'state.json');
+  const store = new Store(stateFile);
+  const port = await portNumber();
+  let opened = 0;
+  let runtime = null;
+  const gateway = createRoomGateway({
+    store, env: {},
+    request: async () => ({ status: 200, json: clientMetadata }),
+    room: { remoteRpc: async () => ({}), autoWake: { setRemoteOnline() {}, forget() {} } },
+    network: {
+      ensure() {
+        opened++;
+        if (!runtime) {
+          const service = createAgentNetworkService({ stateFilename: stateFile });
+          runtime = { service, mcp: createAgentNetworkMcp({ service }) };
+        }
+        return runtime;
+      },
+      current: () => runtime,
+    },
+  });
+  t.after(() => {
+    gateway.close();
+    runtime?.service.close();
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  await gateway.enable({ mode: 'proxy', port, origin });
+  const agentId = 'ag_00000000-0000-4000-8000-000000000001';
+  assert.equal((await httpCall(port, `/.well-known/oauth-protected-resource/mcp/network/${agentId}`, { method: 'GET' })).status, 404);
+  assert.equal((await httpCall(port, `/mcp/network/${agentId}`, { token: 'cvk_net_guess', body: { jsonrpc: '2.0', id: 1, method: 'ping' } })).status, 404);
+  assert.equal((await httpCall(port, '/oauth/authorize?' + new URLSearchParams({ resource: `${origin}/mcp/network/${agentId}` }), { method: 'GET' })).status !== 200, true);
+  assert.equal(opened, 0, 'public traffic does not open the network');
+  assert.equal(fs.existsSync(path.join(dir, 'agent-network.sqlite')), false, 'no database is created');
+});

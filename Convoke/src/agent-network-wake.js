@@ -355,7 +355,18 @@ export function createAgentNetworkWake({
     return { method: 'off', configured: false };
   }
 
-  function hasUsableRemote(agentId, at) {
+  // Dot network events arrive over the remote MCP resource, so they need a remote credential.
+  // A Grok webhook only signals the agent to check its inbox, which works with any active
+  // credential, including the local launcher's.
+  function hasUsableCredential(agentId, at, { remoteOnly }) {
+    if (!remoteOnly) {
+      const any = db().prepare(`
+        SELECT 1 AS found FROM agent_grants
+        WHERE agent_id = ? AND owner_network_id = ? AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > ?) LIMIT 1
+      `).get(agentId, ownerNetworkId, at);
+      if (any) return true;
+    }
     const oauth = db().prepare(`
       SELECT o.refresh_until, o.grant_id, g.revoked_at FROM network_oauth o
       LEFT JOIN agent_grants g ON g.id = o.grant_id
@@ -617,7 +628,7 @@ export function createAgentNetworkWake({
       return [];
     }
     if (agent.status === 'paused') return [];
-    if (!hasUsableRemote(agentId, at)) {
+    if (!hasUsableCredential(agentId, at, { remoteOnly: Boolean(eventRow(agentId)) })) {
       cancelQueuedForAgent(agentId, 'credential_revoked', at);
       dropEventSubscription(agentId, 'credential_revoked');
       return [];
@@ -661,7 +672,7 @@ export function createAgentNetworkWake({
   async function dispatchDue({ agentId = null } = {}) {
     if (closed) return [];
     if (!agentId) {
-      try { service.recover(); } catch { return []; }
+      try { service.expireStale(); } catch { return []; }
     }
     const at = atIso();
     let agentIds;

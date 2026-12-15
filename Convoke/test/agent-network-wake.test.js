@@ -360,13 +360,20 @@ test('Grok webhook wake validates settings, sends only a content-free signal, an
     assert.equal(calls.length, 6);
     allowPair(service, dot, grok);
 
-    const revokedMessage = sendMessage('revoked credential', 'webhook-7');
+    // A webhook only tells Grok to check its inbox, so its local launcher credential is enough.
     service.revokeGrant(grok.agent.id, remoteGrok.grant.id);
+    const localOnlyMessage = sendMessage('local launcher only', 'webhook-7');
+    assert.equal((await wake.dispatchDue())[0].state, 'ACCEPTED');
+    assert.equal(calls.length, 7);
+    assert.equal(service.store.db.prepare('SELECT state FROM wake_outbox WHERE trigger_delivery_id = ?').get(localOnlyMessage.delivery_id).state, 'ACCEPTED');
+
+    const revokedMessage = sendMessage('revoked credential', 'webhook-8');
+    service.revokeGrant(grok.agent.id, grok.grant.id);
     await wake.dispatchDue();
     const revokedRow = service.store.db.prepare('SELECT * FROM wake_outbox WHERE trigger_delivery_id = ?').get(revokedMessage.delivery_id);
     assert.equal(revokedRow.state, 'CANCELED');
     assert.equal(revokedRow.last_result, 'credential_revoked');
-    assert.equal(calls.length, 6);
+    assert.equal(calls.length, 7);
   } finally {
     wake?.close();
     service.close();

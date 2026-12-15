@@ -1,17 +1,27 @@
 // Explicit local connector installation for Agent Network. Uses separate MCP server keys and
 // CONVOKE_NETWORK_* variables so existing Agent Room entries and unrelated MCP config stay intact.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bridgeLaunch, bridgeScriptPath, removeLauncher, writeLauncher } from './agent-room.js';
 import { configPathForApp, formatTomlMcpServer, stripTomlMcpServer } from './agent-room-mcp-install.js';
+import { isValidPrefixedId } from './agent-network-contract.js';
 
 export const MCP_NETWORK_APPS = Object.freeze(['dot', 'duet']);
-export const NETWORK_SERVER_KEYS = Object.freeze({
-  dot: 'convoke_network_dot',
-  duet: 'convoke_network_duet',
+export const NETWORK_SERVER_KEY_PREFIXES = Object.freeze({
+  dot: 'convoke_network_dot_',
+  duet: 'convoke_network_duet_',
 });
+
+// Each agent gets its own entry so connecting a second identity to the same app never overwrites
+// the first. The suffix is short because apps prefix tool names with the server key and cap their length.
+export function networkServerKey(app, agentId) {
+  validateApp(app);
+  if (!isValidPrefixedId('ag', agentId)) throw Object.assign(new Error('A valid Agent Network agent ID is required.'), { status: 400 });
+  return NETWORK_SERVER_KEY_PREFIXES[app] + createHash('sha256').update(agentId).digest('hex').slice(0, 12);
+}
 
 export function networkBridgeScriptPath(moduleUrl = import.meta.url, file = 'agent-network-bridge.js') {
   return bridgeScriptPath(moduleUrl, file);
@@ -85,8 +95,7 @@ function removeClaudeNetworkServer(file, key) {
   return true;
 }
 
-function hasEntry(app, file) {
-  const key = NETWORK_SERVER_KEYS[app];
+function hasEntry(app, file, key) {
   if (!key || !fs.existsSync(file)) return false;
   try {
     const text = fs.readFileSync(file, 'utf8');
@@ -105,17 +114,17 @@ function validateApp(app) {
   return app;
 }
 
-export function networkMcpInstalled(app, { env = process.env, platform = process.platform, home = os.homedir() } = {}) {
-  validateApp(app);
+export function networkMcpInstalled(app, { agentId, env = process.env, platform = process.platform, home = os.homedir() } = {}) {
+  const key = networkServerKey(app, agentId);
   const file = configPathForApp(app, env, platform, home);
-  return { app, key: NETWORK_SERVER_KEYS[app], installed: hasEntry(app, file), configPath: file };
+  return { app, key, installed: hasEntry(app, file, key), configPath: file };
 }
 
 export function installNetworkMcp({
-  app, token, networkFile, launch = networkBridgeLaunch(),
+  app, agentId, token, networkFile, launch = networkBridgeLaunch(),
   env = process.env, platform = process.platform, home = os.homedir(),
 } = {}) {
-  validateApp(app);
+  const key = networkServerKey(app, agentId);
   if (typeof networkFile !== 'string' || !networkFile) throw Object.assign(new Error('Agent Network discovery file is unavailable.'), { status: 400 });
   if (typeof token !== 'string' || !token.startsWith('cvk_net_')) throw Object.assign(new Error('A network-scoped credential is required.'), { status: 400 });
   const server = {
@@ -124,16 +133,14 @@ export function installNetworkMcp({
     env: { ...launch.env, CONVOKE_NETWORK_FILE: networkFile, CONVOKE_NETWORK_TOKEN: token },
   };
   const file = configPathForApp(app, env, platform, home);
-  const key = NETWORK_SERVER_KEYS[app];
   if (app === 'duet') writeClaudeNetworkServer(file, key, server);
   else writeCodexNetworkServer(file, key, server);
   return { app, key, configPath: file, installed: true };
 }
 
-export function uninstallNetworkMcp({ app, env = process.env, platform = process.platform, home = os.homedir() } = {}) {
-  validateApp(app);
+export function uninstallNetworkMcp({ app, agentId, env = process.env, platform = process.platform, home = os.homedir() } = {}) {
+  const key = networkServerKey(app, agentId);
   const file = configPathForApp(app, env, platform, home);
-  const key = NETWORK_SERVER_KEYS[app];
   const changed = app === 'duet' ? removeClaudeNetworkServer(file, key) : removeCodexNetworkServer(file, key);
   return { app, key, configPath: file, removed: changed };
 }
