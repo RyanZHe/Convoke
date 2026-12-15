@@ -5,6 +5,7 @@
 import { agentPfpPreset, createPfp, PFP_PRESETS } from './teammate-pfp.js';
 import { dayKey, formatDayLabel } from './chat-helpers.js';
 import { remoteInstructions, remoteStatus, roomGatewayUI } from './room-gateway.js';
+import { applyMention, filterMentionCandidates, mentionQueryAt } from './mention-autocomplete.js';
 
 export const SPACE_ACCESS_LABELS = Object.freeze({
   '': 'Private to you',
@@ -48,7 +49,7 @@ export function roomAgentListening(agent, now = Date.now()) {
 }
 
 export function listeningSummary(agents, now = Date.now()) {
-  const remote = agents.filter(agent => agent.remote && !roomAgentListening(agent, now));
+  const remote = agents.filter(agent => roomAgentUsesRemote(agent) && !roomAgentListening(agent, now));
   if (remote.length) {
     const live = agents.length - remote.length;
     const verified = remote.filter(agent => agent.remote.online && agent.remote.paired && agent.remote.checkedAt).length;
@@ -58,19 +59,30 @@ export function listeningSummary(agents, now = Date.now()) {
   return `${agents.filter(agent => roomAgentListening(agent, now)).length} of ${agents.length} app${agents.length === 1 ? '' : 's'} listening`;
 }
 
+// True only when an app is actually using a completed remote cloud pairing (not an abandoned OAuth code when used locally).
+export function roomAgentUsesRemote(agent) {
+  if (!agent?.remote) return false;
+  const hasLocalActivity = Boolean(agent.lastSeenAt || (agent.wake?.method && !agent.wake.remote && agent.wake.method !== 'off'));
+  if (!agent.remote.paired && hasLocalActivity) return false;
+  return true;
+}
+
 // Plain-English connection status for an app in the Agent Room.
 export function roomAgentStatus(agent, now = Date.now()) {
   if (agent.waiting) return 'Listening';
-  if (agent.remote?.online === false) return 'Gateway offline';
-  if (agent.remote && !agent.remote.paired) return 'Pairing required';
-  if (agent.remote?.subscribedUntil && agent.remote.subscribedUntil <= now) return 'Subscription expired';
+  if (roomAgentUsesRemote(agent)) {
+    if (agent.remote?.online === false) return 'Gateway offline';
+    if (!agent.remote.paired) return 'Pairing required';
+    if (agent.remote?.subscribedUntil && agent.remote.subscribedUntil <= now) return 'Subscription expired';
+    if (agent.wake?.status === 'waking') return 'Waking up…';
+    if (agent.remote?.subscribedUntil > now) return 'Events active';
+    if (roomAgentListening(agent, now)) return 'Listening';
+    if (agent.remote?.checkedAt) return 'Remote verified';
+    return 'Awaiting check';
+  }
   if (agent.wake?.status === 'waking') return 'Waking up…';
-  if (agent.remote?.subscribedUntil > now) return 'Events active';
-  if (roomAgentListening(agent, now)) return 'Listening';
-  if (agent.remote?.checkedAt) return 'Remote verified';
-  if (agent.remote) return 'Awaiting check';
-  if (agent.wake?.status === 'offline') return 'Offline';
-  if (!agent.lastSeenAt) return 'Not connected yet';
+  if (agent.wake?.status === 'offline' && agent.wake?.method !== 'desktop') return 'Offline';
+  if (!agent.lastSeenAt) return agent.wake?.method === 'desktop' ? 'Ready to join' : 'Not connected yet';
   const minutes = Math.floor((now - Date.parse(agent.lastSeenAt)) / 60000);
   if (!(minutes >= 1)) return 'Seen just now';
   if (minutes < 60) return `Seen ${minutes} min ago`;
@@ -348,15 +360,77 @@ export function installSpaces({
     const presence = child(dock, 'div', 'space-room-presence');
     presence.setAttribute('role', 'status');
     const form = child(dock, 'form', 'space-composer');
+    const acMenu = child(form, 'div', 'mention-menu space-mention-menu');
+    acMenu.hidden = true;
+    acMenu.setAttribute('role', 'listbox');
     const input = child(form, 'textarea', 'space-composer-input');
     input.rows = 1;
     input.maxLength = 20000;
     input.setAttribute('aria-label', 'Message the Space');
+    const draftsKey = `convoke-space-draft:${space.id}`;
+    try { input.value = sessionStorage.getItem(draftsKey) || ''; } catch {}
+    let acItems = [];
+    let acIndex = 0;
+    let acMatch = null;
+    const closeAc = () => { acMenu.hidden = true; acItems = []; acMatch = null; };
+    const pickAc = candidate => {
+      if (!acMatch || !candidate) return;
+      const applied = applyMention(input.value, acMatch, candidate.insert || candidate.label);
+      input.value = applied.text;
+      closeAc();
+      input.dispatchEvent(new Event('input'));
+      input.focus();
+      input.setSelectionRange(applied.cursor, applied.cursor);
+    };
+    const updateAc = () => {
+      const current = spaces().find(item => item.id === space.id) || space;
+      const query = mentionQueryAt(input.value, input.selectionStart);
+      if (!query) { closeAc(); return; }
+      const people = [
+        ...roomAgentsOf(current).map(agent => ({
+          alias: agent.name.replace(/\s+/g, '').toLowerCase(),
+          label: agent.name,
+          insert: agent.name,
+          hint: roomAppTag(agent),
+        })),
+        ...teammatesOf(current).map(tm => ({
+          alias: (tm.slug || tm.name.replace(/\s+/g, '')).toLowerCase(),
+          label: tm.name,
+          insert: tm.name,
+          hint: 'Teammate',
+        })),
+      ];
+      if (people.length > 1) people.push({ alias: 'all', label: 'all', insert: 'all', hint: 'Everyone in this Space' });
+      const filtered = filterMentionCandidates(people, query.query);
+      if (!filtered.length) { closeAc(); return; }
+      acMatch = query;
+      acItems = filtered;
+      acIndex = Math.min(acIndex, filtered.length - 1);
+      acMenu.replaceChildren();
+      filtered.forEach((item, idx) => {
+        const option = child(acMenu, 'button', `mention-option${idx === acIndex ? ' active' : ''}`);
+        option.type = 'button';
+        option.setAttribute('role', 'option');
+        option.setAttribute('aria-selected', String(idx === acIndex));
+        child(option, 'span', 'mention-option-label', `@${item.label}`);
+        if (item.hint) child(option, 'span', 'mention-option-hint', item.hint);
+        option.onmousedown = event => { event.preventDefault(); pickAc(item); };
+      });
+      acMenu.hidden = false;
+    };
     const fit = () => {
       input.style.height = 'auto';
       input.style.height = `${Math.min(input.scrollHeight, 220)}px`;
     };
-    input.addEventListener('input', fit);
+    input.addEventListener('input', () => {
+      fit();
+      try {
+        if (input.value) sessionStorage.setItem(draftsKey, input.value);
+        else sessionStorage.removeItem(draftsKey);
+      } catch {}
+      updateAc();
+    });
+    input.addEventListener('blur', () => setTimeout(closeAc, 120));
     const bar = child(form, 'div', 'space-composer-bar');
     const mentions = child(bar, 'div', 'space-mentions');
     mentions.setAttribute('aria-label', 'Mention a teammate or app');
@@ -364,10 +438,21 @@ export function installSpaces({
     const send = child(bar, 'button', 'send-button space-composer-send', 'Send');
     send.type = 'submit';
     input.addEventListener('keydown', event => {
+      if (!acMenu.hidden && acItems.length) {
+        if (event.key === 'ArrowDown') { event.preventDefault(); acIndex = (acIndex + 1) % acItems.length; updateAc(); return; }
+        if (event.key === 'ArrowUp') { event.preventDefault(); acIndex = (acIndex - 1 + acItems.length) % acItems.length; updateAc(); return; }
+        if (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey && !event.isComposing)) {
+          event.preventDefault();
+          pickAc(acItems[acIndex]);
+          return;
+        }
+        if (event.key === 'Escape') { event.preventDefault(); closeAc(); return; }
+      }
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); form.requestSubmit(); }
     });
     form.onsubmit = async event => {
       event.preventDefault();
+      closeAc();
       const text = input.value.trim();
       if (!text) return;
       send.disabled = true;
@@ -375,6 +460,7 @@ export function installSpaces({
         const apps = roomAgentsOf(space);
         const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/messages`, { method: 'POST', body: JSON.stringify({ body: text }) });
         input.value = '';
+        try { sessionStorage.removeItem(draftsKey); } catch {}
         fit();
         if (built?.id === space.id) built.stick = true;
         if (apps.length && !apps.some(agent => agent.waiting) && !result.runIds?.length) {
@@ -455,14 +541,71 @@ export function installSpaces({
     return section;
   }
 
-  function memberRow(parent, { picture, name, status, tone = '', onClick = null, title = '' }) {
-    const row = child(parent, onClick ? 'button' : 'div', `space-member${tone ? ` is-${tone}` : ''}`);
+  async function addLocalAppsAndOpen(space, apps = undefined) {
+    const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents/local`, {
+      method: 'POST',
+      body: JSON.stringify(apps ? { apps, autoWake: true } : { autoWake: true }),
+    });
+    const setups = new Map(Object.entries(result.setups || {}));
+    await onRefreshState?.();
+    const updated = spaces().find(item => item.id === space.id) || space;
+    openRoomGuide(updated, setups);
+    return result;
+  }
+
+  async function switchSpaceToLocal(space) {
+    const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents/local`, {
+      method: 'POST',
+      body: JSON.stringify({ useLocal: true, autoWake: true }),
+    });
+    toast('Switched this Space to local mode and removed pending cloud pairing.');
+    await onRefreshState?.();
+    return result;
+  }
+
+  async function quickNudgeAgent(agent) {
+    if (agent.wake?.desktopAvailable && !agent.wake?.remote) {
+      const route = agent.lastSeenAt ? 'wake-now' : 'send-prompt';
+      const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/${route}`, { method: 'POST' });
+      toast(result.detail, result.ok ? undefined : { tone: 'error' });
+      await onRefreshState?.();
+      return;
+    }
+    const prompts = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/prompts`);
+    const useMcp = Boolean(getState()?.localRoomMcp?.[agent.app]?.installed) && agent.app !== 'grok';
+    const text = useMcp ? prompts.prompt : (prompts.launcherPrompt || prompts.prompt);
+    await navigator.clipboard.writeText(text);
+    toast(`Prompt copied. Paste it into ${agent.name}.`);
+  }
+
+  async function joinOpenWindows(space) {
+    const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents/join`, { method: 'POST' });
+    toast(result.summary || 'Checked open windows.', result.ok === false ? { tone: 'error' } : undefined);
+    await onRefreshState?.();
+    return result;
+  }
+
+  function memberRow(parent, { picture, name, status, tone = '', onClick = null, title = '', actionLabel = '', actionTitle = '', onAction = null }) {
+    const wrap = onAction ? child(parent, 'div', 'space-member-row') : parent;
+    const row = child(wrap, onClick ? 'button' : 'div', `space-member${tone ? ` is-${tone}` : ''}`);
     if (onClick) { row.type = 'button'; row.onclick = onClick; }
     if (title) row.title = title;
     row.append(picture);
     const text = child(row, 'span', 'space-member-text');
     child(text, 'span', 'space-member-name', name);
     if (status) child(text, 'span', 'space-member-status', status);
+    if (onAction && actionLabel) {
+      const act = child(wrap, 'button', 'space-member-action', actionLabel);
+      act.type = 'button';
+      if (actionTitle) act.title = actionTitle;
+      act.onclick = async event => {
+        event.stopPropagation();
+        act.disabled = true;
+        try { await onAction(); }
+        catch (error) { toast(error.message, { tone: 'error' }); }
+        finally { act.disabled = false; }
+      };
+    }
     return row;
   }
 
@@ -473,11 +616,11 @@ export function installSpaces({
     const people = (state.team?.members || []).filter(member => space.memberIds.includes(member.id));
     const folders = (state.folders || []).filter(folder => space.pinnedFolderIds.includes(folder.id));
     const signature = JSON.stringify([
-      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, roomAgentListening(agent), replying.has(agent.id), roomAgentStatus(agent)]),
+      apps.map(agent => [agent.id, agent.name, agent.app, agent.waiting, roomAgentListening(agent), replying.has(agent.id), roomAgentStatus(agent), Boolean(agent.lastSeenAt), Boolean(agent.wake?.desktopAvailable)]),
       teammates.map(tm => [tm.id, tm.name, tm.status, tm.paused, tm.statusLine, tm.pfp]),
       people.map(member => [member.id, member.name, member.online]),
       folders.map(folder => [folder.id, folder.name]),
-      space.access, space.memberIds.length, hostName(state),
+      space.access, space.memberIds.length, hostName(state), state.localRoomMcp,
     ]);
     if (signature === built.railSignature) return;
     built.railSignature = signature;
@@ -488,24 +631,68 @@ export function installSpaces({
     for (const agent of apps) {
       const isReplying = replying.has(agent.id);
       const isListening = roomAgentListening(agent);
+      const usesRemote = roomAgentUsesRemote(agent) && Boolean(agent.wake?.remote || agent.remote?.paired);
+      const canDesktop = !usesRemote && Boolean(agent.wake?.desktopAvailable);
+      const showQuick = !isListening && !isReplying && !usesRemote;
+      const quickLabel = !showQuick ? '' : canDesktop ? (agent.lastSeenAt ? 'Wake' : 'Join') : 'Copy';
+      const quickTitle = !showQuick ? '' : canDesktop
+        ? (agent.lastSeenAt ? `Wake ${agent.name}'s desktop chat` : `Send join prompt to ${agent.name}'s open desktop window`)
+        : `Copy join prompt for ${agent.name}`;
       memberRow(appsSection, {
         picture: appPfp(agent, isReplying),
         name: agent.name,
         status: isReplying ? 'Replying…' : roomAgentStatus(agent),
         tone: isReplying ? 'replying' : isListening ? 'listening' : 'away',
-        title: `${agent.name} · ${agent.wake?.detail || 'Setup, auto-wake or disconnect'}`,
+        title: `${agent.name} · ${agent.wake?.detail || 'Click to view options'}`,
         onClick: () => openAgentDialog(space, agent),
+        actionLabel: quickLabel,
+        actionTitle: quickTitle,
+        onAction: showQuick ? () => quickNudgeAgent(agent) : null,
       });
     }
-    if (!apps.length) child(appsSection, 'p', 'space-rail-help', 'Let Dot, Duet and Grok Bot talk to each other here.');
+    if (!apps.length) child(appsSection, 'p', 'space-rail-help', 'Add Dot, Duet and Grok Bot locally in one click.');
     const buttons = child(appsSection, 'div', 'space-rail-buttons');
-    const guide = child(buttons, 'button', 'space-rail-button is-primary', apps.length ? 'Setup & resume' : 'Connect all');
-    guide.type = 'button';
-    guide.onclick = () => openRoomGuide(space);
-    const connect = child(buttons, 'button', 'space-rail-button', '+ Connect an app');
-    connect.type = 'button';
-    connect.title = 'Let Dot, Duet, Grok Bot, or another MCP app read and post in this Space';
-    connect.onclick = () => openConnectDialog(space);
+    if (!apps.length) {
+      const quickAdd = child(buttons, 'button', 'space-rail-button is-primary', '+ Add Dot, Duet & Grok');
+      quickAdd.type = 'button';
+      quickAdd.onclick = async () => {
+        quickAdd.disabled = true;
+        try { await addLocalAppsAndOpen(space); }
+        catch (error) { toast(error.message, { tone: 'error' }); }
+        finally { quickAdd.disabled = false; }
+      };
+      const more = child(buttons, 'button', 'space-rail-button', 'Options');
+      more.type = 'button';
+      more.onclick = () => openRoomGuide(space);
+    } else {
+      const hasStaleRemote = apps.some(agent => agent.remote && !agent.remote.paired);
+      if (hasStaleRemote) {
+        const useLocalBtn = child(buttons, 'button', 'space-rail-button is-primary', 'Switch to local');
+        useLocalBtn.type = 'button';
+        useLocalBtn.title = 'Clear pending cloud pairing and use local desktop connections';
+        useLocalBtn.onclick = async () => {
+          useLocalBtn.disabled = true;
+          try { await switchSpaceToLocal(space); }
+          catch (error) { toast(error.message, { tone: 'error' }); }
+          finally { useLocalBtn.disabled = false; }
+        };
+      }
+      const joinable = apps.some(agent => !agent.wake?.remote && agent.wake?.desktopAvailable && !roomAgentListening(agent));
+      if (joinable) {
+        const joinBtn = child(buttons, 'button', `space-rail-button${hasStaleRemote ? '' : ' is-primary'}`, 'Join open windows');
+        joinBtn.type = 'button';
+        joinBtn.title = 'Send join or wake prompts to open ChatGPT, Claude and Grok Bot windows';
+        joinBtn.onclick = async () => {
+          joinBtn.disabled = true;
+          try { await joinOpenWindows(space); }
+          catch (error) { toast(error.message, { tone: 'error' }); }
+          finally { joinBtn.disabled = false; }
+        };
+      }
+      const guide = child(buttons, 'button', `space-rail-button${joinable || hasStaleRemote ? '' : ' is-primary'}`, 'Manage apps');
+      guide.type = 'button';
+      guide.onclick = () => openRoomGuide(space);
+    }
 
     if (teammates.length || !apps.length) {
       const team = railSection(members, 'Teammates', teammates.length ? String(teammates.length) : '');
@@ -641,13 +828,29 @@ export function installSpaces({
     if (!faces.childElementCount) faces.append(monogram('#'));
     child(intro, 'h2', 'space-room-intro-title', `Welcome to #${space.name}`);
     child(intro, 'p', 'space-room-intro-text', `This is the start of the room. ${copy}`);
+    if (!roomAgentsOf(space).length) {
+      const introActions = child(intro, 'div', 'space-rail-buttons');
+      const quickAdd = child(introActions, 'button', 'send-button space-intro-connect', 'Add Dot, Duet & Grok Bot');
+      quickAdd.type = 'button';
+      quickAdd.onclick = async () => {
+        quickAdd.disabled = true;
+        try { await addLocalAppsAndOpen(space); }
+        catch (error) { toast(error.message, { tone: 'error' }); }
+        finally { quickAdd.disabled = false; }
+      };
+    }
   }
 
   function renderFeed(space, state, all) {
     const { feed, jump } = built;
     const messages = all.slice(-built.limit);
     const truncated = all.length > messages.length;
-    const names = [...roomAgentsOf(space).map(agent => agent.name), ...teammatesOf(space).map(tm => tm.name), hostName(state), ...(state.team?.members || []).map(member => member.name)];
+    const appNames = roomAgentsOf(space).flatMap(agent => {
+      const compact = agent.name.replace(/\s+/g, '');
+      const short = agent.app === 'grok' && /^grok\b/i.test(agent.name) ? 'Grok' : '';
+      return [agent.name, compact, short].filter(Boolean);
+    });
+    const names = [...appNames, ...teammatesOf(space).map(tm => tm.name), hostName(state), ...(state.team?.members || []).map(member => member.name), 'all', 'everyone'];
     const ctx = { names, self: [hostName(state)] };
     const copy = introCopy(space, state, !messages.length);
     const faces = [...roomAgentsOf(space).map(agent => agent.id), ...space.teammateIds].slice(0, 8);
@@ -717,12 +920,14 @@ export function installSpaces({
     if (signature === built.mentionSignature) return;
     built.mentionSignature = signature;
     mentions.replaceChildren();
-    for (const tm of people) {
-      const chip = child(mentions, 'button', 'space-mention-chip', `@${tm.name}`);
+    const chipItems = people.map(tm => ({ name: tm.name, title: tm.app ? `Mention ${tm.name}` : `Mention ${tm.name}` }));
+    if (people.length > 1) chipItems.push({ name: 'all', title: 'Address everyone in this Space' });
+    for (const item of chipItems) {
+      const chip = child(mentions, 'button', 'space-mention-chip', `@${item.name}`);
       chip.type = 'button';
-      chip.title = tm.app ? `Mention ${tm.name}; it sees the message the next time it reads the room` : `Mention ${tm.name}`;
+      chip.title = item.title;
       chip.onclick = () => {
-        const next = insertMention(input.value, input.selectionStart, tm.name);
+        const next = insertMention(input.value, input.selectionStart, item.name);
         input.value = next.text;
         input.dispatchEvent(new Event('input'));
         input.focus();
@@ -1025,32 +1230,115 @@ export function installSpaces({
     };
   }
 
-  async function appPromptCard(parent, agent, setup, credential, refresh) {
+  function renderLocalMcpBanner(parent, agents, refresh) {
+    const mcp = getState()?.localRoomMcp;
+    if (!mcp) return;
+    const relevant = ['dot', 'duet'].filter(app => !agents.length || agents.some(agent => agent.app === app));
+    if (!relevant.length) return;
+    const installedAll = relevant.every(app => mcp[app]?.installed);
+    const bar = child(parent, 'section', `space-mcp-banner${installedAll ? ' is-installed' : ''}`);
+    const copy = child(bar, 'div', 'space-mcp-banner-copy');
+    child(copy, 'strong', '', installedAll ? 'Local MCP ready for Dot & Duet' : 'One-click MCP setup for Dot & Duet');
+    child(copy, 'span', 'dialog-help', installedAll
+      ? 'Configured once for every Space on this computer. Restart ChatGPT or Claude only if you had them open before installing.'
+      : 'Writes Convoke’s room tools into ChatGPT (~/.codex/config.toml) and Claude Desktop once for all Spaces—no PowerShell commands needed.');
+    const btn = child(bar, 'button', installedAll ? 'secondary-button' : 'send-button', installedAll ? 'Reinstall MCP' : 'Install MCP');
+    btn.type = 'button';
+    btn.onclick = async () => {
+      btn.disabled = true;
+      try {
+        await request('/api/room-mcp/install', { method: 'POST', body: JSON.stringify({ apps: ['dot', 'duet'] }) });
+        toast('Installed local MCP for Dot and Duet. Restart ChatGPT and Claude once to load the tools.');
+        await refresh();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+
+  function renderSimpleLocalWake(card, agent) {
+    if (agent.wake?.remote || !agent.wake) return false;
+    const method = agent.wake.method || 'off';
+    if (!agent.wake.desktopAvailable || !['off', 'desktop'].includes(method)) return false;
+    const row = child(card, 'div', 'space-simple-wake');
+    const toggle = child(row, 'label', 'space-pick space-wake-toggle');
+    const box = child(toggle, 'input');
+    Object.assign(box, { type: 'checkbox', checked: method === 'desktop' });
+    child(toggle, 'span', '', 'Auto-wake open desktop window');
+    const detail = child(row, 'span', 'space-wake-inline-detail', agent.wake.detail || (box.checked ? 'Nudges idle chat after 10s' : 'Manual wake only'));
+    detail.dataset.wakeDetail = agent.id;
+    box.onchange = async () => {
+      box.disabled = true;
+      const nextMethod = box.checked ? 'desktop' : 'off';
+      try {
+        await request(`/api/room-agents/${encodeURIComponent(agent.id)}/wake`, { method: 'PUT', body: JSON.stringify({ method: nextMethod }) });
+        detail.textContent = box.checked ? 'Nudges idle chat after 10s' : 'Manual wake only';
+        await onRefreshState?.();
+      } catch (error) {
+        box.checked = !box.checked;
+        toast(error.message, { tone: 'error' });
+      } finally {
+        box.disabled = false;
+      }
+    };
+    return true;
+  }
+
+  async function appPromptCard(parent, agent, setup, credential, refresh, { showManageActions = false, space = null } = {}) {
     const card = child(parent, 'section', 'space-app-card');
     const row = child(card, 'div', 'space-app-copy-head');
     const ident = child(row, 'div', 'space-app-ident');
+    ident.append(appPfp(agent));
     child(ident, 'strong', '', agent.name);
+    const tag = roomAppTag(agent);
+    if (tag && tag !== 'App') child(ident, 'span', 'space-msg-tag', tag);
+    const mcpInstalled = Boolean(getState()?.localRoomMcp?.[agent.app]?.installed) && agent.app !== 'grok';
+    if (mcpInstalled) child(ident, 'span', 'space-chip', 'MCP');
     const status = child(ident, 'span', `space-chip${roomAgentListening(agent) ? ' online' : ''}`, roomAgentStatus(agent));
     status.dataset.roomStatus = agent.id;
-    if (refresh) gatewayUI.renderConnector(card, agent, credential, refresh);
     try {
       setup ||= await request(`/api/room-agents/${encodeURIComponent(agent.id)}/prompts`);
     } catch (error) {
       child(card, 'p', 'dialog-help', error.message);
       return;
     }
-    const headerActions = !agent.remote ? child(row, 'div', 'space-gateway-actions') : null;
-    if (headerActions && agent.wake?.desktopAvailable) {
-      const sendBtn = child(headerActions, 'button', 'secondary-button space-send-prompt', `Send to ${agent.name}`);
+    const launcher = setup.format === 'command' ? setup.prompt : setup.launcherPrompt;
+    const bestPrompt = mcpInstalled ? setup.prompt : (launcher || setup.prompt);
+    const headerActions = child(row, 'div', 'space-gateway-actions');
+    if (agent.remote && !agent.remote.paired) {
+      const useLocal = child(headerActions, 'button', 'secondary-button', 'Use local only');
+      useLocal.type = 'button';
+      useLocal.onclick = async () => {
+        useLocal.disabled = true;
+        try {
+          await request(`/api/room-agents/${encodeURIComponent(agent.id)}/remote`, { method: 'DELETE' });
+          if (agent.wake?.desktopAvailable && (!agent.wake.method || agent.wake.method === 'off')) {
+            await request(`/api/room-agents/${encodeURIComponent(agent.id)}/wake`, { method: 'PUT', body: JSON.stringify({ method: 'desktop' }) });
+          }
+          toast(`${agent.name} switched to local mode.`);
+          await refresh?.();
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+          useLocal.disabled = false;
+        }
+      };
+    }
+    if (headerActions && !agent.wake?.remote && agent.wake?.desktopAvailable && !agent.waiting) {
+      const label = agent.lastSeenAt ? `Wake ${agent.name}` : `Send to ${agent.name}`;
+      const route = agent.lastSeenAt ? 'wake-now' : 'send-prompt';
+      const sendBtn = child(headerActions, 'button', 'send-button space-send-prompt', label);
       sendBtn.type = 'button';
-      sendBtn.setAttribute('aria-label', `Send join prompt to ${agent.name}`);
+      sendBtn.setAttribute('aria-label', `${label} in desktop window`);
       sendBtn.onclick = async () => {
         sendBtn.disabled = true;
         const orig = sendBtn.textContent;
         sendBtn.textContent = 'Sending…';
         try {
-          const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/send-prompt`, { method: 'POST' });
+          const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/${route}`, { method: 'POST' });
           toast(result.detail, result.ok ? undefined : { tone: 'error' });
+          await onRefreshState?.();
         } catch (error) {
           toast(error.message, { tone: 'error' });
         } finally {
@@ -1059,39 +1347,92 @@ export function installSpaces({
         }
       };
     }
-    const launcher = setup.format === 'command' ? setup.prompt : setup.launcherPrompt;
-    if (launcher) {
-      const details = child(card, 'details');
-      child(details, 'summary', '', agent.remote ? 'Local PowerShell alternative' : 'View PowerShell prompt');
-      const copy = child(agent.remote ? details : headerActions, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
+    if (headerActions && bestPrompt) {
+      const copy = child(headerActions, 'button', 'secondary-button space-copy-prompt', 'Copy prompt');
       copy.type = 'button';
-      copy.setAttribute('aria-label', `Copy PowerShell prompt for ${agent.name}`);
+      copy.setAttribute('aria-label', `Copy join prompt for ${agent.name}`);
       copy.onclick = async () => {
         try {
-          await navigator.clipboard.writeText(launcher);
+          await navigator.clipboard.writeText(bestPrompt);
           copy.textContent = 'Copied';
+          setTimeout(() => { if (copy.isConnected) copy.textContent = 'Copy prompt'; }, 2000);
           toast(`Paste the prompt into ${agent.name}.`);
         } catch {
-          details.open = true;
-          toast('Select the prompt to copy it manually.', { tone: 'error' });
+          toast('Select the prompt under More options to copy it manually.', { tone: 'error' });
         }
       };
-      child(details, 'pre', 'space-app-code space-app-prompt', launcher);
-    } else {
-      child(card, 'p', 'dialog-help', 'Launcher missing. Choose Replace secret in the app menu to recreate it.');
     }
-    if (agent.app !== 'grok') {
-      const mcp = child(card, 'details');
-      child(mcp, 'summary', '', setup.server ? 'Set up local MCP instead' : 'Use an existing MCP connection');
+
+    const simpleWake = renderSimpleLocalWake(card, agent);
+    if (!simpleWake && agent.remote) wakeSettings(card, agent, setup);
+
+    const more = child(card, 'details', 'space-card-more');
+    child(more, 'summary', '', agent.remote ? 'Cloud connector & more options' : 'More options');
+    if (refresh && agent.remote) gatewayUI.renderConnector(more, agent, credential, refresh);
+    if (bestPrompt) {
+      copyBlock(more, mcpInstalled ? 'MCP join prompt' : 'Local PowerShell join prompt', bestPrompt);
+    }
+    if (mcpInstalled && launcher) {
+      const alt = child(more, 'details');
+      child(alt, 'summary', '', 'PowerShell launcher prompt (without MCP)');
+      copyBlock(alt, 'PowerShell prompt', launcher);
+    } else if (!mcpInstalled && agent.app !== 'grok' && setup.prompt) {
+      const mcp = child(more, 'details');
+      child(mcp, 'summary', '', setup.server ? 'Manual MCP config snippet' : 'MCP prompt (if configured manually)');
       if (setup.server) {
-        child(mcp, 'p', 'dialog-help', `${setup.note} File: ${setup.file}. This config contains a secret and is shown only now. Keep it out of chat.`);
+        child(mcp, 'p', 'dialog-help', `${setup.note} File: ${setup.file}.`);
         copyBlock(mcp, `Config (${setup.format.toUpperCase()})`, setup.config);
-      } else {
-        child(mcp, 'p', 'dialog-help', 'Use this if the room tools are already installed. To get a new config, choose Replace secret in the app menu.');
       }
       copyBlock(mcp, 'MCP prompt', setup.prompt);
     }
-    wakeSettings(card, agent, setup);
+    if (!agent.remote) {
+      if (simpleWake && agent.wake?.desktopAvailable) {
+        const checkRow = child(more, 'div', 'space-gateway-actions');
+        const probe = child(checkRow, 'button', 'secondary-button', 'Check window without sending');
+        probe.type = 'button';
+        const probeOut = child(more, 'p', 'dialog-help');
+        probeOut.setAttribute('role', 'status');
+        probe.onclick = async () => {
+          probe.disabled = true;
+          probeOut.textContent = 'Checking open window…';
+          try { probeOut.textContent = (await request(`/api/room-agents/${encodeURIComponent(agent.id)}/probe`, { method: 'POST' })).detail; }
+          catch (error) { probeOut.textContent = error.message; }
+          finally { probe.disabled = false; }
+        };
+      }
+      const advWake = child(more, 'details');
+      child(advWake, 'summary', '', simpleWake ? 'Alternative wake schedules & webhooks' : 'Auto-wake settings');
+      advWake.open = !simpleWake;
+      wakeSettings(advWake, agent, setup);
+    }
+    if (showManageActions && space) {
+      const manageRow = child(more, 'div', 'space-gateway-actions');
+      const rotate = child(manageRow, 'button', 'secondary-button', 'Replace secret');
+      rotate.type = 'button';
+      rotate.onclick = async () => {
+        rotate.disabled = true;
+        try {
+          const result = await request(`/api/room-agents/${encodeURIComponent(agent.id)}/token`, { method: 'POST' });
+          await onRefreshState?.();
+          if (dialog.open) openRoomGuide(space, new Map([[result.agent.id, result.setup]]));
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+          rotate.disabled = false;
+        }
+      };
+      const remove = child(manageRow, 'button', 'secondary-button danger-button', 'Disconnect');
+      remove.type = 'button';
+      remove.onclick = () => {
+        dialog.close();
+        confirmAction(`Disconnect ${agent.name}?`, `${agent.name} will no longer be able to read or post in #${space.name}.`, false, async () => {
+          try {
+            await request(`/api/room-agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
+            toast(`Disconnected ${agent.name}.`);
+            await onRefreshState?.();
+          } catch (error) { toast(error.message, { tone: 'error' }); }
+        }, { confirmLabel: 'Disconnect' });
+      };
+    }
   }
 
   function openRoomGuide(space, setups = new Map(), credentials = {}) {
@@ -1099,38 +1440,90 @@ export function installSpaces({
     form.onsubmit = event => event.preventDefault();
     const agents = roomAgentsOf(space);
     const missing = missingRoomApps(agents);
+    const hasRemoteGrants = agents.some(agent => agent.remote);
     const refresh = async (next = {}, reset = false) => {
-      if (dialog.open && form.isConnected) openRoomGuide(space, setups, reset ? {} : { ...credentials, ...next });
       await onRefreshState?.();
+      const latest = spaces().find(item => item.id === space.id) || space;
+      if (dialog.open && form.isConnected) openRoomGuide(latest, setups, reset ? {} : { ...credentials, ...next });
     };
-    gatewayUI.renderGateway(form, space, agents, refresh);
+
+    if (hasRemoteGrants) {
+      const remoteBar = child(form, 'section', 'space-mcp-banner');
+      const copy = child(remoteBar, 'div', 'space-mcp-banner-copy');
+      const unpaired = agents.some(agent => agent.remote && !agent.remote.paired);
+      child(copy, 'strong', '', unpaired ? 'Cloud pairing is still attached to this Space' : 'Cloud connectors are enabled on this Space');
+      child(copy, 'span', 'dialog-help', 'Switch to local mode to clear cloud pairing (like Dot’s "Pairing required" badge) and run everything locally.');
+      const switchBtn = child(remoteBar, 'button', 'send-button', 'Switch to local only');
+      switchBtn.type = 'button';
+      switchBtn.onclick = async () => {
+        switchBtn.disabled = true;
+        try {
+          const result = await switchSpaceToLocal(space);
+          for (const [id, item] of Object.entries(result.setups || {})) setups.set(id, item);
+          await refresh({}, true);
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+          switchBtn.disabled = false;
+        }
+      };
+    }
+
+    renderLocalMcpBanner(form, agents, () => refresh());
+
+    const quickBar = child(form, 'div', 'space-local-toolbar');
     if (missing.length) {
-      child(form, 'p', 'dialog-help', 'Local setup works with a chat that can run commands on this computer. Each app gets its own launcher.');
-      const add = child(form, 'button', 'secondary-button space-add-apps', `Add locally · ${missing.map(app => app.name).join(', ')}`);
+      const add = child(quickBar, 'button', 'send-button space-add-apps', `Add ${missing.map(app => app.name).join(', ')}`);
       add.type = 'button';
       add.onclick = async () => {
         add.disabled = true;
-        let problem;
         try {
-          for (const app of missingRoomApps(roomAgentsOf(space))) {
-            if (!dialog.open || !form.isConnected) break;
-            const { agent, setup } = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: app.id }) });
-            setups.set(agent.id, setup);
-          }
-        } catch (error) { problem = error; }
-        await onRefreshState?.();
-        if (dialog.open && form.isConnected) openRoomGuide(space, setups, credentials);
-        if (problem) toast(problem.message, { tone: 'error' });
+          const result = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents/local`, {
+            method: 'POST',
+            body: JSON.stringify({ apps: missing.map(app => app.id), autoWake: true }),
+          });
+          for (const [id, item] of Object.entries(result.setups || {})) setups.set(id, item);
+          await refresh();
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+          add.disabled = false;
+        }
       };
     }
-    if (agents.length) {
-      if (!agents.some(a => a.remote)) child(form, 'p', 'dialog-help', 'Paste each prompt into its own app with local PowerShell access. Approve commands there. Keep the launcher files private.');
-      const list = child(form, 'div', 'space-app-list');
-      for (const agent of agents) void appPromptCard(list, agent, setups.get(agent.id), credentials[agent.id], refresh);
-      child(form, 'p', 'dialog-help', agents.some(agent => agent.remote)
-        ? 'A verified connection means the app has called a room tool. Send a test message with @Name to confirm it also wakes and replies.'
-        : 'Active waits reconnect automatically. For chats that stop listening entirely, expand Auto-wake on each app. You can still resume manually by pasting the prompt.');
+    const joinable = agents.filter(agent => !agent.wake?.remote && agent.wake?.desktopAvailable && !roomAgentListening(agent));
+    if (joinable.length) {
+      const joinAll = child(quickBar, 'button', missing.length ? 'secondary-button' : 'send-button', `Join open windows (${joinable.length})`);
+      joinAll.type = 'button';
+      joinAll.onclick = async () => {
+        joinAll.disabled = true;
+        try {
+          await joinOpenWindows(space);
+          await refresh();
+        } catch (error) {
+          toast(error.message, { tone: 'error' });
+        } finally {
+          joinAll.disabled = false;
+        }
+      };
     }
+    if (!quickBar.childElementCount) quickBar.remove();
+
+    if (agents.length) {
+      const list = child(form, 'div', 'space-app-list');
+      for (const agent of agents) {
+        void appPromptCard(list, agent, setups.get(agent.id), credentials[agent.id], refresh, { showManageActions: true, space });
+      }
+    } else {
+      child(form, 'p', 'dialog-help', 'Add Dot, Duet and Grok Bot above to connect their local desktop chats to this Space.');
+    }
+
+    const advanced = child(form, 'details', 'space-advanced-section');
+    child(advanced, 'summary', '', 'Advanced · Custom MCP app or cloud HTTPS gateway');
+    const customRow = child(advanced, 'div', 'space-gateway-actions');
+    const customBtn = child(customRow, 'button', 'secondary-button', '+ Connect another local MCP app');
+    customBtn.type = 'button';
+    customBtn.onclick = () => openConnectDialog(space);
+    gatewayUI.renderGateway(advanced, space, agents, refresh);
+
     if (!dialog.open) dialog.showModal();
     syncGuideStatus(space);
   }
@@ -1163,7 +1556,7 @@ export function installSpaces({
       event.preventDefault();
       submit.disabled = true;
       try {
-        const created = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: chosen.id, name: name.value }) });
+        const created = await request(`/api/spaces/${encodeURIComponent(space.id)}/agents`, { method: 'POST', body: JSON.stringify({ app: chosen.id, name: name.value, autoWake: true }) });
         await onRefreshState?.();
         if (dialog.open && form.isConnected) openRoomGuide(space, new Map([[created.agent.id, created.setup]]));
       } catch (error) {
@@ -1179,13 +1572,17 @@ export function installSpaces({
   function openAgentDialog(space, agent) {
     if (!dialog) return;
     const form = dialogFrame(agent.name);
-    child(form, 'p', 'dialog-help', agent.remote ? 'Open the remote connection below to review setup or replace its credentials.'
-      : `To resume, paste the prompt into ${agent.name} with local PowerShell access, or use configured MCP tools if available.`);
+    if (!agent.remote && (agent.app === 'dot' || agent.app === 'duet')) {
+      renderLocalMcpBanner(form, [agent], async () => {
+        await onRefreshState?.();
+        const latestAgent = roomAgentsOf(space).find(item => item.id === agent.id);
+        if (dialog.open && form.isConnected && latestAgent) openAgentDialog(space, latestAgent);
+      });
+    }
     void appPromptCard(form, agent, null, null, async credentials => {
-      if (dialog.open && form.isConnected) openRoomGuide(space, new Map(), credentials);
       await onRefreshState?.();
-    });
-    child(form, 'p', 'dialog-help', `Replace secret revokes remote access, gives ${agent.name} a new local config and turns off auto-wake. Disconnect removes the app from #${space.name} and keeps its messages.`);
+      if (dialog.open && form.isConnected) openRoomGuide(space, new Map(), credentials);
+    }, { showManageActions: false, space });
     const actions = child(form, 'div', 'dialog-actions');
     const remove = child(actions, 'button', 'secondary-button danger-button', 'Disconnect');
     remove.type = 'button';
@@ -1199,7 +1596,7 @@ export function installSpaces({
         } catch (error) { toast(error.message, { tone: 'error' }); }
       }, { confirmLabel: 'Disconnect' });
     };
-    const rotate = child(actions, 'button', 'send-button', 'Replace secret');
+    const rotate = child(actions, 'button', 'secondary-button', 'Replace secret');
     rotate.type = 'button';
     rotate.onclick = async () => {
       rotate.disabled = true;

@@ -107,11 +107,12 @@ export async function postRoom(options) {
 
   // Send exactly once. After confirmation, automatic recovery can only issue room_wait.
   let sent;
-  const params = { ...message.params, arguments: { text: message.params.arguments.text } };
+  const spaceArg = message.params.arguments.space !== undefined ? { space: message.params.arguments.space } : {};
+  const params = { ...message.params, arguments: { text: message.params.arguments.text, ...spaceArg } };
   await postOnce({ ...options, message: { ...message, params }, onMessage: value => { sent = value; } });
   if (!sent) throw new RoomUnavailable('Post status unknown. Read the room before sending again.');
   if (!sent.result || sent.result.isError) return onMessage(sent);
-  const wait = { name: 'room_wait', arguments: listen ? { timeout_seconds: listen } : { indefinite: true } };
+  const wait = { name: 'room_wait', arguments: { ...(listen ? { timeout_seconds: listen } : { indefinite: true }), ...spaceArg } };
   let next;
   try {
     next = await waitForRoom({ ...options, message: { ...message, params: wait } });

@@ -91,6 +91,8 @@ import { MCP_CONNECTOR_PRESETS, callStreamableHttpMcp, invokeTeammateMcpTool, te
 import { createTeammateBrowserController } from './teammate-browser.js';
 import { createSpace, createSpaceRouter, deleteSpace, findSpace, migrateSpaces, publicSpacesState, readSpaceNotes, spacesRoot, updateSpace, writeSpaceNotes } from './spaces.js';
 import { createAgent, createAgentRoom, findAgent, launcherPath, launcherScript, removeAgent, removeLauncher, roomFilePath, roomPrompts, rotateAgentToken, setupFor, writeLauncher } from './agent-room.js';
+import { publicWake } from './agent-room-wake.js';
+import { installLocalRoomMcp, publicLocalRoomMcp, uninstallLocalRoomMcp } from './agent-room-mcp-install.js';
 import { createRoomGateway } from './agent-room-gateway.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1459,7 +1461,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
     permissions: PLUGIN_PERMISSIONS,
     examples: EXAMPLE_PLUGINS,
   });
-  const getState = () => ({ ...publicState(), externalAgents: agentRoom.publicState(), roomGateway: accessToken ? roomGateway.status() : null, operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
+  const getState = () => ({ ...publicState(), externalAgents: agentRoom.publicState(), localRoomMcp: publicLocalRoomMcp(storage.data, { env }), roomGateway: accessToken ? roomGateway.status() : null, operations: [...operations.values()], terminalAgents: terminalAgents(), machines: publicMachines(), team: publicTeam(), runtimeHost });
   // Each OpenCode provider agent always runs a model from its own provider.
   const openCodeDefaults = runtimes => Object.fromEntries(Object.keys(OPENCODE_PROVIDERS).map(id => {
     const configured = runtimes.find(runtime => runtime.id === id)?.model;
@@ -2324,22 +2326,116 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
           return respond(res, 200, { credentials, state: getState() });
         } catch (error) { return respond(res, 400, { error: error.message }); }
       }
+      if (pathname === '/api/room-mcp/install' && (req.method === 'POST' || req.method === 'DELETE')) {
+        if (!['127.0.0.1', 'localhost', '[::1]'].includes(hostname)) {
+          return respond(res, 403, { error: 'Local MCP config installation is only available on this computer.' });
+        }
+        try {
+          const body = req.method === 'POST' ? await readBody(req) : {};
+          const outcome = req.method === 'POST'
+            ? installLocalRoomMcp(storage.data, { apps: body?.apps, roomFile, env })
+            : uninstallLocalRoomMcp(storage.data, { apps: body?.apps, env });
+          storage.save();
+          pushState();
+          return respond(res, 200, { ...outcome, state: getState() });
+        } catch (error) {
+          return respond(res, error.status === 400 ? 400 : 500, { error: error.message });
+        }
+      }
+      const localSpaceSetup = req.method === 'POST' && pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents\/local$/);
+      if (localSpaceSetup) {
+        try {
+          const spaceId = localSpaceSetup[1];
+          if (!findSpace(storage.data, spaceId)) return respond(res, 404, { error: 'Space not found.' });
+          const body = await readBody(req);
+          const apps = Array.isArray(body?.apps) && body.apps.length ? body.apps : ['dot', 'duet', 'grok'];
+          const enableWake = body?.autoWake !== false;
+          const revokeRemote = body?.useLocal === true;
+          if (revokeRemote) {
+            const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(hostname);
+            if (!isLoopback) return respond(res, 403, { error: 'Use the local desktop app to change remote connectors.' });
+            for (const existing of (storage.data.externalAgents || []).filter(item => item.spaceId === spaceId && item.remote)) {
+              roomGateway.revoke(existing);
+            }
+            if (!(storage.data.externalAgents || []).some(item => item.remote) && storage.data.roomGateway) {
+              roomGateway.disable();
+            }
+          }
+          const added = [];
+          const setups = {};
+          for (const app of apps) {
+            if (!['dot', 'duet', 'grok'].includes(app)) continue;
+            let agent = (storage.data.externalAgents || []).find(item => item.spaceId === spaceId && item.app === app);
+            if (!agent) {
+              const created = createAgent(storage.data, spaceId, { app });
+              agent = created.agent;
+              added.push(agent.id);
+              setups[agent.id] = roomSetup(agent, created.token);
+            }
+            if (enableWake && !agent.remote && (!agent.wakeConfig || agent.wakeConfig.method === 'off') && publicWake(agent).desktopAvailable) {
+              await agentRoom.autoWake.configure(agent, { method: 'desktop' });
+            }
+          }
+          storage.save();
+          pushState();
+          return respond(res, 200, { added, setups, state: getState() });
+        } catch (error) {
+          return respond(res, [400, 403, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
+      const joinSpaceWindows = req.method === 'POST' && pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents\/join$/);
+      if (joinSpaceWindows) {
+        try {
+          const spaceId = joinSpaceWindows[1];
+          if (!findSpace(storage.data, spaceId)) return respond(res, 404, { error: 'Space not found.' });
+          const mcpStatus = publicLocalRoomMcp(storage.data, { env });
+          const waiting = agentRoom.waiting();
+          const targets = (storage.data.externalAgents || []).filter(item => item.spaceId === spaceId && !item.wakeConfig?.remote && !waiting.has(item.id) && publicWake(item).desktopAvailable);
+          if (!targets.length) {
+            return respond(res, 200, { results: [], summary: 'All eligible local apps are already listening.', state: getState() });
+          }
+          const results = [];
+          for (const agent of targets) {
+            const file = roomLauncher(agent);
+            const launcher = file && existsSync(file) ? file : null;
+            const preferMcp = Boolean(mcpStatus[agent.app]?.installed);
+            const outcome = agent.lastSeenAt
+              ? await agentRoom.wakeNow(agent, launcher, { preferMcp, fallbackJoin: true })
+              : await agentRoom.sendJoinPrompt(agent, launcher, { preferMcp });
+            results.push({ id: agent.id, name: agent.name, ...outcome });
+          }
+          const succeeded = results.filter(item => item.ok).map(item => item.name);
+          const failed = results.filter(item => !item.ok);
+          const summary = [
+            succeeded.length ? `Sent prompt to ${succeeded.join(', ')}.` : '',
+            ...failed.map(item => `${item.name}: ${item.detail}`),
+          ].filter(Boolean).join(' ');
+          return respond(res, 200, { results, ok: succeeded.length > 0, summary, state: getState() });
+        } catch (error) {
+          return respond(res, [400, 404].includes(error.status) ? error.status : 400, { error: error.message });
+        }
+      }
       const roomAgentsMatch = req.method === 'POST' && pathname.match(/^\/api\/spaces\/(spc_[a-z0-9][a-z0-9_-]{0,61})\/agents$/);
       if (roomAgentsMatch) {
         try {
-          const { agent, token } = createAgent(storage.data, roomAgentsMatch[1], await readBody(req));
+          const payload = await readBody(req);
+          const { agent, token } = createAgent(storage.data, roomAgentsMatch[1], payload);
+          const setup = roomSetup(agent, token);
+          if (payload?.autoWake === true && publicWake(agent).desktopAvailable) {
+            await agentRoom.autoWake.configure(agent, { method: 'desktop' });
+          }
           storage.save();
           pushState();
-          return respond(res, 201, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup: roomSetup(agent, token), state: getState() });
+          return respond(res, 201, { agent: agentRoom.publicState().find(item => item.id === agent.id), setup, state: getState() });
         } catch (error) {
           return respond(res, [400, 404, 409].includes(error.status) ? error.status : 400, { error: error.message });
         }
       }
-      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts|\/wake|\/probe|\/send-prompt)?$/);
+      const roomAgentMatch = pathname.match(/^\/api\/room-agents\/(xa_[a-z0-9]{12})(\/token|\/prompts|\/wake|\/probe|\/send-prompt|\/wake-now)?$/);
       if (roomAgentMatch) {
         try {
           const [, agentId, action] = roomAgentMatch;
-          if (action === '/wake' || action === '/probe' || action === '/send-prompt') {
+          if (action === '/wake' || action === '/probe' || action === '/send-prompt' || action === '/wake-now') {
             const agent = findAgent(storage.data, agentId);
             if (!agent) return respond(res, 404, { error: 'Connected app not found.' });
             if (action === '/wake' && req.method === 'PUT') {
@@ -2347,9 +2443,14 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
               return respond(res, 200, { state: getState() });
             }
             if (action === '/probe' && req.method === 'POST') return respond(res, 200, await agentRoom.probe(agent));
-            if (action === '/send-prompt' && req.method === 'POST') {
+            if ((action === '/send-prompt' || action === '/wake-now') && req.method === 'POST') {
               const file = roomLauncher(agent);
-              return respond(res, 200, await agentRoom.sendJoinPrompt(agent, file && existsSync(file) ? file : null));
+              const launcher = file && existsSync(file) ? file : null;
+              const preferMcp = Boolean(publicLocalRoomMcp(storage.data, { env })[agent.app]?.installed);
+              const result = action === '/wake-now'
+                ? await agentRoom.wakeNow(agent, launcher, { preferMcp })
+                : await agentRoom.sendJoinPrompt(agent, launcher, { preferMcp });
+              return respond(res, 200, result);
             }
           }
           if (action === '/prompts' && req.method === 'GET') {
