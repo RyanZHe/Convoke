@@ -60,15 +60,18 @@ function catalogModel(entry, catalog = {}) {
     model = model.replace(/^cursor-grok-/, 'grok-');
     model = model.replace(/^claude-(\d+\.\d+)-(opus|sonnet|haiku)$/, (_, version, family) => `claude-${family}-${version.replace('.', '-')}`);
   }
-  const prices = { ...bundled.prices, ...catalog };
+  // The saved catalog overrides the bundled one. Looked up in turn: copying both for every
+  // usage record made token analytics slow.
+  const own = Object.prototype.hasOwnProperty;
+  const price = key => (catalog && own.call(catalog, key) ? catalog[key] : own.call(bundled.prices, key) ? bundled.prices[key] : undefined);
   // Cursor's own published rates include its speed/context variants.
-  if (entry.runtimeId === 'cursor-agent' && !vendor && prices[`cursor/${model}`]) vendor = 'cursor';
+  if (entry.runtimeId === 'cursor-agent' && !vendor && price(`cursor/${model}`)) vendor = 'cursor';
   const candidates = (vendor ? [vendor] : allowed).flatMap(provider => {
-    const exact = prices[`${provider}/${model}`];
+    const exact = price(`${provider}/${model}`);
     if (exact) return [exact];
     // Dated snapshots may use their exact family's rate, never a newer generation.
     const undated = model.replace(/-\d{8}$/, '');
-    return undated !== model && prices[`${provider}/${undated}`] ? [prices[`${provider}/${undated}`]] : [];
+    return undated !== model && price(`${provider}/${undated}`) ? [price(`${provider}/${undated}`)] : [];
   });
   return candidates.length === 1 ? { price: candidates[0], fast } : null;
 }

@@ -137,12 +137,14 @@ export function tokenAnalytics(data, now = new Date()) {
     const [runtimeId, model] = JSON.parse(key);
     return { runtimeId, model, priceSources: [...new Set(rows.map(entry => entry.priceSource))], unpricedReasons: [...new Set(rows.map(entry => entry.unpricedReason).filter(Boolean))], defaultPrice: defaultModelPrice({ runtimeId, model, inputTokens: 0 }, data.modelPricing?.prices), ...totals(rows) };
   }) });
+  const byConversation = new Map(grouped(entries, entry => entry.conversationId));
   return {
     periods: Object.fromEntries([1, 7, 30, 90, 365, 'all'].map(days => {
       const list = entries.filter(entry => days === 'all' || (Date.parse(entry.createdAt) >= now.getTime() - days * 86400000 && Date.parse(entry.createdAt) <= now.getTime()));
       return [days, { ...aggregate(list), providers: grouped(list, entry => entry.runtimeId).map(([runtimeId, rows]) => ({ runtimeId, ...aggregate(rows) })) }];
     })),
-    conversations: Object.fromEntries((data.conversations || []).map(room => [room.id, aggregate(entries.filter(entry => entry.conversationId === room.id))])),
+    // Grouped once: scanning every record for each conversation grew with conversations × records.
+    conversations: Object.fromEntries((data.conversations || []).map(room => [room.id, aggregate(byConversation.get(room.id) || [])])),
     pricing: data.tokenPricing || [], automaticPricing: pricingInfo(data), generatedAt: now.toISOString(),
   };
 }
