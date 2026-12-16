@@ -70,13 +70,108 @@ export function deliveryStateLabel(state, ack = null) {
 
 export function setupTransportOptions(agent) {
   const options = [];
-  if (agent?.provider === 'openai') options.push({ transport: 'local-mcp', app: 'dot', label: 'Install local MCP for Dot' });
-  if (agent?.provider === 'anthropic') options.push({ transport: 'local-mcp', app: 'duet', label: 'Install local MCP for Duet' });
-  if (agent?.provider === 'openai') options.push({ transport: 'oauth', label: 'Pair remote OAuth (Dot events)' });
+  if (agent?.provider === 'openai') options.push({ transport: 'local-mcp', app: 'dot', label: 'Set up in Dot on this computer' });
+  if (agent?.provider === 'anthropic') options.push({ transport: 'local-mcp', app: 'duet', label: 'Set up in Duet on this computer' });
+  if (agent?.provider === 'openai') options.push({ transport: 'oauth', label: 'Pair Dot over the internet' });
   const launcherApp = agent?.provider === 'xai' ? 'grok' : agent?.provider === 'openai' ? 'dot' : agent?.provider === 'anthropic' ? 'duet' : 'other';
-  options.push({ transport: 'local-launcher', app: launcherApp, label: 'Create local command launcher' });
-  options.push({ transport: 'remote', label: 'Create remote bearer link' });
+  options.push({ transport: 'local-launcher', app: launcherApp, label: 'Create a command launcher' });
+  options.push({ transport: 'remote', label: 'Create a remote link' });
   return options;
+}
+
+export const NETWORK_AGENT_PRESETS = Object.freeze([
+  Object.freeze({ provider: 'openai', name: 'Dot', app: 'ChatGPT' }),
+  Object.freeze({ provider: 'anthropic', name: 'Duet', app: 'Claude' }),
+  Object.freeze({ provider: 'xai', name: 'Grok Bot', app: 'Grok' }),
+]);
+
+// The connection Convoke sets up when an agent is added or "Connect" is pressed.
+export function recommendedConnect(agent) {
+  if (agent?.provider === 'openai') return { transport: 'local-mcp', app: 'dot', label: 'Connect to Dot' };
+  if (agent?.provider === 'anthropic') return { transport: 'local-mcp', app: 'duet', label: 'Connect to Duet' };
+  return { transport: 'local-launcher', app: agent?.provider === 'xai' ? 'grok' : 'other', label: 'Set up launcher' };
+}
+
+export function uniqueAgentName(base, agents = []) {
+  const taken = new Set(agents.filter(agent => agent.status !== 'revoked').map(agent => String(agent.name || '').toLowerCase()));
+  if (!taken.has(base.toLowerCase())) return base;
+  for (let suffix = 2; suffix < 1000; suffix++) {
+    const candidate = `${base} ${suffix}`;
+    if (!taken.has(candidate.toLowerCase())) return candidate;
+  }
+  return base;
+}
+
+// Where this agent is set up on this computer, from the connectors status for one agent.
+export function installedPlaces(installed) {
+  const places = [];
+  if (installed?.dot?.installed) places.push('Dot');
+  if (installed?.duet?.installed) places.push('Duet');
+  if (installed?.launcher?.installed) places.push('launcher');
+  return places;
+}
+
+function joinPlaces(places) {
+  return places.length > 1 ? `${places.slice(0, -1).join(', ')} and ${places.at(-1)}` : (places[0] || '');
+}
+
+// One plain-language status per agent card. "Connected" needs a check-in from the app, not just a
+// configured credential.
+export function agentConnectionState(agent, installed = null, now = Date.now()) {
+  if (!agent) return { state: 'unknown', label: 'Unknown', tone: 'muted' };
+  const places = installedPlaces(installed);
+  if (agent.status === 'revoked') {
+    return { state: 'removed', label: places.length ? `Removed · still set up in ${joinPlaces(places)}` : 'Removed', tone: 'danger' };
+  }
+  if (agent.status === 'paused') return { state: 'paused', label: 'Paused', tone: 'muted' };
+  const activeGrants = (agent.grants || [])
+    .filter(grant => !grant.revoked_at && (!grant.expires_at || Date.parse(grant.expires_at) > now)).length;
+  if (agent.last_seen_at && (activeGrants || places.length)) {
+    return { state: 'connected', label: `Connected · seen ${relativeContactTime(agent.last_seen_at, now)}`, tone: 'ok' };
+  }
+  if (places.length) {
+    const label = places[0] === 'launcher' && places.length === 1 ? 'Launcher ready · not used yet' : `Added to ${joinPlaces(places)} · not used yet`;
+    return { state: 'waiting', label, tone: 'warn' };
+  }
+  return { state: 'disconnected', label: 'Not connected', tone: 'warn' };
+}
+
+// Removed agents disappear unless they still left a Dot/Duet entry or launcher behind.
+export function visibleNetworkAgents(agents = [], connectorsByAgent = {}) {
+  return agents.filter(agent => agent.status !== 'revoked' || installedPlaces(connectorsByAgent?.[agent.id]).length > 0);
+}
+
+export function connectedNote(agent, result = {}) {
+  if (result.transport === 'local-mcp') {
+    const app = result.app === 'duet' ? 'Duet' : 'Dot';
+    return `Added to ${app}. Restart ${app} so it loads the connection.`;
+  }
+  if (result.transport === 'local-launcher') {
+    return `Launcher saved${result.launcher ? ` at ${result.launcher}` : ''}. Point ${agent?.name || 'the agent'}'s command runner at it.`;
+  }
+  return 'Connection details are ready.';
+}
+
+export function connectionCheckSummary(name, checks = {}) {
+  const waiting = checks.pending_deliveries ? ` ${checks.pending_deliveries} message${checks.pending_deliveries === 1 ? '' : 's'} waiting.` : '';
+  if (!checks.configured) return `${name} has no working connection. Connect it again.${waiting}`;
+  if (checks.currently_waiting) return `${name} is connected and listening for messages.${waiting}`;
+  if (checks.connected_once) return `${name} has connected before but isn't listening right now.${waiting}`;
+  return `${name} is set up but hasn't connected yet. Restart its app.${waiting}`;
+}
+
+const PROVIDER_TONES = Object.freeze({ openai: 'tone-1', anthropic: 'tone-2', xai: 'tone-3' });
+
+const PROVIDER_APP_NAMES = Object.freeze({ openai: 'ChatGPT', anthropic: 'Claude', xai: 'Grok' });
+
+export function networkAppName(provider) {
+  return PROVIDER_APP_NAMES[provider] || 'Other app';
+}
+
+export function agentInitials(name) {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  return words.slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
 }
 
 export function networkAttentionCount(attention) {
@@ -121,13 +216,15 @@ export function formatNetworkTranscript(thread, messages = [], now = Date.now())
   return lines.join('\n');
 }
 
+const MORE_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>';
+
 export function installAgentNetwork({
   pageRoot, request, child, toast, confirmAction, copyText, downloadText, getState, badge = null,
 }) {
   const data = {
     status: null, agents: [], threads: [], attention: null, audit: [], connectors: null,
-    legacy: { candidates: [], links: [] }, threadMessages: null, selectedAgentId: null,
-    selectedThreadId: null, connectResult: null, testResults: {}, loading: false, error: '',
+    legacy: { candidates: [], links: [] }, threadMessages: null, settingsId: null, notes: {},
+    addOpen: false, addCustom: false, selectedThreadId: null, connectResult: null, loading: false, error: '',
   };
   let skeleton = null;
   let currentTab = 'agents';
@@ -135,6 +232,7 @@ export function installAgentNetwork({
   let refreshing = false;
   let queuedRefresh = false;
   let initialized = false;
+  let menuAnchor = null;
 
   function button(parent, label, cls, run) {
     const control = child(parent, 'button', cls, label);
@@ -201,8 +299,8 @@ export function installAgentNetwork({
     pageRoot.replaceChildren();
     const intro = child(pageRoot, 'div', 'settings-intro');
     child(intro, 'span', 'settings-eyebrow', 'WORKSPACE / AGENT NETWORK');
-    child(intro, 'h2', '', 'Direct messages between your agents.');
-    child(intro, 'p', '', 'Give Dot, Duet, and Grok Bot independent identities and private inboxes without creating a Space. Direct conversations are visible to their participants and to you as owner; Space membership and credentials stay separate.');
+    child(intro, 'h2', '', 'Let your agents message each other.');
+    child(intro, 'p', '', 'Add your agents and Convoke connects each one to its app. Every agent can message every other agent, and you can read every conversation.');
 
     const statusLine = child(pageRoot, 'div', 'network-status-line');
     const statusText = child(statusLine, 'span', 'network-status-text', 'Loading Agent Network…');
@@ -238,61 +336,28 @@ export function installAgentNetwork({
     }
 
     // Agents
-    const agentsPanel = panels.agents;
-    const addDetails = child(agentsPanel, 'details', 'settings-card network-card network-add-agent');
-    const addSummary = child(addDetails, 'summary', '', 'Add an agent identity');
-    child(addSummary, 'span', 'settings-help', 'Create a stable network identity independent of any Space.');
-    const addForm = child(addDetails, 'form', 'room-form network-add-form');
-    const addRow = child(addForm, 'div', 'network-form-row');
-    const providerLabel = child(addRow, 'label', 'form-label', 'Provider');
-    const providerSelect = child(providerLabel, 'select');
-    providerSelect.id = 'networkAgentProvider';
-    for (const [value, label] of [['openai', 'OpenAI / Dot'], ['anthropic', 'Anthropic / Duet'], ['xai', 'xAI / Grok Bot'], ['other', 'Other / custom']]) {
-      child(providerSelect, 'option', '', label).value = value;
-    }
-    const nameLabel = child(addRow, 'label', 'form-label', 'Display name');
-    const nameInput = child(nameLabel, 'input');
-    Object.assign(nameInput, { id: 'networkAgentName', maxLength: 60, required: true, placeholder: 'e.g. Dot' });
-    const handleLabel = child(addRow, 'label', 'form-label', 'Handle (optional)');
-    const handleInput = child(handleLabel, 'input');
-    Object.assign(handleInput, { id: 'networkAgentHandle', maxLength: 40, placeholder: 'e.g. dot', spellcheck: false });
-    const descriptionLabel = child(addForm, 'label', 'form-label', 'Capability note (optional)');
-    const descriptionInput = child(descriptionLabel, 'input');
-    Object.assign(descriptionInput, { id: 'networkAgentDescription', maxLength: 500, placeholder: 'e.g. Reviews plans; does not need file access' });
-    const addActions = child(addForm, 'div', 'dialog-actions');
-    const addSubmit = child(addActions, 'button', 'send-button', 'Create identity');
-    addSubmit.type = 'submit';
-    addForm.addEventListener('submit', async event => {
-      event.preventDefault();
-      if (!nameInput.value.trim()) { nameInput.reportValidity(); return; }
-      addSubmit.disabled = true;
-      try {
-        const created = await request('/api/network/agents', {
-          method: 'POST',
-          body: JSON.stringify({
-            provider: providerSelect.value,
-            name: nameInput.value.trim(),
-            ...(handleInput.value.trim() && { handle: handleInput.value.trim() }),
-            ...(descriptionInput.value.trim() && { description: descriptionInput.value.trim() }),
-          }),
-        });
-        data.connectResult = {
-          title: `${created.agent.name} created`,
-          transport: 'created',
-          token: created.token,
-          grant: created.grant,
-          resourcePath: `/mcp/network/${created.agent.id}`,
-          prompt: 'This initial credential is shown once. For a native app, use Connect below to install a dedicated local connector or pair a remote client. Revoke unused credentials from the agent card.',
-        };
-        data.selectedAgentId = created.agent.id;
-        addForm.reset();
-        addDetails.open = false;
-        toast(`${created.agent.name} is now on your Agent Network.`);
-        await refresh();
-      } catch (error) { toast(error.message, { tone: 'error' }); }
-      finally { addSubmit.disabled = false; }
+    const agentsList = child(panels.agents, 'div', 'network-agent-grid');
+    agentsList.setAttribute('aria-label', 'Your agents');
+    const agentMenu = child(pageRoot, 'div', 'room-actions-menu network-agent-menu');
+    agentMenu.setAttribute('popover', 'auto');
+    agentMenu.setAttribute('role', 'menu');
+    agentMenu.addEventListener('toggle', event => {
+      if (event.newState !== 'closed' || !menuAnchor) return;
+      menuAnchor.setAttribute('aria-expanded', 'false');
+      if (menuAnchor.isConnected && (document.activeElement === document.body || agentMenu.contains(document.activeElement))) menuAnchor.focus();
+      menuAnchor = null;
     });
-    const agentsList = child(agentsPanel, 'div', 'network-agent-list');
+    agentMenu.addEventListener('keydown', event => {
+      const items = [...agentMenu.querySelectorAll('button')];
+      const index = items.indexOf(document.activeElement);
+      let next = null;
+      if (event.key === 'ArrowDown') next = items[(index + 1) % items.length];
+      else if (event.key === 'ArrowUp') next = items[(index - 1 + items.length) % items.length];
+      else if (event.key === 'Home') next = items[0];
+      else if (event.key === 'End') next = items.at(-1);
+      else if (event.key === 'Tab') closeAgentMenu();
+      if (next) { event.preventDefault(); next.focus(); }
+    });
 
     // Direct messages
     const messagesPanel = panels.messages;
@@ -316,7 +381,7 @@ export function installAgentNetwork({
     const migrateHost = child(migratePanel, 'div', 'network-migrate');
 
     skeleton = {
-      statusText, refreshButton, resultHost, tabButtons, panels, agentsList, addDetails,
+      statusText, refreshButton, resultHost, tabButtons, panels, agentsList, agentMenu,
       threadList, threadDetail, attentionHost, diagnosticsHost, migrateHost,
     };
     applyTabState();
@@ -340,7 +405,8 @@ export function installAgentNetwork({
     else if (!data.status) skeleton.statusText.textContent = 'Loading Agent Network…';
     else {
       const attention = networkAttentionCount(data.attention);
-      skeleton.statusText.textContent = `${data.agents.length} agent${data.agents.length === 1 ? '' : 's'} · ${data.threads.length} direct thread${data.threads.length === 1 ? '' : 's'} · ${attention} attention item${attention === 1 ? '' : 's'}`;
+      const agentCount = data.agents.filter(agent => agent.status !== 'revoked').length;
+      skeleton.statusText.textContent = `${agentCount} agent${agentCount === 1 ? '' : 's'} · ${data.threads.length} direct thread${data.threads.length === 1 ? '' : 's'} · ${attention} attention item${attention === 1 ? '' : 's'}`;
     }
     if (badge) {
       const count = networkAttentionCount(data.attention);
@@ -415,7 +481,7 @@ export function installAgentNetwork({
       data.audit = audit.events || [];
       data.connectors = connectors;
       data.legacy = { candidates: legacy.candidates || [], links: legacy.links || [] };
-      if (data.selectedAgentId && !data.agents.some(agent => agent.id === data.selectedAgentId)) data.selectedAgentId = null;
+      if (data.settingsId && !data.agents.some(agent => agent.id === data.settingsId && agent.status !== 'revoked')) data.settingsId = null;
       if (!data.selectedThreadId || !data.threads.some(thread => thread.id === data.selectedThreadId)) {
         data.selectedThreadId = data.threads[0]?.id || null;
       }
@@ -448,37 +514,140 @@ export function installAgentNetwork({
     else if (currentTab === 'migrate') renderMigration();
   }
 
-  async function createQuickAgent(provider, name, handle) {
-    try {
-      const created = await request('/api/network/agents', {
-        method: 'POST', body: JSON.stringify({ provider, name, handle }),
-      });
-      data.connectResult = {
-        title: `${created.agent.name} created`,
-        transport: 'created', token: created.token, grant: created.grant,
-        resourcePath: `/mcp/network/${created.agent.id}`,
-        prompt: 'This initial credential is shown once. Use Connect on the agent card to install a dedicated native connector.',
-      };
-      data.selectedAgentId = created.agent.id;
-      toast(`${created.agent.name} is now on your Agent Network.`);
-      await refresh();
-    } catch (error) { toast(error.message, { tone: 'error' }); }
+  function agentPath(agent, suffix = '') {
+    return `/api/network/agents/${encodeURIComponent(agent.id)}${suffix}`;
   }
 
-  async function connectAgent(agent, option) {
+  // Adding an agent creates it without a loose credential and immediately sets up its app.
+  async function addAgent(provider, name) {
+    data.addOpen = false;
+    data.addCustom = false;
+    let created;
     try {
-      const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/connect`, {
+      created = await request('/api/network/agents', {
+        method: 'POST',
+        body: JSON.stringify({ provider, name: uniqueAgentName(name, data.agents), credential: false }),
+      });
+    } catch (error) {
+      toast(error.message, { tone: 'error' });
+      renderAgents();
+      return;
+    }
+    await connectAgent(created.agent, recommendedConnect(created.agent), { added: true });
+  }
+
+  async function connectAgent(agent, option, { added = false } = {}) {
+    try {
+      const result = await request(agentPath(agent, '/connect'), {
         method: 'POST',
         body: JSON.stringify({ transport: option.transport, ...(option.app ? { app: option.app } : {}) }),
       });
-      data.connectResult = { title: `${agent.name}: ${option.label}`, ...result };
-      renderResultHost();
-      skeleton.resultHost.scrollIntoView?.({ block: 'nearest' });
-      toast(option.transport === 'local-mcp'
-        ? 'Local MCP entry installed. Existing Agent Room config was left intact.'
-        : option.transport === 'local-launcher' ? 'Launcher written.' : 'Connector details are ready to copy.');
+      if (option.transport === 'local-mcp' || option.transport === 'local-launcher') {
+        data.notes[agent.id] = { text: connectedNote(agent, result), prompt: result.prompt || '' };
+        toast(added ? `${agent.name} added and connected.` : `${agent.name} connected.`);
+      } else {
+        data.connectResult = { title: `${agent.name}: ${option.label}`, ...result };
+        renderResultHost();
+        skeleton.resultHost.scrollIntoView?.({ block: 'nearest' });
+        toast('Connection details are ready to copy.');
+      }
+    } catch (error) {
+      toast(added ? `${agent.name} was added, but connecting failed: ${error.message}` : error.message, { tone: 'error' });
+    }
+    await refresh({ silent: false });
+  }
+
+  function removeAgent(agent) {
+    const run = async () => {
+      try {
+        await request(agentPath(agent), { method: 'DELETE' });
+        delete data.notes[agent.id];
+        if (data.settingsId === agent.id) data.settingsId = null;
+        toast(`${agent.name} removed.`);
+      } catch (error) {
+        toast(error.message || 'Could not remove the agent.', { tone: 'error' });
+      }
       await refresh({ silent: false });
-    } catch (error) { toast(error.message, { tone: 'error' }); }
+    };
+    if (agent.status === 'revoked') { void run(); return; }
+    confirmAction(`Remove ${agent.name}?`,
+      `${agent.name} stops working right away, and its setup in Dot, Duet, or its launcher is deleted. Conversations it took part in stay in Direct messages.`,
+      false, run, { confirmLabel: 'Remove agent' });
+  }
+
+  async function setPaused(agent, paused) {
+    await request(agentPath(agent, paused ? '/pause' : '/resume'), { method: 'POST', body: '{}' });
+    toast(paused ? `${agent.name} paused. Its messages wait until you resume it.` : `${agent.name} resumed.`);
+    await refresh({ silent: false });
+  }
+
+  async function checkConnection(agent) {
+    const result = await request(agentPath(agent, '/test'), { method: 'POST', body: '{}' });
+    toast(connectionCheckSummary(agent.name, result.checks));
+  }
+
+  async function wakeAgent(agent) {
+    const result = await request(agentPath(agent, '/wake'), { method: 'POST', body: '{}' });
+    if (result.queued) toast(`Asked ${agent.name} to check its messages.`);
+    else {
+      toast({
+        no_pending_work: `${agent.name} has no new messages.`,
+        active_lease: `${agent.name} is already reading its messages.`,
+        local_listener: `${agent.name} is already listening.`,
+      }[result.reason] || `Could not notify ${agent.name}.`);
+    }
+    await refresh({ silent: false });
+  }
+
+  function closeAgentMenu() {
+    const menu = skeleton?.agentMenu;
+    if (menu?.matches(':popover-open')) menu.hidePopover();
+  }
+
+  function openAgentMenu(anchor, agent) {
+    const menu = skeleton.agentMenu;
+    menu.replaceChildren();
+    menu.setAttribute('aria-label', `${agent.name} actions`);
+    const item = (label, run, cls = '') => {
+      const entry = child(menu, 'button', cls, label);
+      entry.type = 'button';
+      entry.setAttribute('role', 'menuitem');
+      entry.tabIndex = -1;
+      entry.onclick = async () => {
+        closeAgentMenu();
+        try { await run(); }
+        catch (error) { toast(error.message || 'Agent Network request failed.', { tone: 'error' }); }
+      };
+    };
+    const divider = () => child(menu, 'hr', 'menu-divider').setAttribute('role', 'separator');
+    if (agent.status !== 'revoked') {
+      const state = agentConnectionState(agent, data.connectors?.agents?.[agent.id]);
+      if (agent.status === 'paused') item('Resume', () => setPaused(agent, false));
+      else item('Pause', () => setPaused(agent, true));
+      item('Check connection', () => checkConnection(agent));
+      if (state.state !== 'disconnected' && agent.status === 'active') item('Connect again', () => connectAgent(agent, recommendedConnect(agent)));
+      if (agent.wake?.configured && agent.status === 'active') item('Notify now', () => wakeAgent(agent));
+      divider();
+      item('Settings…', () => {
+        data.settingsId = agent.id;
+        renderAgents();
+        pageRoot.querySelector(`[data-agent-id="${CSS.escape(agent.id)}"] .network-agent-settings input`)?.focus();
+      });
+      divider();
+    }
+    item(agent.status === 'revoked' ? 'Finish removing' : 'Remove agent', () => removeAgent(agent), 'room-action-danger');
+    menuAnchor = anchor;
+    anchor.setAttribute('aria-expanded', 'true');
+    menu.showPopover();
+    const rect = anchor.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const left = Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12));
+    const below = rect.bottom + 6;
+    const top = below + height > window.innerHeight - 12 ? Math.max(12, rect.top - height - 6) : below;
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+    menu.querySelector('button')?.focus();
   }
 
   function renderAgents() {
@@ -488,130 +657,176 @@ export function installAgentNetwork({
       child(list, 'p', 'settings-help', data.error || 'Loading agents…');
       return;
     }
-    if (!data.agents.length) {
-      const empty = child(list, 'section', 'settings-card network-empty');
-      child(empty, 'h3', '', 'No network agents yet');
-      child(empty, 'p', 'settings-help', 'Start with the three providers, or add any custom MCP identity above. Creating an identity does not create a Space or share any Space content.');
-      const quick = child(empty, 'div', 'network-quick-add');
-      button(quick, 'Add Dot', 'secondary-button', () => createQuickAgent('openai', 'Dot', 'dot'));
-      button(quick, 'Add Duet', 'secondary-button', () => createQuickAgent('anthropic', 'Duet', 'duet'));
-      button(quick, 'Add Grok Bot', 'secondary-button', () => createQuickAgent('xai', 'Grok Bot', 'grok'));
+    const now = Date.now();
+    const connectors = data.connectors?.agents || {};
+    const failedWakes = new Map((data.attention?.failed_wakes || []).map(wake => [wake.agent_id, wake]));
+    const agents = visibleNetworkAgents(data.agents, connectors);
+    for (const agent of agents) renderAgentCard(list, agent, connectors[agent.id], failedWakes.get(agent.id), now);
+    renderAddAgent(list, agents.length > 0);
+  }
+
+  function renderAgentCard(list, agent, installed, failedWake, now) {
+    const expanded = data.settingsId === agent.id && agent.status !== 'revoked';
+    const card = child(list, 'article', `settings-card network-agent-card${expanded ? ' expanded' : ''}`);
+    card.dataset.agentId = agent.id;
+    const top = child(card, 'div', 'network-agent-top');
+    const avatar = child(top, 'span', `network-avatar ${PROVIDER_TONES[agent.provider] || 'tone-4'}`, agentInitials(agent.name));
+    avatar.setAttribute('aria-hidden', 'true');
+    const ident = child(top, 'div', 'network-agent-ident');
+    child(ident, 'h3', '', agent.name);
+    child(ident, 'small', '', networkAppName(agent.provider));
+    const more = child(top, 'button', 'icon-button network-agent-more');
+    more.type = 'button';
+    more.title = 'More actions';
+    more.setAttribute('aria-label', `More actions for ${agent.name}`);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.innerHTML = MORE_ICON;
+    more.onclick = () => openAgentMenu(more, agent);
+
+    const state = agentConnectionState(agent, installed, now);
+    const status = child(card, 'p', `network-agent-status ${state.tone}`);
+    child(status, 'span', 'network-status-dot').setAttribute('aria-hidden', 'true');
+    const pending = agent.status === 'revoked' ? 0 : (agent.pending_deliveries || 0);
+    child(status, 'span', '', pending ? `${state.label} · ${pending} waiting` : state.label);
+
+    if (failedWake && agent.status === 'active') {
+      const alert = child(card, 'div', 'network-agent-alert');
+      child(alert, 'span', '', `Couldn't notify ${agent.name} about new messages.`);
+      button(alert, 'Try again', 'secondary-button', () => wakeAgent(agent));
+    }
+    const note = data.notes[agent.id];
+    if (note && agent.status !== 'revoked') {
+      const box = child(card, 'div', 'network-agent-note');
+      child(box, 'p', '', note.text);
+      const actions = child(box, 'div', 'network-action-row');
+      if (note.prompt) copyButton(actions, 'Copy app instructions', note.prompt).title = 'Optional: paste into the app’s custom instructions';
+      button(actions, 'Done', 'secondary-button', () => { delete data.notes[agent.id]; renderAgents(); });
+    }
+    if (state.state === 'disconnected') {
+      const option = recommendedConnect(agent);
+      button(child(card, 'div', 'network-agent-primary'), option.label, 'send-button', () => connectAgent(agent, option));
+    } else if (state.state === 'removed') {
+      button(child(card, 'div', 'network-agent-primary'), 'Finish removing', 'secondary-button danger-button', () => removeAgent(agent));
+    }
+    if (expanded) renderAgentSettings(card, agent, installed, now);
+  }
+
+  function renderAddAgent(list, hasAgents) {
+    if (!(data.addOpen || !hasAgents)) {
+      const tile = child(list, 'button', 'network-add-tile', '+ Add agent');
+      tile.type = 'button';
+      tile.onclick = () => {
+        data.addOpen = true;
+        renderAgents();
+        skeleton.agentsList.querySelector('.network-add-choice')?.focus();
+      };
       return;
     }
-    const now = Date.now();
-    for (const agent of data.agents) {
-      const card = child(list, 'article', 'settings-card network-agent-card');
-      const head = child(card, 'div', 'network-agent-head');
-      const identity = child(head, 'div', 'network-agent-identity');
-      const nameLine = child(identity, 'div', 'network-agent-name-line');
-      child(nameLine, 'h3', '', agent.name);
-      chip(nameLine, networkProviderLabel(agent.provider), 'muted');
-      if (agent.handle) child(nameLine, 'code', 'network-handle', `@${agent.handle}`);
-      const presence = networkAgentPresence(agent, now);
-      chip(nameLine, presence.label, presence.tone);
-      const grants = agent.grants || [];
-      const activeGrants = grants.filter(grant => !grant.revoked_at && (!grant.expires_at || Date.parse(grant.expires_at) > now)).length;
-      const meta = child(identity, 'div', 'network-agent-meta');
-      child(meta, 'span', '', `Pending deliveries: ${agent.pending_deliveries ?? 0}`);
-      child(meta, 'span', '', agent.active_lease ? `Active lease until ${shortTime(agent.active_lease.lease_until)}` : 'No active lease');
-      child(meta, 'span', '', `Grants: ${activeGrants} active / ${grants.length} total`);
-      child(meta, 'span', '', networkWakeLabel(agent.wake, now));
-      if (agent.description) child(identity, 'p', 'settings-help', agent.description);
-      const actions = child(head, 'div', 'network-agent-actions');
-      button(actions, data.selectedAgentId === agent.id ? 'Close' : 'Manage', 'secondary-button', async () => {
-        data.selectedAgentId = data.selectedAgentId === agent.id ? null : agent.id;
-        renderAgents();
+    const box = child(list, 'section', 'settings-card network-add-chooser');
+    child(box, 'h3', '', hasAgents ? 'Add an agent' : 'Add your first agent');
+    if (data.addCustom) {
+      child(box, 'p', 'settings-help', 'Other apps connect through a command launcher.');
+      const form = child(box, 'form', 'room-form network-inline-form network-add-custom');
+      const label = child(form, 'label', 'form-label', 'Name');
+      const input = child(label, 'input');
+      Object.assign(input, { maxLength: 60, required: true, placeholder: 'e.g. Research bot', autocomplete: 'off' });
+      const actions = child(form, 'div', 'network-action-row');
+      const submit = child(actions, 'button', 'send-button', 'Add');
+      submit.type = 'submit';
+      button(actions, 'Back', 'secondary-button', () => { data.addCustom = false; renderAgents(); });
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const name = input.value.trim();
+        if (!name) { input.reportValidity(); return; }
+        submit.disabled = true;
+        await addAgent('other', name);
       });
-      button(actions, 'Test', 'secondary-button', async () => {
-        const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/test`, { method: 'POST', body: '{}' });
-        data.testResults[agent.id] = result;
-        renderAgents();
-      });
-      button(actions, 'Wake now', 'secondary-button', async () => {
-        const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/wake`, { method: 'POST', body: '{}' });
-        if (result.queued) toast(`Wake queued (${result.wake?.state || 'pending'}).`);
-        else toast({ no_pending_work: 'Nothing pending to wake for.', active_lease: 'An active lease already owns the inbox.', local_listener: 'A local listener is already active.' }[result.reason] || 'Wake not queued.');
+      return;
+    }
+    child(box, 'p', 'settings-help', 'Pick the app. Convoke creates the agent and sets up its connection.');
+    const choices = child(box, 'div', 'network-add-choices');
+    for (const preset of NETWORK_AGENT_PRESETS) {
+      const choice = button(choices, preset.name, 'secondary-button network-add-choice', () => addAgent(preset.provider, preset.name));
+      choice.title = `${preset.name} in ${preset.app}`;
+    }
+    button(choices, 'Other…', 'secondary-button network-add-choice', () => {
+      data.addCustom = true;
+      renderAgents();
+      skeleton.agentsList.querySelector('.network-add-custom input')?.focus();
+    });
+    if (hasAgents) {
+      button(choices, 'Cancel', 'secondary-button network-add-cancel', () => { data.addOpen = false; renderAgents(); });
+    }
+  }
+
+  function renderAgentSettings(card, agent, installed, now) {
+    const panel = child(card, 'div', 'network-agent-settings');
+    const head = child(panel, 'div', 'network-section-head');
+    child(head, 'h4', '', `${agent.name} settings`);
+    button(head, 'Close', 'secondary-button', () => { data.settingsId = null; renderAgents(); });
+
+    const details = child(panel, 'section', 'network-manage-section');
+    child(details, 'h4', '', 'Details');
+    const editForm = child(details, 'form', 'room-form network-inline-form');
+    const editRow = child(editForm, 'div', 'network-form-row');
+    const editName = child(child(editRow, 'label', 'form-label', 'Name'), 'input');
+    Object.assign(editName, { maxLength: 60, value: agent.name, required: true });
+    const editDesc = child(child(editRow, 'label', 'form-label', 'What it does (optional)'), 'input');
+    Object.assign(editDesc, { maxLength: 500, value: agent.description || '', placeholder: 'Shown to other agents' });
+    const editActions = child(editForm, 'div', 'dialog-actions');
+    const saveEdit = child(editActions, 'button', 'secondary-button', 'Save');
+    saveEdit.type = 'submit';
+    editForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (!editName.value.trim()) { editName.reportValidity(); return; }
+      saveEdit.disabled = true;
+      try {
+        await request(agentPath(agent), {
+          method: 'PATCH', body: JSON.stringify({ name: editName.value.trim(), description: editDesc.value.trim() }),
+        });
+        toast('Saved.');
+        await refresh({ silent: false });
+      } catch (error) { toast(error.message, { tone: 'error' }); }
+      finally { if (saveEdit.isConnected) saveEdit.disabled = false; }
+    });
+
+    const setup = child(panel, 'section', 'network-manage-section');
+    child(setup, 'h4', '', 'Connection');
+    child(setup, 'p', 'settings-help', 'Connecting again replaces this agent’s old setup and credential. Remote options need public HTTPS, which you turn on in Space advanced settings.');
+    const setupButtons = child(setup, 'div', 'network-action-row');
+    for (const option of setupTransportOptions(agent)) {
+      button(setupButtons, option.label, 'secondary-button', () => connectAgent(agent, option));
+    }
+    for (const appId of ['dot', 'duet']) {
+      if (!installed?.[appId]?.installed) continue;
+      const app = appId === 'dot' ? 'Dot' : 'Duet';
+      button(setupButtons, `Remove from ${app}`, 'secondary-button danger-button', async () => {
+        await request(agentPath(agent, '/disconnect'), { method: 'POST', body: JSON.stringify({ app: appId }) });
+        toast(`Removed ${agent.name} from ${app}.`);
         await refresh({ silent: false });
       });
-      if (agent.status === 'active') {
-        button(actions, 'Pause', 'secondary-button', async () => {
-          await request(`/api/network/agents/${encodeURIComponent(agent.id)}/pause`, { method: 'POST', body: '{}' });
-          toast(`${agent.name} paused. Queued work is preserved.`);
-          await refresh({ silent: false });
-        });
-      } else if (agent.status === 'paused') {
-        button(actions, 'Resume', 'secondary-button', async () => {
-          await request(`/api/network/agents/${encodeURIComponent(agent.id)}/resume`, { method: 'POST', body: '{}' });
-          toast(`${agent.name} resumed.`);
-          await refresh({ silent: false });
-        });
-      }
-      if (agent.status !== 'revoked') {
-        confirmButton(actions, 'Revoke agent', 'Revoke this agent?', `${agent.name} will lose network access immediately. Pending wake intents are canceled; existing Space memberships and credentials are untouched.`, { confirmLabel: 'Revoke agent' }, async () => {
-          await request(`/api/network/agents/${encodeURIComponent(agent.id)}`, { method: 'DELETE' });
-          toast(`${agent.name} revoked.`);
-          await refresh({ silent: false });
-        });
-      }
+    }
+    if (installed?.launcher?.installed) {
+      button(setupButtons, 'Delete launcher', 'secondary-button danger-button', async () => {
+        await request(agentPath(agent, '/disconnect'), { method: 'POST', body: JSON.stringify({ app: 'launcher' }) });
+        toast(`Deleted ${agent.name}’s launcher.`);
+        await refresh({ silent: false });
+      });
+    }
 
-      const tested = data.testResults[agent.id];
-      if (tested) {
-        const testBox = child(card, 'div', 'network-test-result');
-        const checks = tested.checks || {};
-        child(testBox, 'strong', '', 'Connection check');
-        const testMeta = child(testBox, 'div', 'network-agent-meta');
-        child(testMeta, 'span', '', `Credential configured: ${checks.configured ? 'yes' : 'no'} (${checks.active_grants ?? 0} active grant(s))`);
-        child(testMeta, 'span', '', `Connected once: ${checks.connected_once ? 'yes' : 'no'}`);
-        child(testMeta, 'span', '', `Local listener waiting: ${checks.currently_waiting ? 'yes' : 'no'}`);
-        child(testMeta, 'span', '', `Pending deliveries: ${checks.pending_deliveries ?? 0}`);
-        child(testBox, 'p', 'settings-help', tested.note || 'A configured credential does not prove the app is listening.');
-      }
-
-      if (data.selectedAgentId !== agent.id) continue;
-      const manage = child(card, 'div', 'network-manage');
-      const setup = child(manage, 'section', 'network-manage-section');
-      child(setup, 'h4', '', 'Connect an app');
-      child(setup, 'p', 'settings-help', 'Local MCP installs add this agent’s own Convoke network entry to Dot or Duet and keep existing Agent Room entries. Reconnecting replaces this agent’s entry and its old credential; removing an entry or launcher also revokes its credential. Remote links require the shared HTTPS gateway to be enabled in Space advanced settings.');
-      const setupButtons = child(setup, 'div', 'network-action-row');
-      for (const option of setupTransportOptions(agent)) {
-        if (agent.status === 'revoked') break;
-        button(setupButtons, option.label, 'secondary-button', () => connectAgent(agent, option));
-      }
-      const installed = data.connectors?.agents?.[agent.id];
-      for (const appId of ['dot', 'duet']) {
-        if (!installed?.[appId]?.installed) continue;
-        button(setupButtons, `Remove this agent’s ${appId === 'dot' ? 'Dot' : 'Duet'} MCP entry`, 'secondary-button danger-button', async () => {
-          const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
-            method: 'POST', body: JSON.stringify({ app: appId }),
-          });
-          toast(result.removed ? 'Removed the MCP entry and revoked its credential.' : 'No MCP entry was present; its credential was revoked.');
-          await refresh({ silent: false });
-        });
-      }
-      if (installed?.launcher?.installed) {
-        button(setupButtons, 'Remove this agent’s launcher', 'secondary-button danger-button', async () => {
-          const result = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/disconnect`, {
-            method: 'POST', body: JSON.stringify({ app: 'launcher' }),
-          });
-          toast(result.removed ? 'Removed the launcher and revoked its credential.' : 'No launcher file was present; its credential was revoked.');
-          await refresh({ silent: false });
-        });
-      }
-
-      const wakeSection = child(manage, 'section', 'network-manage-section');
-      child(wakeSection, 'h4', '', 'Wake channel');
-      child(wakeSection, 'p', 'settings-help', `Current status: ${networkWakeLabel(agent.wake, now)}. Wakes only signal that unread work exists; they never include message text.`);
+    if (agent.provider === 'openai' || agent.provider === 'xai') {
+      const wakeSection = child(panel, 'section', 'network-manage-section');
+      child(wakeSection, 'h4', '', 'Notifications');
+      child(wakeSection, 'p', 'settings-help', `${networkWakeLabel(agent.wake, now)}. Notifications only say that new messages exist; they never include message text.`);
       if (agent.provider === 'openai') {
-        child(wakeSection, 'p', 'settings-help', 'Dot subscribes to network.message.created from its remote OAuth connector. The subscription is verified by callback challenge and expires; re-subscribe from Dot to renew it.');
-      }
-      if (agent.provider === 'xai' && agent.status !== 'revoked') {
-        const webhookForm = child(wakeSection, 'form', 'room-form network-wake-form');
+        child(wakeSection, 'p', 'settings-help', 'Dot turns notifications on itself after you pair it over the internet. They expire; Dot renews them.');
+      } else {
+        const webhookForm = child(wakeSection, 'form', 'room-form network-inline-form');
         const wakeRow = child(webhookForm, 'div', 'network-form-row');
-        const urlLabel = child(wakeRow, 'label', 'form-label', 'Grok webhook URL');
-        const urlInput = child(urlLabel, 'input');
+        const urlInput = child(child(wakeRow, 'label', 'form-label', 'Grok webhook URL'), 'input');
         Object.assign(urlInput, { type: 'url', maxLength: 2048, placeholder: 'https://api.grok.com/hooks/…', spellcheck: false });
-        const keyLabel = child(wakeRow, 'label', 'form-label', 'Webhook key');
-        const keyInput = child(keyLabel, 'input');
+        const keyInput = child(child(wakeRow, 'label', 'form-label', 'Webhook key'), 'input');
         Object.assign(keyInput, { type: 'password', maxLength: 4096, placeholder: 'Grok Bot routine key', autocomplete: 'off' });
         const wakeActions = child(webhookForm, 'div', 'dialog-actions');
         const saveWake = child(wakeActions, 'button', 'secondary-button', 'Save webhook');
@@ -620,83 +835,54 @@ export function installAgentNetwork({
           event.preventDefault();
           saveWake.disabled = true;
           try {
-            await request(`/api/network/agents/${encodeURIComponent(agent.id)}/wake`, {
+            await request(agentPath(agent, '/wake'), {
               method: 'PUT', body: JSON.stringify({ method: 'webhook', url: urlInput.value.trim(), key: keyInput.value }),
             });
             webhookForm.reset();
-            toast('Grok webhook saved. It will be used for future wake intents.');
+            toast('Grok webhook saved.');
             await refresh({ silent: false });
           } catch (error) { toast(error.message, { tone: 'error' }); }
           finally { if (saveWake.isConnected) saveWake.disabled = false; }
         });
         if (agent.wake?.method === 'webhook' && agent.wake.configured) {
           button(wakeActions, 'Remove webhook', 'secondary-button danger-button', async () => {
-            await request(`/api/network/agents/${encodeURIComponent(agent.id)}/wake`, { method: 'PUT', body: JSON.stringify({ method: 'off' }) });
+            await request(agentPath(agent, '/wake'), { method: 'PUT', body: JSON.stringify({ method: 'off' }) });
             toast('Grok webhook removed.');
             await refresh({ silent: false });
           });
         }
       }
+    }
 
-      const grantsSection = child(manage, 'section', 'network-manage-section');
-      const grantsHead = child(grantsSection, 'div', 'network-section-head');
-      child(grantsHead, 'h4', '', 'Credentials');
-      if (agent.status !== 'revoked') {
-        confirmButton(grantsHead, 'Rotate credential', 'Rotate this agent’s credential?', 'All existing credentials for this agent stop working immediately. Native connectors must be reconnected with the new credential.', { confirmLabel: 'Rotate credential' }, async () => {
-          const rotated = await request(`/api/network/agents/${encodeURIComponent(agent.id)}/rotate`, { method: 'POST', body: '{}' });
-          data.connectResult = {
-            title: `${agent.name}: credential rotated`,
-            transport: 'rotate', token: rotated.token, grant: rotated.grant,
-            resourcePath: `/mcp/network/${agent.id}`,
-            prompt: 'Existing connector credentials for this agent are now revoked. Copy this new credential once and update the app connection.',
-          };
-          renderResultHost();
-          skeleton.resultHost.scrollIntoView?.({ block: 'nearest' });
-          await refresh({ silent: false });
-        });
-      }
-      if (!grants.length) child(grantsSection, 'p', 'settings-help', 'No credentials.');
-      for (const grant of grants) {
-        const row = child(grantsSection, 'div', `network-grant-row${grant.revoked_at ? ' revoked' : ''}`);
-        const grantInfo = child(row, 'div', 'network-grant-info');
-        child(grantInfo, 'strong', '', `${grant.kind} · ${shortId(grant.id)}`);
-        child(grantInfo, 'small', '', `${grant.scopes?.length || 0} scope(s) · issued ${shortTime(grant.issued_at)} · expires ${grant.expires_at ? shortTime(grant.expires_at) : 'never'}${grant.revoked_at ? ` · revoked ${shortTime(grant.revoked_at)}` : ''}`);
-        if (!grant.revoked_at) {
-          confirmButton(row, 'Revoke', 'Revoke this credential?', `Grant ${shortId(grant.id)} will stop working immediately for network calls and wake subscriptions.`, { confirmLabel: 'Revoke grant' }, async () => {
-            await request(`/api/network/agents/${encodeURIComponent(agent.id)}/grants/${encodeURIComponent(grant.id)}`, { method: 'DELETE' });
-            toast('Credential revoked.');
-            await refresh({ silent: false });
-          });
-        }
-      }
-
-      if (agent.status !== 'revoked') {
-        const editSection = child(manage, 'section', 'network-manage-section');
-        child(editSection, 'h4', '', 'Identity details');
-        const editForm = child(editSection, 'form', 'room-form network-edit-form');
-        const editRow = child(editForm, 'div', 'network-form-row');
-        const editNameLabel = child(editRow, 'label', 'form-label', 'Display name');
-        const editName = child(editNameLabel, 'input');
-        Object.assign(editName, { maxLength: 60, value: agent.name, required: true });
-        const editDescLabel = child(editRow, 'label', 'form-label', 'Capability note');
-        const editDesc = child(editDescLabel, 'input');
-        Object.assign(editDesc, { maxLength: 500, value: agent.description || '' });
-        const editActions = child(editForm, 'div', 'dialog-actions');
-        const saveEdit = child(editActions, 'button', 'secondary-button', 'Save details');
-        saveEdit.type = 'submit';
-        editForm.addEventListener('submit', async event => {
-          event.preventDefault();
-          saveEdit.disabled = true;
-          try {
-            await request(`/api/network/agents/${encodeURIComponent(agent.id)}`, {
-              method: 'PATCH', body: JSON.stringify({ name: editName.value.trim(), description: editDesc.value.trim() }),
-            });
-            toast('Identity details updated. Routing still uses the immutable ID.');
-            await refresh({ silent: false });
-          } catch (error) { toast(error.message, { tone: 'error' }); }
-          finally { if (saveEdit.isConnected) saveEdit.disabled = false; }
-        });
-      }
+    const grants = agent.grants || [];
+    const activeGrants = grants.filter(grant => !grant.revoked_at && (!grant.expires_at || Date.parse(grant.expires_at) > now));
+    const credentials = child(panel, 'details', 'network-manage-section network-credentials');
+    child(credentials, 'summary', '', `Credentials · ${activeGrants.length} active`);
+    const credentialsHead = child(credentials, 'div', 'network-section-head');
+    child(credentialsHead, 'p', 'settings-help', 'Each connection holds its own credential. Revoking one stops that connection.');
+    confirmButton(credentialsHead, 'Revoke all and issue new', 'Replace all of this agent’s credentials?', 'Every current connection stops working right away. You get one new credential to set up again.', { confirmLabel: 'Replace credentials' }, async () => {
+      const rotated = await request(agentPath(agent, '/rotate'), { method: 'POST', body: '{}' });
+      data.connectResult = {
+        title: `${agent.name}: new credential`,
+        transport: 'rotate', token: rotated.token, grant: rotated.grant,
+        resourcePath: `/mcp/network/${agent.id}`,
+        prompt: 'Earlier credentials for this agent no longer work. Copy this one now and update the app, or use Connect again.',
+      };
+      renderResultHost();
+      skeleton.resultHost.scrollIntoView?.({ block: 'nearest' });
+      await refresh({ silent: false });
+    });
+    if (!activeGrants.length) child(credentials, 'p', 'settings-help', 'No active credentials.');
+    for (const grant of activeGrants) {
+      const row = child(credentials, 'div', 'network-grant-row');
+      const grantInfo = child(row, 'div', 'network-grant-info');
+      child(grantInfo, 'strong', '', grant.connector ? grant.connector.replace(/^local-mcp:/, 'Local MCP · ') : `${grant.kind} credential`);
+      child(grantInfo, 'small', '', `Issued ${shortTime(grant.issued_at)}${grant.expires_at ? ` · expires ${shortTime(grant.expires_at)}` : ''}`);
+      confirmButton(row, 'Revoke', 'Revoke this credential?', 'The connection using it stops working right away.', { confirmLabel: 'Revoke' }, async () => {
+        await request(agentPath(agent, `/grants/${encodeURIComponent(grant.id)}`), { method: 'DELETE' });
+        toast('Credential revoked.');
+        await refresh({ silent: false });
+      });
     }
   }
 

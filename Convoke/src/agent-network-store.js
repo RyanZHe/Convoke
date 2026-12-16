@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NETWORK_DB_FILE } from './agent-network-contract.js';
 
-export const AGENT_NETWORK_SCHEMA_VERSION = 6;
+export const AGENT_NETWORK_SCHEMA_VERSION = 7;
 
 export function agentNetworkDbPath(stateFilename) {
   return path.join(path.dirname(path.resolve(stateFilename)), NETWORK_DB_FILE);
@@ -252,6 +252,12 @@ ON CONFLICT (sender_id, recipient_id) DO UPDATE SET
 WHERE discoverable = 0 OR send_allowed = 0 OR receive_allowed = 0;
 `;
 
+// Revoked agents give up their handle so a new agent can take it (see revokedHandle).
+const SCHEMA_V7 = `
+UPDATE agents SET handle = '~removed-' || substr(id, 4)
+WHERE status = 'revoked' AND handle NOT LIKE '~removed-%';
+`;
+
 export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 1, sql: SCHEMA_V1 }),
   Object.freeze({ version: 2, sql: SCHEMA_V2 }),
@@ -259,6 +265,7 @@ export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 4, sql: SCHEMA_V4 }),
   Object.freeze({ version: 5, sql: SCHEMA_V5 }),
   Object.freeze({ version: 6, sql: SCHEMA_V6 }),
+  Object.freeze({ version: 7, sql: SCHEMA_V7 }),
 ]);
 
 function normalizeAuditReason(reason) {

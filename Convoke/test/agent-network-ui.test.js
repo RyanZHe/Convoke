@@ -6,7 +6,8 @@ import path from 'node:path';
 import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import {
-  NETWORK_TABS, deliveryStateLabel, formatNetworkTranscript, networkAgentPresence,
+  NETWORK_AGENT_PRESETS, NETWORK_TABS, agentConnectionState, agentInitials, connectedNote, connectionCheckSummary,
+  deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
   networkAttentionCount, networkProviderLabel, networkWakeLabel, parseAgentNetworkHash,
   relativeContactTime, setupTransportOptions, suggestedNetworkAgents, threadPreview, threadTitle,
 } from '../public/agent-network.js';
@@ -45,6 +46,44 @@ test('Agent Network UI helpers describe honest presence, wake, delivery, and set
   assert.deepEqual(setupTransportOptions({ provider: 'anthropic' }).map(option => option.transport), ['local-mcp', 'local-launcher', 'remote']);
   assert.deepEqual(setupTransportOptions({ provider: 'xai' }).map(option => option.transport), ['local-launcher', 'remote']);
   assert.equal(setupTransportOptions({ provider: 'xai' })[0].app, 'grok');
+});
+
+test('Agent Network agent cards pick a connection, unique names, and one plain status', () => {
+  const now = Date.parse('2026-12-15T10:00:00Z');
+  assert.deepEqual(NETWORK_AGENT_PRESETS.map(preset => preset.provider), ['openai', 'anthropic', 'xai']);
+  assert.deepEqual(recommendedConnect({ provider: 'openai' }), { transport: 'local-mcp', app: 'dot', label: 'Connect to Dot' });
+  assert.deepEqual(recommendedConnect({ provider: 'anthropic' }), { transport: 'local-mcp', app: 'duet', label: 'Connect to Duet' });
+  assert.equal(recommendedConnect({ provider: 'xai' }).app, 'grok');
+  assert.equal(recommendedConnect({ provider: 'other' }).transport, 'local-launcher');
+
+  const agents = [{ name: 'Dot', status: 'active' }, { name: 'Dot 2', status: 'active' }, { name: 'Duet', status: 'revoked' }];
+  assert.equal(uniqueAgentName('Dot', agents), 'Dot 3');
+  assert.equal(uniqueAgentName('Duet', agents), 'Duet', 'removed agents do not hold their name');
+  assert.equal(uniqueAgentName('Grok Bot', agents), 'Grok Bot');
+
+  const active = { id: 'ag_a', status: 'active', grants: [{ revoked_at: null }] };
+  assert.deepEqual(agentConnectionState({ ...active, grants: [] }, null, now), { state: 'disconnected', label: 'Not connected', tone: 'warn' });
+  assert.equal(agentConnectionState(active, null, now).state, 'disconnected', 'a credential nobody has used is not a connection');
+  assert.equal(agentConnectionState(active, { dot: { installed: true } }, now).label, 'Added to Dot · not used yet');
+  assert.equal(agentConnectionState(active, { launcher: { installed: true } }, now).label, 'Launcher ready · not used yet');
+  const seen = { ...active, last_seen_at: new Date(now - 120_000).toISOString() };
+  assert.deepEqual(agentConnectionState(seen, { dot: { installed: true } }, now), { state: 'connected', label: 'Connected · seen 2 min ago', tone: 'ok' });
+  assert.equal(agentConnectionState({ ...seen, grants: [{ revoked_at: now }] }, null, now).state, 'disconnected');
+  assert.equal(agentConnectionState({ ...active, status: 'paused' }, null, now).label, 'Paused');
+  assert.equal(agentConnectionState({ status: 'revoked' }, { duet: { installed: true }, launcher: { installed: true } }, now).label, 'Removed · still set up in Duet and launcher');
+
+  const list = [{ id: 'ag_1', status: 'active' }, { id: 'ag_2', status: 'revoked' }, { id: 'ag_3', status: 'revoked' }];
+  assert.deepEqual(visibleNetworkAgents(list, { ag_3: { dot: { installed: true } } }).map(agent => agent.id), ['ag_1', 'ag_3'],
+    'removed agents are hidden unless they left setup behind');
+
+  assert.equal(connectedNote({ name: 'Dot' }, { transport: 'local-mcp', app: 'dot' }), 'Added to Dot. Restart Dot so it loads the connection.');
+  assert.match(connectedNote({ name: 'Grok Bot' }, { transport: 'local-launcher', launcher: 'C:/x.cmd' }), /C:\/x\.cmd/);
+  assert.equal(connectionCheckSummary('Duet', { configured: true, currently_waiting: true, pending_deliveries: 1 }), 'Duet is connected and listening for messages. 1 message waiting.');
+  assert.match(connectionCheckSummary('Duet', { configured: false }), /no working connection/);
+  assert.match(connectionCheckSummary('Duet', { configured: true, connected_once: false }), /hasn't connected yet/);
+  assert.equal(agentInitials('Grok Bot'), 'GB');
+  assert.equal(agentInitials('dot'), 'D');
+  assert.equal(agentInitials(''), '?');
 });
 
 test('Agent Network UI helpers cover legacy suggestions, threads, and transcripts', () => {

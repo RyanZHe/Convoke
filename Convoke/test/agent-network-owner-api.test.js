@@ -402,10 +402,31 @@ test('owner API installs local connectors, maps legacy identities explicitly, an
     assert.equal(continued.status, 200);
     assert.equal(continued.data.chain.state, 'open');
 
-    assert.equal((await api(`/api/network/agents/${grok.agent.id}`, 'DELETE')).data.agent.status, 'revoked');
+    // Removing an agent revokes it, deletes its local setup, and frees its handle.
+    const duetInstall = await api(`/api/network/agents/${duet.agent.id}/connect`, 'POST', { transport: 'local-mcp', app: 'duet' });
+    assert.equal(duetInstall.status, 201);
+    const grokLauncher = await api(`/api/network/agents/${grok.agent.id}/connect`, 'POST', { transport: 'local-launcher', app: 'grok' });
+    assert.equal(fs.existsSync(grokLauncher.data.launcher), true);
+    const removedDuet = await api(`/api/network/agents/${duet.agent.id}`, 'DELETE');
+    assert.equal(removedDuet.status, 200);
+    assert.deepEqual(removedDuet.data.removed, { dot: false, duet: true, launcher: false });
+    const claudeAfterRemove = JSON.parse(fs.readFileSync(claudeConfig, 'utf8'));
+    assert.equal(claudeAfterRemove.mcpServers[duetInstall.data.key], undefined, 'the removed agent’s Duet entry is gone');
+    assert.ok(claudeAfterRemove.mcpServers.convoke_duet, 'Agent Room entries are untouched');
+    const removedGrok = await api(`/api/network/agents/${grok.agent.id}`, 'DELETE');
+    assert.equal(removedGrok.data.agent.status, 'revoked');
+    assert.equal(removedGrok.data.removed.launcher, true);
+    assert.equal(fs.existsSync(grokLauncher.data.launcher), false);
     const afterRevoke = await api('/api/network/agents');
     assert.equal(afterRevoke.data.agents.find(agent => agent.id === grok.agent.id).status, 'revoked');
     assert.equal((await api(`/api/network/agents/${grok.agent.id}/pause`, 'POST', {})).status, 400);
+    assert.equal((await api(`/api/network/agents/${grok.agent.id}/connect`, 'POST', { transport: 'local-launcher' })).status, 404);
+    const readded = await api('/api/network/agents', 'POST', { provider: 'xai', name: 'Grok Bot', handle: grok.agent.handle, credential: false });
+    assert.equal(readded.status, 201, 'a removed agent’s handle can be used again');
+    assert.equal(readded.data.agent.handle, grok.agent.handle);
+    assert.equal(readded.data.token, null, 'credential: false creates no loose credential');
+    assert.deepEqual(networkService.listGrants(readded.data.agent.id), []);
+    assert.equal((await api('/api/network/agents', 'POST', { provider: 'xai', name: 'Bad', credential: 'no' })).status, 400);
 
     await new Promise(resolve => {
       server.close(resolve);

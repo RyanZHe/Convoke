@@ -104,6 +104,32 @@ test('the v6 migration opens contacts between existing non-revoked agents and ke
   }
 });
 
+test('the v7 migration frees handles held by revoked agents', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-handles-'));
+  const filename = path.join(dir, 'agent-network.sqlite');
+  try {
+    const old = new AgentNetworkService({ filename, migrations: AGENT_NETWORK_MIGRATIONS.slice(0, 6) });
+    const at = new Date().toISOString();
+    const insertAgent = old.store.db.prepare(`
+      INSERT INTO agents (id, owner_network_id, provider, handle, display_name, description, status, created_at, revoked_at, last_seen_at)
+      VALUES (?, ?, 'openai', ?, 'Dot', NULL, ?, ?, ?, NULL)
+    `);
+    const revokedId = 'ag_00000000-0000-4000-8000-0000000000b1';
+    const activeId = 'ag_00000000-0000-4000-8000-0000000000b2';
+    insertAgent.run(revokedId, old.ownerNetworkId, 'dot', 'revoked', at, at);
+    insertAgent.run(activeId, old.ownerNetworkId, 'dot-2', 'active', at, null);
+    old.close();
+
+    const upgraded = new AgentNetworkService({ filename });
+    assert.equal(upgraded.getAgent(revokedId).handle, '~removed-00000000-0000-4000-8000-0000000000b1');
+    assert.equal(upgraded.getAgent(activeId).handle, 'dot-2', 'active agents keep their handle');
+    assert.equal(upgraded.createAgent({ provider: 'openai', name: 'Dot', handle: 'dot' }).agent.handle, 'dot');
+    upgraded.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('a newer database schema fails closed and leaves the file unchanged', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-schema-'));
   const filename = path.join(dir, 'agent-network.sqlite');

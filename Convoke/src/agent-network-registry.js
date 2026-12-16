@@ -49,6 +49,12 @@ export function publicAgent(row) {
   };
 }
 
+// Handles are unique per network, including revoked agents, so revoking moves the agent to a
+// handle no owner can choose (normal handles cannot contain '~').
+export function revokedHandle(agentId) {
+  return `~removed-${String(agentId).replace(/^ag_/, '')}`;
+}
+
 function normalizeProvider(value) {
   if (typeof value !== 'string') throw invalidInput('Provider must be a string.');
   const provider = value.trim().toLowerCase();
@@ -125,7 +131,10 @@ export class AgentNetworkRegistry {
   }
 
   createAgent(input = {}) {
-    assertInput(input, ['provider', 'name', 'handle', 'description']);
+    assertInput(input, ['provider', 'name', 'handle', 'description', 'credential']);
+    if (input.credential !== undefined && typeof input.credential !== 'boolean') throw invalidInput('credential must be true or false.');
+    // The owner UI connects an app right after creating an agent, so it asks for no initial credential.
+    const withCredential = input.credential !== false;
     const provider = normalizeProvider(input.provider);
     const name = normalizeDisplayText(input.name, 'Name', { maxChars: this.limits.maxNameChars });
     const description = input.description === undefined || input.description === null
@@ -139,7 +148,7 @@ export class AgentNetworkRegistry {
         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, NULL)
       `).run(id, this.ownerNetworkId, provider, handle, name, description, at);
       this.store.audit({ actorId: this.ownerPrincipalId, operation: 'agent.created', objectType: 'agent', objectId: id, at });
-      const issued = this._issueGrantUnsafe(id, {}, at);
+      const issued = withCredential ? this._issueGrantUnsafe(id, {}, at) : { token: null, grant: null };
       const row = this._agentRow(id);
       return { agent: publicAgent(row), token: issued.token, grant: issued.grant };
     });
@@ -266,7 +275,9 @@ export class AgentNetworkRegistry {
       const row = this._requireAgentRow(agentId);
       const at = this._nowIso();
       if (row.status !== 'revoked') {
-        this.store.db.prepare("UPDATE agents SET status = 'revoked', revoked_at = ? WHERE id = ?").run(at, agentId);
+        // A revoked agent gives up its handle so a new agent can use it.
+        this.store.db.prepare("UPDATE agents SET status = 'revoked', revoked_at = ?, handle = ? WHERE id = ?")
+          .run(at, revokedHandle(agentId), agentId);
         this.store.db.prepare(`
           UPDATE agent_grants SET revoked_at = ?, revoked_reason = 'agent_revoked'
           WHERE agent_id = ? AND revoked_at IS NULL

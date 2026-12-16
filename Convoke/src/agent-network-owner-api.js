@@ -6,6 +6,7 @@ import {
   connectNetworkLocalLauncher, connectNetworkLocalMcp, disconnectNetworkConnector,
   networkConnectorPrompt, networkConnectorStatus,
 } from './agent-network-connector.js';
+import { clearNetworkSecret } from './agent-network-secrets.js';
 
 class HttpError extends Error {
   constructor(status, message, code = null, headers = {}) {
@@ -178,8 +179,24 @@ export function createAgentNetworkOwnerApi({
       if (path.length === 2 && path[0] === 'agents') {
         if (!allowedMethod(req, res, ['PATCH', 'DELETE'])) return;
         if (req.method === 'DELETE') {
+          // Removing an agent cuts its access first, then deletes what it left on this computer:
+          // its Dot/Duet MCP entries, its launcher, and its wake secrets. Its conversations stay.
           const agent = service.revokeAgent(path[1]);
-          return reply(res, 200, { agent });
+          const cleaned = {};
+          for (const app of ['dot', 'duet', 'launcher']) {
+            try {
+              cleaned[app] = disconnectNetworkConnector({
+                service, agent, app,
+                env: connectorOptions.env ?? process.env,
+                platform: connectorOptions.platform ?? process.platform,
+                home: connectorOptions.home ?? undefined,
+                stateFilename: connectorOptions.stateFilename ?? null,
+              }).removed;
+            } catch { cleaned[app] = false; }
+          }
+          for (const kind of ['webhook', 'events']) clearNetworkSecret(service, agent.id, kind);
+          auditOwner(service, 'agent.removed', 'agent', agent.id, Object.keys(cleaned).filter(app => cleaned[app]).join(', ') || 'no local connectors');
+          return reply(res, 200, { agent, removed: cleaned });
         }
         const updated = service.updateAgent(path[1], await readObject(req, readBody));
         return reply(res, 200, { agent: updated });

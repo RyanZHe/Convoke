@@ -288,7 +288,7 @@ export class AgentNetworkMessages {
       const participants = [row.participant_a, row.participant_b].map(id => {
         const agent = agentStmt.get(id, this.ownerNetworkId);
         return agent
-          ? { id: agent.id, name: agent.display_name, handle: agent.handle, provider: agent.provider }
+          ? { id: agent.id, name: agent.display_name, handle: agent.handle.startsWith('~') ? null : agent.handle, provider: agent.provider }
           : { id, name: 'Unknown', handle: null, provider: null };
       });
       const last = lastStmt.get(row.id);
