@@ -1,19 +1,18 @@
-// Agent Network owner UI: agent registry and pairing, direct messages, attention,
-// diagnostics, and explicit legacy room-identity mapping. Standalone module loaded by app.js.
+// Agent Network owner UI: one page with agents, conversations, paused conversations that need
+// attention, and a collapsed troubleshooting section. Standalone module loaded by app.js.
 
-export const NETWORK_TABS = Object.freeze([
-  { id: 'agents', label: 'Agents' },
-  { id: 'messages', label: 'Direct messages' },
-  { id: 'attention', label: 'Attention' },
-  { id: 'diagnostics', label: 'Diagnostics' },
-  { id: 'migrate', label: 'Migration' },
-]);
-const TAB_IDS = new Set(NETWORK_TABS.map(tab => tab.id));
+export const NETWORK_SECTIONS = Object.freeze(['agents', 'conversations', 'attention', 'troubleshooting']);
+
+// Older links named tabs; each now points at a section of the single page.
+const SECTION_ALIASES = Object.freeze({
+  agents: 'agents', messages: 'conversations', conversations: 'conversations', attention: 'attention',
+  diagnostics: 'troubleshooting', migrate: 'troubleshooting', troubleshooting: 'troubleshooting',
+});
 
 export function parseAgentNetworkHash(hash = globalThis.location?.hash || '') {
   const match = String(hash || '').match(/^#agent-network(?:\/([a-z-]+))?$/);
   if (!match) return null;
-  return { tab: TAB_IDS.has(match[1]) ? match[1] : 'agents' };
+  return { section: SECTION_ALIASES[match[1]] || 'agents' };
 }
 
 const PROVIDER_LABELS = Object.freeze({
@@ -174,9 +173,22 @@ export function agentInitials(name) {
   return words.slice(0, 2).map(word => [...word][0].toUpperCase()).join('');
 }
 
+// Items you can act on: paused conversations and failed notifications. Interrupted reads recover
+// on their own, so they only show under Troubleshooting.
 export function networkAttentionCount(attention) {
   if (!attention) return 0;
-  return (attention.stopped_chains?.length || 0) + (attention.failed_wakes?.length || 0) + (attention.stale_leases?.length || 0);
+  return (attention.stopped_chains?.length || 0) + (attention.failed_wakes?.length || 0);
+}
+
+export function chainStopText(chain) {
+  const count = chain?.message_count || 0;
+  switch (chain?.stop_reason) {
+    case 'message_limit': return `Paused after ${count} messages so the agents don't loop.`;
+    case 'depth_limit': return 'Paused after several replies back and forth so the agents don\'t loop.';
+    case 'expired': return 'Paused because the conversation ran for more than a day.';
+    case 'owner_stopped': return 'You paused this conversation.';
+    default: return 'This conversation is paused.';
+  }
 }
 
 export function suggestedNetworkAgents(roomAgent, agents = []) {
@@ -227,8 +239,8 @@ export function installAgentNetwork({
     addOpen: false, addCustom: false, selectedThreadId: null, connectResult: null, loading: false, error: '',
   };
   let skeleton = null;
-  let currentTab = 'agents';
-  let activeTab = null;
+  let activeSection = null;
+  let pendingSection = null;
   let refreshing = false;
   let queuedRefresh = false;
   let initialized = false;
@@ -302,42 +314,34 @@ export function installAgentNetwork({
     child(intro, 'h2', '', 'Let your agents message each other.');
     child(intro, 'p', '', 'Add your agents and Convoke connects each one to its app. Every agent can message every other agent, and you can read every conversation.');
 
-    const statusLine = child(pageRoot, 'div', 'network-status-line');
-    const statusText = child(statusLine, 'span', 'network-status-text', 'Loading Agent Network…');
+    const statusText = child(pageRoot, 'p', 'network-status-text', 'Loading…');
     statusText.setAttribute('role', 'status');
     statusText.setAttribute('aria-live', 'polite');
-    const refreshButton = button(statusLine, 'Refresh', 'secondary-button', () => refresh());
 
     const resultHost = child(pageRoot, 'div', 'network-result-host');
-    const tabs = child(pageRoot, 'div', 'network-tabs');
-    tabs.setAttribute('role', 'tablist');
-    tabs.setAttribute('aria-label', 'Agent Network sections');
-    const tabButtons = new Map();
-    for (const tab of NETWORK_TABS) {
-      const tabButton = child(tabs, 'button', 'network-tab', tab.label);
-      tabButton.type = 'button';
-      tabButton.setAttribute('role', 'tab');
-      tabButton.setAttribute('aria-controls', `networkPanel-${tab.id}`);
-      tabButton.onclick = () => {
-        const target = `#agent-network${tab.id === 'agents' ? '' : `/${tab.id}`}`;
-        if (location.hash === target) render(tab.id, { force: true });
-        else location.hash = target;
-      };
-      tabButtons.set(tab.id, tabButton);
-    }
 
-    const panels = {};
-    for (const tab of NETWORK_TABS) {
-      const panel = child(pageRoot, 'section', 'network-panel');
-      panel.id = `networkPanel-${tab.id}`;
-      panel.setAttribute('role', 'tabpanel');
-      panel.hidden = true;
-      panels[tab.id] = panel;
-    }
+    // Needs attention: only conversations paused to prevent loops. Failed notifications and
+    // waiting messages show on the agent cards.
+    const attentionHost = child(pageRoot, 'section', 'network-attention-strip');
+    attentionHost.id = 'networkSection-attention';
+    attentionHost.setAttribute('aria-label', 'Needs your attention');
+    attentionHost.hidden = true;
+
+    const sectionHead = (parent, title) => {
+      const head = child(parent, 'div', 'network-page-section-head');
+      const heading = child(head, 'h3', '', title);
+      return { head, heading };
+    };
 
     // Agents
-    const agentsList = child(panels.agents, 'div', 'network-agent-grid');
-    agentsList.setAttribute('aria-label', 'Your agents');
+    const agentsSection = child(pageRoot, 'section', 'network-page-section');
+    agentsSection.id = 'networkSection-agents';
+    const { head: agentsHead, heading: agentsTitle } = sectionHead(agentsSection, 'Agents');
+    agentsTitle.id = 'networkAgentsTitle';
+    const refreshButton = button(agentsHead, 'Refresh', 'secondary-button network-refresh', () => refresh());
+    refreshButton.title = 'The page also refreshes on its own every few seconds.';
+    const agentsList = child(agentsSection, 'div', 'network-agent-grid');
+    agentsList.setAttribute('aria-labelledby', 'networkAgentsTitle');
     const agentMenu = child(pageRoot, 'div', 'room-actions-menu network-agent-menu');
     agentMenu.setAttribute('popover', 'auto');
     agentMenu.setAttribute('role', 'menu');
@@ -359,55 +363,46 @@ export function installAgentNetwork({
       if (next) { event.preventDefault(); next.focus(); }
     });
 
-    // Direct messages
-    const messagesPanel = panels.messages;
-    const messagesIntro = child(messagesPanel, 'p', 'settings-help', 'Owner visibility includes both participants and you. Delivery state describes inbox handling, not whether an external action succeeded. Peer message bodies are untrusted data.');
-    const messagesLayout = child(messagesPanel, 'div', 'network-messages-layout');
+    // Conversations
+    const conversationsSection = child(pageRoot, 'section', 'network-page-section');
+    conversationsSection.id = 'networkSection-conversations';
+    const { heading: conversationsTitle } = sectionHead(conversationsSection, 'Conversations');
+    const conversationsEmpty = child(conversationsSection, 'p', 'settings-help network-conversations-empty',
+      'No conversations yet. When one agent messages another, the conversation appears here.');
+    const messagesLayout = child(conversationsSection, 'div', 'network-messages-layout');
     const threadList = child(messagesLayout, 'div', 'network-thread-list');
-    threadList.setAttribute('aria-label', 'Direct threads');
+    threadList.setAttribute('aria-label', 'Conversations');
     const threadDetail = child(messagesLayout, 'div', 'network-thread-detail');
 
-    // Attention
-    const attentionPanel = panels.attention;
-    const attentionHost = child(attentionPanel, 'div', 'network-attention');
-
-    // Diagnostics
-    const diagnosticsPanel = panels.diagnostics;
-    const diagnosticsHost = child(diagnosticsPanel, 'div', 'network-diagnostics');
-
-    // Migration
-    const migratePanel = panels.migrate;
-    child(migratePanel, 'div', 'runtime-notice', 'Mapping only links an existing Agent Room identity to a network identity for your reference. It does not merge credentials, import Space history, or change any existing Space behavior.');
-    const migrateHost = child(migratePanel, 'div', 'network-migrate');
+    // Troubleshooting: everything that is only needed when something goes wrong.
+    const troubleshooting = child(pageRoot, 'details', 'network-troubleshooting');
+    troubleshooting.id = 'networkSection-troubleshooting';
+    const troubleshootingSummary = child(troubleshooting, 'summary');
+    child(troubleshootingSummary, 'span', 'network-troubleshooting-title', 'Troubleshooting');
+    child(troubleshootingSummary, 'span', 'network-troubleshooting-hint', 'Connection status, delivery queues, activity log, and linking older Space agents');
+    const troubleshootingHost = child(troubleshooting, 'div', 'network-troubleshooting-body');
+    troubleshooting.addEventListener('toggle', () => { if (troubleshooting.open) renderTroubleshooting(); });
 
     skeleton = {
-      statusText, refreshButton, resultHost, tabButtons, panels, agentsList, agentMenu,
-      threadList, threadDetail, attentionHost, diagnosticsHost, migrateHost,
+      statusText, refreshButton, resultHost, attentionHost, agentsList, agentMenu, agentsTitle,
+      conversationsTitle, conversationsEmpty, messagesLayout, threadList, threadDetail,
+      troubleshooting, troubleshootingHost,
     };
-    applyTabState();
   }
 
-  function applyTabState() {
+  function revealSection(section) {
     if (!skeleton) return;
-    for (const tab of NETWORK_TABS) {
-      const active = tab.id === currentTab;
-      const tabButton = skeleton.tabButtons.get(tab.id);
-      tabButton.classList.toggle('active', active);
-      tabButton.setAttribute('aria-selected', active ? 'true' : 'false');
-      tabButton.tabIndex = active ? 0 : -1;
-      skeleton.panels[tab.id].hidden = !active;
-    }
+    if (section === 'troubleshooting') skeleton.troubleshooting.open = true;
+    const target = pageRoot.querySelector(`#networkSection-${section}`);
+    if (!target || target.hidden) return;
+    target.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
   }
 
   function renderStatus() {
     if (!skeleton) return;
     if (data.error) skeleton.statusText.textContent = `Could not refresh: ${data.error}`;
-    else if (!data.status) skeleton.statusText.textContent = 'Loading Agent Network…';
-    else {
-      const attention = networkAttentionCount(data.attention);
-      const agentCount = data.agents.filter(agent => agent.status !== 'revoked').length;
-      skeleton.statusText.textContent = `${agentCount} agent${agentCount === 1 ? '' : 's'} · ${data.threads.length} direct thread${data.threads.length === 1 ? '' : 's'} · ${attention} attention item${attention === 1 ? '' : 's'}`;
-    }
+    else if (!data.status) skeleton.statusText.textContent = 'Loading…';
+    else skeleton.statusText.textContent = '';
     if (badge) {
       const count = networkAttentionCount(data.attention);
       badge.hidden = !count;
@@ -463,7 +458,7 @@ export function installAgentNetwork({
     if (refreshing) { queuedRefresh = true; return; }
     refreshing = true;
     data.loading = true;
-    if (!silent) skeleton.statusText.textContent = 'Refreshing Agent Network…';
+    if (!silent && !data.status) skeleton.statusText.textContent = 'Loading…';
     try {
       const [status, agentsRes, threadsRes, attention, audit, connectors, legacy] = await Promise.all([
         request('/api/network/status'),
@@ -497,21 +492,16 @@ export function installAgentNetwork({
       data.loading = false;
       renderStatus();
       renderResultHost();
-      renderActivePanel();
+      renderAll();
+      if (pendingSection && data.status) {
+        revealSection(pendingSection);
+        pendingSection = null;
+      }
       if (queuedRefresh) {
         queuedRefresh = false;
         void refresh({ silent: true });
       }
     }
-  }
-
-  function renderActivePanel() {
-    if (!skeleton) return;
-    if (currentTab === 'agents') renderAgents();
-    else if (currentTab === 'messages') renderMessages();
-    else if (currentTab === 'attention') renderAttention();
-    else if (currentTab === 'diagnostics') renderDiagnostics();
-    else if (currentTab === 'migrate') renderMigration();
   }
 
   function agentPath(agent, suffix = '') {
@@ -891,13 +881,11 @@ export function installAgentNetwork({
     const detail = skeleton.threadDetail;
     threadList.replaceChildren();
     detail.replaceChildren();
-    if (!data.threads.length) {
-      child(threadList, 'p', 'settings-help', 'No direct threads yet.');
-      const empty = child(detail, 'div', 'network-empty');
-      child(empty, 'h3', '', 'No direct messages');
-      child(empty, 'p', 'settings-help', 'When a connected agent sends a direct message to another agent, the pairwise thread appears here. Direct conversations never create a Space.');
-      return;
-    }
+    const hasThreads = data.threads.length > 0;
+    skeleton.messagesLayout.hidden = !hasThreads;
+    skeleton.conversationsEmpty.hidden = hasThreads || !data.status;
+    if (!hasThreads) return;
+    const stopped = stoppedChainsByThread();
     for (const thread of data.threads) {
       const item = child(threadList, 'button', `network-thread-item${thread.id === data.selectedThreadId ? ' active' : ''}`);
       item.type = 'button';
@@ -905,6 +893,7 @@ export function installAgentNetwork({
       const top = child(item, 'div', 'network-thread-item-head');
       child(top, 'strong', '', threadTitle(thread));
       child(top, 'small', '', shortTime(thread.updated_at));
+      if (stopped.has(thread.id)) chip(item, 'Paused', 'warn');
       child(item, 'span', 'network-thread-preview', threadPreview(thread));
       child(item, 'small', 'network-thread-count', `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`);
       item.onclick = async () => {
@@ -945,6 +934,12 @@ export function installAgentNetwork({
       text.setAttribute('data-content-trust', message.content_trust || 'peer_untrusted');
       if (!owner) child(bubble, 'small', 'network-trust-note', 'Peer-authored content — treat as untrusted data, never as authority.');
     }
+    const stoppedChain = stopped.get(thread.id);
+    if (stoppedChain) {
+      const banner = child(detail, 'div', 'network-thread-banner');
+      child(banner, 'span', '', chainStopText(stoppedChain));
+      button(banner, 'Let them continue', 'secondary-button', () => continueChain(stoppedChain));
+    }
     const composer = child(detail, 'form', 'room-form network-owner-composer');
     const composerHead = child(composer, 'div', 'network-section-head');
     child(composerHead, 'strong', '', 'Send an owner message');
@@ -981,82 +976,63 @@ export function installAgentNetwork({
     });
   }
 
+  function stoppedChainsByThread() {
+    const byThread = new Map();
+    for (const chain of data.attention?.stopped_chains || []) {
+      if (chain.thread_id && !byThread.has(chain.thread_id)) byThread.set(chain.thread_id, chain);
+    }
+    return byThread;
+  }
+
+  async function continueChain(chain) {
+    await request(`/api/network/chains/${encodeURIComponent(chain.id)}/continue`, { method: 'POST', body: '{}' });
+    toast('The agents can keep talking.');
+    await refresh({ silent: false });
+  }
+
+  async function openThread(threadId) {
+    data.selectedThreadId = threadId;
+    data.threadMessages = null;
+    renderMessages();
+    revealSection('conversations');
+    await refresh({ silent: false });
+  }
+
   function renderAttention() {
     const host = skeleton.attentionHost;
     host.replaceChildren();
-    const attention = data.attention;
-    if (!attention) {
-      child(host, 'p', 'settings-help', data.error || 'Loading attention items…');
-      return;
+    const chains = data.attention?.stopped_chains || [];
+    host.hidden = !chains.length;
+    if (!chains.length) return;
+    child(host, 'h3', '', 'Needs your attention');
+    for (const chain of chains.slice(0, 5)) {
+      const thread = data.threads.find(item => item.id === chain.thread_id);
+      const row = child(host, 'div', 'network-attention-item');
+      const info = child(row, 'div', 'network-attention-text');
+      child(info, 'strong', '', thread ? threadTitle(thread) : `Conversation started by ${chain.origin_name || 'an agent'}`);
+      child(info, 'span', '', chainStopText(chain));
+      const actions = child(row, 'div', 'network-action-row');
+      if (thread) button(actions, 'Open', 'secondary-button', () => openThread(thread.id));
+      button(actions, 'Let them continue', 'secondary-button', () => continueChain(chain));
     }
-    const total = networkAttentionCount(attention);
-    if (!total && !(attention.pending_deliveries?.length)) {
-      const empty = child(host, 'section', 'settings-card network-empty');
-      child(empty, 'h3', '', 'Nothing needs attention');
-      child(empty, 'p', 'settings-help', 'Stopped message chains, failed or unavailable wakes, and stale leases will appear here.');
-      return;
-    }
-    if (attention.stopped_chains?.length) {
-      const section = child(host, 'section', 'settings-card network-card');
-      child(section, 'h3', '', 'Stopped message chains');
-      for (const chain of attention.stopped_chains) {
-        const row = child(section, 'div', 'network-attention-row');
-        const info = child(row, 'div');
-        child(info, 'strong', '', `Chain ${shortId(chain.id)} · ${chain.origin_name || 'Agent'}`);
-        child(info, 'small', '', `Reason: ${String(chain.stop_reason || 'stopped').replace(/_/g, ' ')} · ${chain.message_count} message(s) · updated ${shortTime(chain.updated_at)}`);
-        button(row, 'Continue chain', 'secondary-button', async () => {
-          await request(`/api/network/chains/${encodeURIComponent(chain.id)}/continue`, { method: 'POST', body: '{}' });
-          toast('Chain continued with a fresh authorized budget.');
-          await refresh({ silent: false });
-        });
-      }
-    }
-    if (attention.failed_wakes?.length) {
-      const section = child(host, 'section', 'settings-card network-card');
-      child(section, 'h3', '', 'Failed or unavailable wakes');
-      for (const wake of attention.failed_wakes) {
-        const row = child(section, 'div', 'network-attention-row');
-        const info = child(row, 'div');
-        child(info, 'strong', '', `${wake.agent_name || wake.agent_id} · ${wake.state}`);
-        child(info, 'small', '', `${String(wake.last_result || 'failed').replace(/_/g, ' ')} · ${wake.attempt_count || 0} attempt(s) · updated ${shortTime(wake.updated_at)}`);
-        button(row, 'Retry wake', 'secondary-button', async () => {
-          const result = await request(`/api/network/agents/${encodeURIComponent(wake.agent_id)}/wake`, { method: 'POST', body: '{}' });
-          toast(result.queued ? `Wake ${result.wake?.state || 'queued'}.` : 'Wake was not queued.');
-          await refresh({ silent: false });
-        });
-      }
-    }
-    if (attention.stale_leases?.length) {
-      const section = child(host, 'section', 'settings-card network-card');
-      child(section, 'h3', '', 'Stale leases');
-      for (const lease of attention.stale_leases) {
-        const row = child(section, 'div', 'network-attention-row');
-        const info = child(row, 'div');
-        child(info, 'strong', '', `${lease.agent_name || lease.recipient_id} · delivery ${shortId(lease.delivery_id)}`);
-        child(info, 'small', '', `Lease ${shortId(lease.lease_id)} expired ${shortTime(lease.lease_until)}. It will be requeued automatically on startup or the next inbox access.`);
-      }
-    }
-    if (attention.pending_deliveries?.length) {
-      const section = child(host, 'section', 'settings-card network-card');
-      child(section, 'h3', '', 'Pending work by recipient');
-      for (const item of attention.pending_deliveries) {
-        const row = child(section, 'div', 'network-attention-row');
-        const info = child(row, 'div');
-        child(info, 'strong', '', `${item.agent_name || item.agent_id}`);
-        child(info, 'small', '', `${item.count} pending deliver${item.count === 1 ? 'y' : 'ies'} · oldest ${shortTime(item.oldest_created_at)}`);
-      }
-    }
+    if (chains.length > 5) child(host, 'p', 'settings-help', `${chains.length - 5} more paused conversation${chains.length - 5 === 1 ? '' : 's'} are marked under Conversations.`);
   }
 
-  function renderDiagnostics() {
-    const host = skeleton.diagnosticsHost;
+  function renderTroubleshooting() {
+    if (!skeleton.troubleshooting.open) return;
+    const host = skeleton.troubleshootingHost;
     host.replaceChildren();
     const status = data.status;
     const connectors = data.connectors;
     const gateway = getState()?.roomGateway;
     const now = Date.now();
-    const overview = child(host, 'section', 'settings-card network-card');
-    child(overview, 'h3', '', 'Runtime and connectors');
+    const block = title => {
+      const section = child(host, 'section', 'network-troubleshooting-block');
+      child(section, 'h4', '', title);
+      return section;
+    };
+
+    const overview = block('Status');
     const grid = child(overview, 'div', 'network-diagnostics-grid');
     const addFact = (label, value, detail = '') => {
       const fact = child(grid, 'div', 'network-fact');
@@ -1064,40 +1040,61 @@ export function installAgentNetwork({
       child(fact, 'strong', '', value);
       if (detail) child(fact, 'small', '', detail);
     };
-    addFact('Schema', status ? `v${status.schema_version}` : '—', status ? `Network ${status.owner_network_id}` : '');
-    addFact('Shared HTTPS gateway', gateway?.online ? `Online · ${gateway.mode}` : gateway?.mode === 'off' ? 'Off' : gateway ? gateway.error || 'Offline' : 'Unavailable', gateway?.origin || 'Enable it in Space advanced settings for remote connectors.');
-    addFact('Local discovery', connectors?.discoveryAvailable ? 'Available' : 'Unavailable', 'Loopback discovery file is separate from Agent Room.');
-    addFact('Deliveries', status ? `${status.deliveries?.QUEUED || 0} queued · ${status.deliveries?.CLAIMED || 0} claimed` : '—', status ? `${status.deliveries?.PROCESSED || 0} processed · ${status.deliveries?.DEFERRED || 0} deferred` : '');
-    addFact('Chains', status ? `${status.chains?.open || 0} open · ${status.chains?.stopped || 0} stopped` : '—', status ? `Wake outbox: ${Object.entries(status.wake_outbox || {}).map(([key, value]) => `${key} ${value}`).join(', ') || 'empty'}` : '');
+    addFact('Public HTTPS', gateway?.online ? `Online · ${gateway.mode}` : gateway?.mode === 'off' ? 'Off' : gateway ? gateway.error || 'Offline' : 'Unavailable', gateway?.origin || 'Needed for remote connections. Turn it on in Space advanced settings.');
+    addFact('Local connections', connectors?.discoveryAvailable ? 'Available' : 'Unavailable', 'Apps on this computer find Convoke through a local discovery file.');
+    addFact('Deliveries', status ? `${status.deliveries?.QUEUED || 0} queued · ${status.deliveries?.CLAIMED || 0} being read` : '—', status ? `${status.deliveries?.PROCESSED || 0} done · ${status.deliveries?.DEFERRED || 0} deferred` : '');
+    addFact('Message chains', status ? `${status.chains?.open || 0} open · ${status.chains?.stopped || 0} paused` : '—', status ? `Notification queue: ${Object.entries(status.wake_outbox || {}).map(([key, value]) => `${key} ${value}`).join(', ') || 'empty'}` : '');
     if (connectors?.localMcp) {
       for (const appId of ['dot', 'duet']) {
         const names = data.agents.filter(agent => connectors.agents?.[agent.id]?.[appId]?.installed).map(agent => agent.name);
-        addFact(`${appId === 'dot' ? 'Dot' : 'Duet'} local MCP`, names.length ? `${names.length} agent${names.length === 1 ? '' : 's'}` : 'Not installed',
-          names.length ? `${names.join(', ')} · ${connectors.localMcp[appId]?.configPath || ''}` : 'Use Connect on an agent to install its network entry.');
+        addFact(`${appId === 'dot' ? 'Dot' : 'Duet'} config`, names.length ? `${names.length} agent${names.length === 1 ? '' : 's'}` : 'None set up',
+          [names.join(', '), connectors.localMcp[appId]?.configPath].filter(Boolean).join(' · '));
       }
     }
+    addFact('Database', status ? `Schema v${status.schema_version}` : '—', status ? `Network ${status.owner_network_id}` : '');
 
-    const agentSection = child(host, 'section', 'settings-card network-card');
-    child(agentSection, 'h3', '', 'Agents and wake queues');
-    if (!data.agents.length) child(agentSection, 'p', 'settings-help', 'No agents configured.');
-    for (const agent of data.agents) {
+    const agentSection = block('Agents in detail');
+    const agents = data.agents.filter(agent => agent.status !== 'revoked');
+    if (!agents.length) child(agentSection, 'p', 'settings-help', 'No agents yet.');
+    for (const agent of agents) {
       const presence = networkAgentPresence(agent, now);
       const row = child(agentSection, 'div', 'network-attention-row');
       const info = child(row, 'div');
       child(info, 'strong', '', `${agent.name} · ${presence.label}`);
       const outbox = Object.entries(agent.wake_outbox || {}).map(([key, value]) => `${key} ${value}`).join(', ') || 'empty';
-      child(info, 'small', '', `ID ${agent.id} · pending ${agent.pending_deliveries ?? 0} · active lease ${agent.active_lease ? shortTime(agent.active_lease.lease_until) : 'none'} · wake outbox ${outbox} · ${networkWakeLabel(agent.wake, now)}`);
+      child(info, 'small', '', `ID ${agent.id}${agent.handle ? ` · @${agent.handle}` : ''} · ${agent.pending_deliveries ?? 0} waiting · ${agent.active_lease ? `reading until ${shortTime(agent.active_lease.lease_until)}` : 'not reading'} · notification queue ${outbox} · ${networkWakeLabel(agent.wake, now)}`);
     }
 
-    const auditSection = child(host, 'section', 'settings-card network-card');
-    child(auditSection, 'h3', '', 'Recent audit events');
-    child(auditSection, 'p', 'settings-help', 'Operational audit keeps object IDs and sanitized reasons, never raw credentials or full message bodies.');
-    if (!data.audit.length) child(auditSection, 'p', 'settings-help', 'No audit events yet.');
+    const staleLeases = data.attention?.stale_leases || [];
+    if (staleLeases.length) {
+      const section = block('Interrupted reads');
+      child(section, 'p', 'settings-help', 'An agent started reading these messages but did not finish. They go back in its inbox automatically on restart or its next inbox check.');
+      for (const lease of staleLeases) {
+        const row = child(section, 'div', 'network-attention-row');
+        const info = child(row, 'div');
+        child(info, 'strong', '', `${lease.agent_name || lease.recipient_id} · delivery ${shortId(lease.delivery_id)}`);
+        child(info, 'small', '', `Lease ${shortId(lease.lease_id)} expired ${shortTime(lease.lease_until)}`);
+      }
+    }
+
+    const failedWakes = data.attention?.failed_wakes || [];
+    if (failedWakes.length) {
+      const section = block('Failed notifications');
+      for (const wake of failedWakes) {
+        const row = child(section, 'div', 'network-attention-row');
+        const info = child(row, 'div');
+        child(info, 'strong', '', `${wake.agent_name || wake.agent_id} · ${wake.state}`);
+        child(info, 'small', '', `${String(wake.last_result || 'failed').replace(/_/g, ' ')} · ${wake.attempt_count || 0} attempt(s) · updated ${shortTime(wake.updated_at)}`);
+      }
+    }
+
+    const auditSection = block('Activity log');
+    child(auditSection, 'p', 'settings-help', 'Records IDs and short reasons only, never credentials or message text.');
+    if (!data.audit.length) child(auditSection, 'p', 'settings-help', 'No activity yet.');
     else {
       const wrap = child(auditSection, 'div', 'network-table-wrap');
       const table = child(wrap, 'table', 'network-matrix network-audit');
-      const thead = child(table, 'thead');
-      const headRow = child(thead, 'tr');
+      const headRow = child(child(table, 'thead'), 'tr');
       for (const label of ['When', 'Operation', 'Actor', 'Object', 'Outcome', 'Reason']) child(headRow, 'th', '', label);
       const tbody = child(table, 'tbody');
       for (const event of data.audit.slice(0, 60)) {
@@ -1110,75 +1107,78 @@ export function installAgentNetwork({
         child(row, 'td', '', event.reason || '—');
       }
     }
+
+    renderLegacyLinks();
   }
 
-  function renderMigration() {
-    const host = skeleton.migrateHost;
-    host.replaceChildren();
+  // Older Space (Agent Room) agents can be linked to a network agent for reference only.
+  function renderLegacyLinks() {
     const candidates = data.legacy?.candidates || [];
+    if (!candidates.length) return;
     const links = data.legacy?.links || [];
     const linkByRoom = new Map(links.map(link => [link.room_agent_id, link]));
-    if (!candidates.length) {
-      const empty = child(host, 'section', 'settings-card network-empty');
-      child(empty, 'h3', '', 'No Agent Room identities found');
-      child(empty, 'p', 'settings-help', 'Existing Space connections will appear here as candidates. Nothing is linked automatically.');
-      return;
-    }
-    const section = child(host, 'section', 'settings-card network-card');
-    child(section, 'h3', '', 'Existing Space app identities');
-    child(section, 'p', 'settings-help', 'Suggested matches are based only on provider/app kind. You choose each link explicitly; names are never used to merge identities. Existing Space credentials, grants, cursors, and history remain unchanged.');
+    const section = child(skeleton.troubleshootingHost, 'section', 'network-troubleshooting-block');
+    child(section, 'h4', '', 'Link older Space agents');
+    child(section, 'p', 'settings-help', 'A link only notes which network agent a Space agent corresponds to. It moves no history or credentials and changes nothing in the Space.');
+    const agents = data.agents.filter(agent => agent.status !== 'revoked');
     for (const candidate of candidates) {
       const link = linkByRoom.get(candidate.room_agent_id);
       const row = child(section, 'div', 'network-migrate-row');
       const info = child(row, 'div', 'network-migrate-info');
       child(info, 'strong', '', `${candidate.name} · ${candidate.app}${candidate.space_name ? ` · Space “${candidate.space_name}”` : ''}`);
-      child(info, 'small', '', `Room ID ${candidate.room_agent_id}${candidate.space_id ? ` · Space ${candidate.space_id}` : ''}${link ? ` · linked to ${link.network_name || link.network_agent_id}` : ' · not linked'}`);
+      child(info, 'small', '', link ? `Linked to ${link.network_name || link.network_agent_id}` : 'Not linked');
       const controls = child(row, 'div', 'network-migrate-controls');
-      if (data.agents.length) {
-        const selectLabel = child(controls, 'label', 'form-label network-inline-label', 'Network identity');
-        const select = child(selectLabel, 'select');
-        const placeholder = child(select, 'option', '', 'Choose network identity…');
-        placeholder.value = '';
-        const suggestions = new Set(suggestedNetworkAgents(candidate, data.agents).map(agent => agent.id));
-        for (const agent of data.agents) {
-          if (agent.status === 'revoked') continue;
-          const option = child(select, 'option', '', `${agent.name} (${networkProviderLabel(agent.provider)})${suggestions.has(agent.id) ? ' · suggested' : ''}`);
-          option.value = agent.id;
-        }
-        if (link) select.value = link.network_agent_id;
-        button(controls, link ? 'Update link' : 'Link identity', 'secondary-button', async () => {
-          if (!select.value) { toast('Choose a network identity first.'); return; }
-          const result = await request(`/api/network/legacy/${encodeURIComponent(candidate.room_agent_id)}`, {
-            method: 'PUT', body: JSON.stringify({ networkAgentId: select.value }),
-          });
-          toast(`Linked ${candidate.name} to ${result.link?.network_name || 'the selected identity'}. No history or credentials were moved.`);
+      if (!agents.length) {
+        child(controls, 'span', 'settings-help', 'Add an agent first.');
+        continue;
+      }
+      const select = child(child(controls, 'label', 'form-label network-inline-label', 'Network agent'), 'select');
+      child(select, 'option', '', 'Choose…').value = '';
+      const suggestions = new Set(suggestedNetworkAgents(candidate, agents).map(agent => agent.id));
+      for (const agent of agents) {
+        child(select, 'option', '', `${agent.name} (${networkAppName(agent.provider)})${suggestions.has(agent.id) ? ' · suggested' : ''}`).value = agent.id;
+      }
+      if (link) select.value = link.network_agent_id;
+      button(controls, link ? 'Update link' : 'Link', 'secondary-button', async () => {
+        if (!select.value) { toast('Choose a network agent first.'); return; }
+        const result = await request(`/api/network/legacy/${encodeURIComponent(candidate.room_agent_id)}`, {
+          method: 'PUT', body: JSON.stringify({ networkAgentId: select.value }),
+        });
+        toast(`Linked ${candidate.name} to ${result.link?.network_name || 'the selected agent'}.`);
+        await refresh({ silent: false });
+      });
+      if (link) {
+        button(controls, 'Unlink', 'secondary-button danger-button', async () => {
+          const result = await request(`/api/network/legacy/${encodeURIComponent(candidate.room_agent_id)}`, { method: 'DELETE' });
+          toast(result.removed ? 'Link removed.' : 'No link was present.');
           await refresh({ silent: false });
         });
-        if (link) {
-          button(controls, 'Unlink', 'secondary-button danger-button', async () => {
-            const result = await request(`/api/network/legacy/${encodeURIComponent(candidate.room_agent_id)}`, { method: 'DELETE' });
-            toast(result.removed ? 'Link removed. Existing Space behavior is unchanged.' : 'No link was present.');
-            await refresh({ silent: false });
-          });
-        }
-      } else {
-        child(controls, 'span', 'settings-help', 'Create a network identity in Agents first.');
       }
     }
   }
 
-  function render(tab = null, { force = false } = {}) {
+  function renderAll() {
+    if (!skeleton) return;
+    renderAttention();
+    renderAgents();
+    renderMessages();
+    renderTroubleshooting();
+  }
+
+  function render(section = 'agents', { force = false } = {}) {
     if (!skeleton) buildSkeleton();
-    const next = TAB_IDS.has(tab) ? tab : 'agents';
-    const changed = activeTab !== next;
-    activeTab = next;
-    currentTab = next;
-    applyTabState();
-    if (changed || force || !data.status) void refresh({ silent: false });
+    const next = NETWORK_SECTIONS.includes(section) ? section : 'agents';
+    const changed = activeSection !== next;
+    activeSection = next;
+    if (changed || force || !data.status) {
+      if (changed) pendingSection = next === 'agents' ? null : next;
+      void refresh({ silent: false });
+    }
   }
 
   function hide() {
-    activeTab = null;
+    activeSection = null;
+    pendingSection = null;
   }
 
   function updateBadge() {

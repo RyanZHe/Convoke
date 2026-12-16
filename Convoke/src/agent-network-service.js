@@ -662,11 +662,12 @@ export class AgentNetworkService {
     this._assertOpen();
     const at = this._nowIso();
     const stoppedChains = this.store.db.prepare(`
-      SELECT c.*, a.display_name AS origin_name FROM chains c
+      SELECT c.*, a.display_name AS origin_name, m.thread_id AS thread_id FROM chains c
       LEFT JOIN agents a ON a.id = c.origin_agent_id
+      LEFT JOIN messages m ON m.id = c.root_message_id
       WHERE c.owner_network_id = ? AND c.state = 'stopped'
       ORDER BY c.updated_at DESC, c.id DESC LIMIT 100
-    `).all(this.ownerNetworkId).map(row => ({ ...publicChain(row), origin_name: row.origin_name || null }));
+    `).all(this.ownerNetworkId).map(row => ({ ...publicChain(row), origin_name: row.origin_name || null, thread_id: row.thread_id || null }));
     const failedWakes = this.store.db.prepare(`
       SELECT w.id, w.agent_id, a.display_name AS agent_name, w.trigger_delivery_id, w.state,
              w.attempt_count, w.last_result, w.retry_after, w.updated_at

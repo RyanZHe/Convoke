@@ -221,6 +221,7 @@ test('owner API manages network identities, contacts, threads, attention, and au
     assert.equal(attention.data.stopped_chains.length, 1);
     assert.equal(attention.data.stopped_chains[0].id, chainId);
     assert.equal(attention.data.stopped_chains[0].stop_reason, 'owner_stopped');
+    assert.equal(attention.data.stopped_chains[0].thread_id, sent.thread_id, 'a paused chain names its conversation');
     assert.ok(Array.isArray(attention.data.failed_wakes));
     assert.ok(Array.isArray(attention.data.stale_leases));
     assert.ok(attention.data.pending_deliveries.some(item => item.agent_id === duet.agent.id && item.count >= 1));

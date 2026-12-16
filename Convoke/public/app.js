@@ -6691,7 +6691,7 @@ function renderPage() {
   if (activeSpace) spacesController.renderPage(activeSpace.id);
   if (tasksFolder) renderTasksPage(tasksFolder);
   if (networkPage) {
-    agentNetworkController.render(networkRoute.tab, { force: !agentNetworkShown });
+    agentNetworkController.render(networkRoute.section, { force: !agentNetworkShown });
     agentNetworkShown = true;
   } else if (agentNetworkShown) {
     agentNetworkController.hide();

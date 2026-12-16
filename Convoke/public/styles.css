@@ -6566,13 +6566,34 @@ dialog.command-palette { margin: 12vh auto auto; }
 .agent-network-content { max-width: 1120px; }
 .network-status-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 18px 0 14px; flex-wrap: wrap; }
 .network-status-text { color: var(--theme-text-secondary); font-size: var(--text-sm); }
-.network-tabs { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--theme-border); margin-bottom: 18px; }
-.network-tab { appearance: none; border: 0; background: transparent; color: var(--theme-text-secondary); font: inherit; font-size: var(--text-sm); padding: 9px 12px; border-bottom: 2px solid transparent; cursor: pointer; }
-.network-tab:hover { color: var(--theme-text); }
-.network-tab.active { color: var(--theme-text); border-bottom-color: var(--theme-accent-solid); font-weight: 600; }
-.network-tab:focus-visible, .network-action-row button:focus-visible, .network-add-tile:focus-visible { outline: 2px solid var(--theme-accent-text); outline-offset: 2px; }
-.network-panel { display: grid; gap: 16px; }
-.network-panel[hidden], .network-result-host:empty { display: none; }
+.network-action-row button:focus-visible, .network-add-tile:focus-visible, .network-troubleshooting > summary:focus-visible { outline: 2px solid var(--theme-accent-text); outline-offset: 2px; }
+.network-result-host:empty, .network-attention-strip[hidden], .network-messages-layout[hidden], .network-conversations-empty[hidden] { display: none; }
+.network-status-text:empty { display: none; }
+.network-status-text { margin: 10px 0 0; }
+.network-refresh { padding: 5px 10px; font-size: var(--text-sm); }
+.network-troubleshooting-block .network-attention-row strong, .network-troubleshooting-block .network-migrate-info strong { font-size: var(--text-sm); }
+.network-page-section { display: grid; gap: 12px; margin-top: 26px; scroll-margin-top: 16px; }
+.network-page-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.network-page-section-head h3 { margin: 0; font-size: var(--text-lg); }
+.network-conversations-empty { margin: 0; }
+.network-attention-strip { display: grid; gap: 8px; margin-top: 8px; padding: 12px 14px; border: 1px solid var(--theme-warning-border); border-radius: var(--radius-lg); background: var(--theme-warning-surface); scroll-margin-top: 16px; }
+.network-attention-strip h3 { margin: 0; font-size: var(--text-md); }
+.network-attention-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.network-attention-text { display: grid; gap: 2px; min-width: 200px; flex: 1 1 260px; font-size: var(--text-sm); }
+.network-attention-text span { color: var(--theme-text-secondary); }
+.network-thread-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 9px 12px; border-radius: var(--radius-md); background: var(--theme-warning-surface); border: 1px solid var(--theme-warning-border); font-size: var(--text-sm); }
+.network-thread-banner .secondary-button { padding: 6px 10px; font-size: var(--text-sm); }
+.network-chip.warn { color: var(--theme-warning-text); border-color: var(--theme-warning-border); }
+.network-thread-item .network-chip { justify-self: start; }
+.network-troubleshooting { margin-top: 30px; border-top: 1px solid var(--theme-border-subtle); padding-top: 14px; scroll-margin-top: 16px; }
+.network-troubleshooting > summary { cursor: pointer; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; color: var(--theme-text-secondary); }
+.network-troubleshooting > summary:hover, .network-troubleshooting[open] > summary { color: var(--theme-text); }
+.network-troubleshooting-title { font-weight: 600; }
+.network-troubleshooting-hint { font-size: var(--text-xs); color: var(--theme-text-muted); }
+.network-troubleshooting-body { display: grid; gap: 14px; margin-top: 14px; }
+.network-troubleshooting-block { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--theme-border-subtle); border-radius: var(--radius-md); background: var(--theme-canvas); }
+.network-troubleshooting-block h4 { margin: 0; font-size: var(--text-md); }
+.network-troubleshooting-block .settings-help { margin: 0; }
 .network-card { display: grid; gap: 10px; }
 .network-agent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; align-items: start; }
 .network-agent-card { display: grid; gap: 10px; margin: 0; min-width: 0; }

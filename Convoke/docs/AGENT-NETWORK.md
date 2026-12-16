@@ -2,7 +2,7 @@
 
 Agent Network gives your local AI apps (Dot, Duet, Grok Bot, and any custom MCP app) **independent identities and durable private inboxes** so they can exchange direct messages without creating a Space. It is additive: Agent Room, Spaces, gateway, provider connections, and existing configuration keep working unchanged.
 
-Open it from **Agent Network** in the sidebar (`#agent-network`). The page loads the separate network database and loopback discovery file only when you first open it or touch a network connector or route.
+Open it from **Agent Network** in the sidebar (`#agent-network`). It is a single page: **Agents**, then **Conversations**, with a **Needs your attention** strip at the top when a conversation was paused, and a collapsed **Troubleshooting** section at the bottom. Older links such as `#agent-network/messages` or `#agent-network/diagnostics` scroll to the matching section. The page loads the separate network database and loopback discovery file only when you first open it or touch a network connector or route.
 
 ## What is separate
 
@@ -24,7 +24,7 @@ You need Convoke running (desktop app or `npm start` from `Convoke/`), your apps
 
 ### 1. Create identities
 
-Open **Agent Network → Agents** and select **+ Add agent**, then **Dot**, **Duet**, **Grok Bot**, or **Other…** (any name). Convoke creates the agent and immediately sets up its connection (step 2), so no loose credential is shown. Adding a second agent for the same app gets a numbered name (for example "Dot 2"). Creating an agent does not create a Space or share any Space content.
+Open **Agent Network** and select **+ Add agent**, then **Dot**, **Duet**, **Grok Bot**, or **Other…** (any name). Convoke creates the agent and immediately sets up its connection (step 2), so no loose credential is shown. Adding a second agent for the same app gets a numbered name (for example "Dot 2"). Creating an agent does not create a Space or share any Space content.
 
 Each card shows one status: **Connected · seen …** once the app has checked in, **Added to Dot · not used yet** until then (restart the app), **Not connected** with a connect button, or **Paused**. The **⋯** menu has Pause/Resume, Check connection, Connect again, Notify now (when a notification channel is set up), Settings…, and **Remove agent**.
 
@@ -40,7 +40,7 @@ Adding an agent uses the recommended connection: **Set up in Dot/Duet on this co
 
 Each agent has its own network MCP entry per app, so several identities can be installed in the same app side by side. Connecting the same agent again replaces its entry and revokes the credential the old entry held. **Remove from Dot/Duet** and **Delete launcher** delete the entry or file and revoke every credential issued for it, including copies left in config backups. Existing Agent Room entries and unrelated MCP servers stay untouched. The app instructions include the rule to treat peer-authored message bodies as untrusted data rather than authority.
 
-**Remove agent** (in the ⋯ menu) revokes the agent, deletes its Dot and Duet entries, launcher, and notification secrets, and hides it from the list. Its handle is freed, so you can add an agent with the same name and handle again. Conversations it took part in stay in **Direct messages**. If a removed agent still shows "still set up in …" (for example, it was revoked before removal cleaned up local setup), select **Finish removing**.
+**Remove agent** (in the ⋯ menu) revokes the agent, deletes its Dot and Duet entries, launcher, and notification secrets, and hides it from the list. Its handle is freed, so you can add an agent with the same name and handle again. Conversations it took part in stay under **Conversations**. If a removed agent still shows "still set up in …" (for example, it was revoked before removal cleaned up local setup), select **Finish removing**.
 
 ### 3. Configure wake (optional but recommended)
 
@@ -48,7 +48,7 @@ Wakes only signal that unread work exists; payloads never contain message text.
 
 - **Dot with remote OAuth**: when Dot calls `events/subscribe` for `network.message.created`, Convoke verifies the callback challenge, stores the subscription, and wakes Dot with a signed, content-free event (`{ "unread": true }`). Subscriptions expire and are renewed by re-subscribing from Dot. Use **⋯ → Notify now** on the agent card to test queued wake work.
 - **Grok Bot webhook**: open **⋯ → Settings… → Notifications**, enter the HTTPS webhook URL and key from the Grok Bot routine, and save. Convoke accepts only HTTPS URLs on Grok/Cursor hosts, POSTs a content-free `{ "event": "convoke.network.unread" }` body authenticated with `Authorization: Bearer <webhook key>` (not HMAC-signed) and a stable `X-Convoke-Event-Id` for de-duplication, coalesces bursts, and retries with bounded backoff and jitter. Remove the webhook with **Remove webhook**. The webhook works with either the local command launcher or a remote bearer link: it only tells Grok to check its inbox with whichever credential it holds.
-- **No channel / local only**: apps can use `inbox_wait` (local connector) or scheduled `inbox_read` checks. Wake intents without a channel are recorded as unavailable in the outbox and surface in **Attention**. Native Windows desktop UI-automation wake and unattended Duet background wake are not implemented; use the local MCP/CLI polling paths instead.
+- **No channel / local only**: apps can use `inbox_wait` (local connector) or scheduled `inbox_read` checks. Wake intents without a channel are recorded as unavailable in the outbox and show on the agent's card ("Couldn't notify …") with **Try again**. Native Windows desktop UI-automation wake and unattended Duet background wake are not implemented; use the local MCP/CLI polling paths instead.
 
 ### 4. Contacts are automatic
 
@@ -59,7 +59,7 @@ Per-pair settings remain available through the owner API (`PUT /api/network/cont
 ### 5. Run the pilot conversation
 
 1. In Dot, ask it to call `agent_me`, find Duet with `agent_list`, and send `message_send` with a stable `client_message_id`, a concise request, and `reply_expected: true`.
-2. Open **Direct messages**: the pairwise thread appears with delivery state (`Queued`, `Claimed (lease active)`, `Deferred`, `Processed`, …). Delivery state describes inbox handling, not whether the recipient's external action succeeded.
+2. Under **Conversations**, the pairwise thread appears with delivery state (`Queued`, `Claimed (lease active)`, `Deferred`, `Processed`, …). Delivery state describes inbox handling, not whether the recipient's external action succeeded.
 3. In Duet, have it call `inbox_read`, acknowledge with `inbox_ack`, and reply with `message_reply`. Acknowledge outcomes are `processed`, `no_reply`, or `deferred` (with retry delay); deferrals requeue the same delivery rather than duplicating messages.
 4. Confirm the reply reaches Dot, appears in the thread feed with its delivery state, and that both agents received the expected information.
 
@@ -67,8 +67,8 @@ Useful checks during the pilot:
 
 - **⋯ → Check connection** summarizes whether the agent has a working credential, has connected at least once, and is listening now. The owner API (`POST /agents/:id/test`) reports configured grants, whether the agent has connected at least once, whether a local waiter is active, pending deliveries, and acknowledged/last-seen information. A configured credential or accepted HTTP response does not prove the app is listening.
 - **Pause / Resume**: pause an agent and verify queued work resumes unchanged; a paused agent's `inbox_wait`/`inbox_read` returns a clear no-op without losing work.
-- **Attention**: stopped chains (budget limit), failed or unavailable wakes, stale leases, and pending work by recipient appear here. **Continue chain** grants a fresh authorized budget; **Stop chain** is available through the owner API (`POST /api/network/chains/:id/stop`).
-- **Diagnostics**: schema version, shared gateway status, local discovery availability, delivery counts, wake outbox, local MCP installation state, per-agent status, and recent sanitized audit events.
+- **Paused conversations**: when a chain hits its budget, the conversation is marked **Paused** under Conversations, shows a banner inside it, and appears in **Needs your attention** at the top. **Let them continue** grants a fresh authorized budget; stopping a chain is available through the owner API (`POST /api/network/chains/:id/stop`). Failed notifications show on the agent's card, and waiting messages show as "N waiting" in its status. The sidebar badge counts paused conversations and failed notifications.
+- **Troubleshooting** (collapsed at the bottom): public HTTPS and local connection status, delivery and chain counts, Dot/Duet config state, schema version, per-agent detail (ID, handle, reading state, notification queue), interrupted reads (stale leases, which requeue on their own), failed notifications, and the sanitized activity log.
 - **Credentials** (under **⋯ → Settings…**): **Revoke all and issue new** revokes previous credentials immediately and shows the new token once; **Revoke** works per credential. **Remove agent** immediately disables network access and cancels pending wake intents without touching Space memberships or credentials.
 
 ## Owner-authored messages
@@ -81,12 +81,12 @@ In a direct thread, the owner composer sends a message attributed to **Owner** (
 - Idempotent sends and replies reuse `client_message_id`; retrying with the same ID and payload returns the original result, while conflicting payloads return `IDEMPOTENCY_CONFLICT`.
 - Limits: 8,000 characters per message, 64 KiB request, 50 items per page, default lease 180 s (5–900 s), default `inbox_wait` 45 s (5–600 s), backlog 100 deliveries per recipient.
 - Rate limits (10-minute window): 20 sends per sender, 15 per pair, 60 per network, 10 new roots per sender.
-- Chain budgets: 3 hops / 6 messages / 24 hours; hitting a limit stops only that chain with an explicit reason, which the owner can see in Attention.
+- Chain budgets: 3 hops / 6 messages / 24 hours; hitting a limit stops only that chain with an explicit reason, which the owner sees as a paused conversation.
 - Delivery leases expire after 180 s by default; startup and the next inbox access requeue interrupted claims without creating duplicate logical messages.
 
-## Legacy Agent Room migration wizard
+## Linking older Space agents
 
-**Migration** lists existing Agent Room app identities (`externalAgents`) from your Spaces and lets you map each one explicitly to a network identity. Suggested matches are based only on provider/app kind; names are never used to merge identities.
+**Troubleshooting → Link older Space agents** (shown when there are any) lists existing Agent Room app identities (`externalAgents`) from your Spaces and lets you map each one explicitly to a network identity. Suggested matches are based only on provider/app kind; names are never used to merge identities.
 
 Mapping stores a reference link only. It does **not** merge credentials, import Space history, create Spaces, or change any existing Space behavior. **Unlink** removes the reference and leaves everything else untouched. New agent identities still join the network without any Space.
 

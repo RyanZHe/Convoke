@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import {
-  NETWORK_AGENT_PRESETS, NETWORK_TABS, agentConnectionState, agentInitials, connectedNote, connectionCheckSummary,
+  NETWORK_AGENT_PRESETS, NETWORK_SECTIONS, agentConnectionState, chainStopText, agentInitials, connectedNote, connectionCheckSummary,
   deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
   networkAttentionCount, networkProviderLabel, networkWakeLabel, parseAgentNetworkHash,
   relativeContactTime, setupTransportOptions, suggestedNetworkAgents, threadPreview, threadTitle,
@@ -14,12 +14,17 @@ import {
 
 test('Agent Network UI helpers describe honest presence, wake, delivery, and setup state', () => {
   const now = Date.parse('2026-12-15T10:00:00Z');
-  assert.deepEqual(parseAgentNetworkHash('#agent-network'), { tab: 'agents' });
-  assert.deepEqual(parseAgentNetworkHash('#agent-network/messages'), { tab: 'messages' });
-  assert.deepEqual(parseAgentNetworkHash('#agent-network/unknown'), { tab: 'agents' });
-  assert.deepEqual(parseAgentNetworkHash('#agent-network/permissions'), { tab: 'agents' }, 'the removed Permissions tab falls back to Agents');
+  assert.deepEqual(parseAgentNetworkHash('#agent-network'), { section: 'agents' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/conversations'), { section: 'conversations' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/unknown'), { section: 'agents' });
   assert.equal(parseAgentNetworkHash('#chat'), null);
-  assert.deepEqual(NETWORK_TABS.map(tab => tab.id), ['agents', 'messages', 'attention', 'diagnostics', 'migrate']);
+  assert.deepEqual(NETWORK_SECTIONS, ['agents', 'conversations', 'attention', 'troubleshooting']);
+  // Links to the old tabs land on the matching section of the single page.
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/messages'), { section: 'conversations' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/attention'), { section: 'attention' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/diagnostics'), { section: 'troubleshooting' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/migrate'), { section: 'troubleshooting' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/permissions'), { section: 'agents' });
 
   assert.equal(networkProviderLabel('openai'), 'ChatGPT / Dot');
   assert.equal(networkProviderLabel('custom'), 'custom');
@@ -96,7 +101,12 @@ test('Agent Network UI helpers cover legacy suggestions, threads, and transcript
   assert.deepEqual(suggestedNetworkAgents({ app: 'dot' }, agents).map(agent => agent.id), ['ag_dot'], 'revoked and unrelated providers are not suggested');
   assert.deepEqual(suggestedNetworkAgents({ app: 'grok' }, agents).map(agent => agent.id), ['ag_grok']);
   assert.deepEqual(suggestedNetworkAgents({ app: 'other' }, agents), []);
-  assert.equal(networkAttentionCount({ stopped_chains: [1], failed_wakes: [1, 2], stale_leases: [1] }), 4);
+  assert.equal(networkAttentionCount({ stopped_chains: [1], failed_wakes: [1, 2], stale_leases: [1] }), 3, 'interrupted reads recover on their own and are not counted');
+  assert.equal(chainStopText({ stop_reason: 'message_limit', message_count: 6 }), "Paused after 6 messages so the agents don't loop.");
+  assert.match(chainStopText({ stop_reason: 'depth_limit' }), /back and forth/);
+  assert.match(chainStopText({ stop_reason: 'expired' }), /more than a day/);
+  assert.equal(chainStopText({ stop_reason: 'owner_stopped' }), 'You paused this conversation.');
+  assert.equal(chainStopText({}), 'This conversation is paused.');
 
   const thread = {
     id: 'dm_1',
@@ -137,7 +147,7 @@ test('Agent Network page, navigation, module script, and CSS are wired into the 
   assert.match(html, /id="agentNetworkBadge"/);
   assert.match(app, /import \{ installAgentNetwork, parseAgentNetworkHash \} from '\.\/agent-network\.js';/);
   assert.match(app, /const agentNetworkController = installAgentNetwork\(\{/);
-  assert.match(app, /agentNetworkController\.render\(networkRoute\.tab/);
+  assert.match(app, /agentNetworkController\.render\(networkRoute\.section/);
   assert.match(app, /Boolean\(parseAgentNetworkHash\(\)\)/);
   assert.match(server, /allowedAssets\.set\('\/agent-network\.js'/);
   assert.match(css, /\.network-messages-layout/);
