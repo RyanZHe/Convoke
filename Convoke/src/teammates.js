@@ -11,6 +11,7 @@ import { newConversation } from './core.js';
 import { StaleRevisionError } from './features.js';
 import { CHAT_RUNTIME_IDS } from './local-agents.js';
 import { nextCronTime } from './loop-schedule.js';
+import { validateProject } from './projects.js';
 import { PFP_PRESETS, agentPfpPreset, pfpPreset } from '../public/teammate-pfp.js';
 
 export { StaleRevisionError };
@@ -251,6 +252,15 @@ function normalizeWorkspace(data, id, input, fallback = null) {
     useWorktree,
     browserPartition: `persist:teammate-${id}`,
   };
+}
+
+// A local teammate's repository goes through the same checks as a project folder attached to a chat:
+// it must exist, links are resolved, and home, system and credential folders are refused. A remote
+// host's path names a folder on that machine, so it cannot be checked here.
+function checkRepoPath(workspace, host, validate = validateProject) {
+  if (!workspace.repoPath || host?.kind !== 'local') return workspace;
+  try { return { ...workspace, repoPath: validate({ path: workspace.repoPath, access: 'read' }).path }; }
+  catch (error) { throw failure(error.message); }
 }
 
 function normalizeHost(input, fallback = null) {
@@ -752,7 +762,7 @@ export function deleteAssignment(data, assignmentId) {
   return removed;
 }
 
-export function createTeammate(data, root, input = {}, { now = Date.now() } = {}) {
+export function createTeammate(data, root, input = {}, { now = Date.now(), validateRepo = validateProject } = {}) {
   migrateTeammates(data);
   if (data.teammates.length >= MAX_TEAMMATES) throw failure(`Teammate limit reached (${MAX_TEAMMATES}).`);
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw failure('Provide teammate details.');
@@ -771,6 +781,7 @@ export function createTeammate(data, root, input = {}, { now = Date.now() } = {}
   const permissions = normalizePermissions(input.permissions);
   const budget = normalizeBudget(input.budget);
   const host = normalizeHost(input.host);
+  Object.assign(workspace, checkRepoPath(workspace, host, validateRepo));
   const pfp = normalizePfp(id, input.pfp);
   const iso = new Date(now).toISOString();
 
@@ -831,7 +842,7 @@ export function formatShortTime(iso) {
   return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
-export function updateTeammate(data, root, id, patch = {}, { revision, now = Date.now() } = {}) {
+export function updateTeammate(data, root, id, patch = {}, { revision, now = Date.now(), validateRepo = validateProject } = {}) {
   const teammate = findTeammate(data, id);
   if (!teammate) throw failure('Teammate not found.', 404);
   if (revision !== undefined) {
@@ -851,11 +862,17 @@ export function updateTeammate(data, root, id, patch = {}, { revision, now = Dat
   if (patch.summary !== undefined) teammate.summary = cleanText(patch.summary, 'summary', { max: 240 });
   if (patch.pfp !== undefined) teammate.pfp = normalizePfp(id, patch.pfp, teammate.pfp);
   if (patch.host !== undefined) teammate.host = normalizeHost(patch.host, teammate.host);
-  if (patch.workspace !== undefined) {
-    teammate.workspace = normalizeWorkspace(data, id, patch.workspace, teammate.workspace);
+  if (patch.workspace !== undefined || patch.host !== undefined) {
+    const previous = teammate.workspace?.repoPath || null;
+    const next = patch.workspace === undefined ? teammate.workspace : normalizeWorkspace(data, id, patch.workspace, teammate.workspace);
+    teammate.workspace = checkRepoPath(next, teammate.host, validateRepo);
+    const repoPath = teammate.workspace.repoPath;
     const room = (data.conversations || []).find(item => item.id === teammate.conversationId);
-    if (room && teammate.workspace.repoPath) {
-      room.project = { ...(room.project || { access: 'read' }), path: teammate.workspace.repoPath };
+    if (room && repoPath !== previous) {
+      // A different folder starts read-only: permission granted for one repository is not carried
+      // to another. Clearing the repository detaches the folder it had attached.
+      if (repoPath) room.project = { path: repoPath, access: 'read' };
+      else if (!room.project || room.project.path === previous) delete room.project;
     }
   }
   if (patch.routing !== undefined) teammate.routing = normalizeRouting(patch.routing, teammate.routing);

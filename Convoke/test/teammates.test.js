@@ -189,3 +189,39 @@ test('custom Pfp validates magic bytes, enforces size cap, strips metadata, and 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('a teammate repository is checked like a project folder and a new one starts read-only', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-teammate-repo-'));
+  const stateFile = path.join(dir, 'state.json');
+  const root = teammatesRoot({}, stateFile);
+  const first = path.join(dir, 'first');
+  const second = path.join(dir, 'second');
+  fs.mkdirSync(first);
+  fs.mkdirSync(second);
+  try {
+    const store = new Store(stateFile);
+    assert.throws(() => createTeammate(store.data, root, { name: 'Gone', workspace: { repoPath: path.join(dir, 'missing') } }), /does not exist/);
+    assert.throws(() => createTeammate(store.data, root, { name: 'Keys', workspace: { repoPath: path.join(os.homedir(), '.ssh') } }), error => error.status === 400);
+    // A remote host's folder lives on that machine, so it is stored as given.
+    const remote = createTeammate(store.data, root, { name: 'Remote', host: { kind: 'remote', machineId: 'box' }, workspace: { repoPath: '/srv/app' } }).teammate;
+    assert.equal(remote.workspace.repoPath, '/srv/app');
+
+    const { teammate, conversation } = createTeammate(store.data, root, { name: 'Builder', workspace: { repoPath: first } });
+    assert.equal(teammate.workspace.repoPath, fs.realpathSync.native(first));
+    assert.deepEqual(conversation.project, { path: fs.realpathSync.native(first), access: 'read' });
+    conversation.project.access = 'auto';
+
+    let updated = updateTeammate(store.data, root, teammate.id, { workspace: { repoPath: second } });
+    assert.deepEqual(conversation.project, { path: fs.realpathSync.native(second), access: 'read' }, 'auto access is not carried to a different folder');
+    conversation.project.access = 'auto';
+    updated = updateTeammate(store.data, root, teammate.id, { summary: 'Same folder' });
+    assert.equal(conversation.project.access, 'auto', 'other edits keep the permission');
+    assert.throws(() => updateTeammate(store.data, root, teammate.id, { workspace: { repoPath: os.homedir() } }), /home folder/);
+
+    updated = updateTeammate(store.data, root, teammate.id, { workspace: { repoPath: null } });
+    assert.equal(updated.workspace.repoPath, null);
+    assert.equal(conversation.project, undefined, 'clearing the repository detaches it');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
