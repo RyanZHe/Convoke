@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NETWORK_DB_FILE } from './agent-network-contract.js';
 
-export const AGENT_NETWORK_SCHEMA_VERSION = 7;
+export const AGENT_NETWORK_SCHEMA_VERSION = 8;
 
 export function agentNetworkDbPath(stateFilename) {
   return path.join(path.dirname(path.resolve(stateFilename)), NETWORK_DB_FILE);
@@ -258,6 +258,17 @@ UPDATE agents SET handle = '~removed-' || substr(id, 4)
 WHERE status = 'revoked' AND handle NOT LIKE '~removed-%';
 `;
 
+// Desktop wake: Convoke types a short note into the agent's marked chat in its Windows app.
+const SCHEMA_V8 = `
+CREATE TABLE network_desktop_wake (
+  agent_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE,
+  owner_network_id TEXT NOT NULL,
+  app TEXT NOT NULL CHECK (app IN ('dot', 'duet', 'grok')),
+  enabled_at TEXT NOT NULL,
+  last_setup_at TEXT
+);
+`;
+
 export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 1, sql: SCHEMA_V1 }),
   Object.freeze({ version: 2, sql: SCHEMA_V2 }),
@@ -266,6 +277,7 @@ export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 5, sql: SCHEMA_V5 }),
   Object.freeze({ version: 6, sql: SCHEMA_V6 }),
   Object.freeze({ version: 7, sql: SCHEMA_V7 }),
+  Object.freeze({ version: 8, sql: SCHEMA_V8 }),
 ]);
 
 function normalizeAuditReason(reason) {

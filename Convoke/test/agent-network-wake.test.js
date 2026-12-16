@@ -9,6 +9,8 @@ import { createAgentNetworkWake, NETWORK_EVENT_NAME } from '../src/agent-network
 import { createAgentNetworkMcp, JsonRpcError } from '../src/agent-network-mcp.js';
 import { allowPair } from './agent-network-fixtures.js';
 
+const withoutDesktop = ({ desktop, ...rest }) => rest;
+
 const CALLBACK_URL = 'https://chatgpt.com/mcp-events/private-callback';
 const WEBHOOK_URL = 'https://api.grok.com/hooks/wake-1';
 
@@ -284,7 +286,7 @@ test('Grok webhook wake validates settings, sends only a content-free signal, an
     }
     const configured = await wake.configureWebhook(grok.agent.id, { url: WEBHOOK_URL, key: 'Bearer grok-secret-key' });
     assert.deepEqual(configured, { agent_id: grok.agent.id, method: 'webhook', configured: true });
-    assert.deepEqual(wake.wakeStatus(grok.agent.id), { method: 'webhook', configured: true });
+    assert.deepEqual(withoutDesktop(wake.wakeStatus(grok.agent.id)), { method: 'webhook', configured: true });
     const auditText = JSON.stringify(service.listAudit({ limit: 100 }));
     assert.equal(auditText.includes('grok-secret-key'), false);
     const secretFile = path.join(ws.dir, 'agent-network', `${grok.agent.id}.webhook.hook`);
@@ -459,5 +461,95 @@ test('wake recovers interrupted attempts and persists pending outbox and callbac
     first?.service.close();
     restartedService?.close();
     fs.rmSync(ws.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+test('desktop wake types a content-free note into the marked chat, retries when busy, and keeps the reason when it gives up', async () => {
+  const ws = makeWorkspace();
+  const { service, dot, duet } = setupService(ws);
+  const calls = [];
+  const results = [];
+  const desktop = async payload => { calls.push(payload); return results.length ? results.shift() : 'sent'; };
+  let wake;
+  try {
+    const offWindows = createAgentNetworkWake({ service, now: ws.now, desktop, platform: 'linux' });
+    assert.equal(offWindows.wakeStatus(duet.agent.id).desktop.available, false);
+    assert.throws(() => offWindows.configureDesktop(duet.agent.id, { enabled: true }), /Windows/);
+    offWindows.close();
+
+    wake = createAgentNetworkWake({ service, now: ws.now, desktop, platform: 'win32', random: () => 0.5, retryDelaysMs: [1000, 2000] });
+    const other = service.createAgent({ provider: 'other', name: 'Other' });
+    assert.throws(() => wake.configureDesktop(other.agent.id, { enabled: true }), /ChatGPT, Claude, and Grok/);
+    assert.throws(() => wake.configureDesktop(duet.agent.id, { enabled: 'yes' }), /true or false/);
+    const before = wake.wakeStatus(duet.agent.id);
+    assert.equal(before.method, 'off');
+    assert.deepEqual({ ...before.desktop, enabled_at: null }, { available: true, enabled: false, app: 'duet', app_name: 'Claude', enabled_at: null, last_setup_at: null });
+
+    // Without a channel the wake is unavailable; turning desktop wake on re-arms it.
+    const dotPrincipal = service.authenticate(dot.token);
+    service.messageSend(dotPrincipal, { to: duet.agent.id, text: 'PRIVATE DUET BODY', clientMessageId: 'desk-1' });
+    assert.equal((await wake.dispatchDue())[0].state, 'UNAVAILABLE');
+    assert.equal(calls.length, 0);
+    assert.equal(wake.configureDesktop(duet.agent.id, { enabled: true }).method, 'desktop');
+    const sent = await wake.dispatchDue();
+    assert.equal(sent[0].channel, 'desktop');
+    assert.equal(sent[0].state, 'ACCEPTED');
+    assert.equal(calls.length, 1);
+    const marker = `Convoke-Network-${duet.agent.id}`;
+    assert.equal(calls[0].app, 'duet');
+    assert.equal(calls[0].marker, marker);
+    assert.equal(calls[0].mode, 'wake');
+    assert.ok(calls[0].text.startsWith(marker));
+    assert.match(calls[0].text, /inbox_read/);
+    assert.equal(calls[0].text.includes('PRIVATE'), false, 'the note never carries message text');
+
+    // A busy composer is retried; a missing chat keeps its reason after the last try.
+    results.push('busy', 'sent');
+    service.messageSend(dotPrincipal, { to: duet.agent.id, text: 'second', clientMessageId: 'desk-2' });
+    assert.equal((await wake.dispatchDue())[0].state, 'RETRY_WAIT');
+    ws.advance(1000);
+    assert.equal((await wake.dispatchDue())[0].state, 'ACCEPTED');
+
+    results.push('window', 'window', 'window');
+    service.messageSend(dotPrincipal, { to: duet.agent.id, text: 'third', clientMessageId: 'desk-3' });
+    assert.equal((await wake.dispatchDue())[0].detail, 'desktop_window');
+    ws.advance(1000);
+    await wake.dispatchDue();
+    ws.advance(2000);
+    const gaveUp = await wake.dispatchDue();
+    assert.equal(gaveUp[0].state, 'FAILED');
+    assert.equal(gaveUp[0].detail, 'desktop_window');
+
+    // Setup marks the chat with the agent's instructions and re-arms the failed wake.
+    await assert.rejects(wake.desktopSetup(duet.agent.id, 'no marker here'), /marker/);
+    results.push('sent', 'sent');
+    const setup = await wake.desktopSetup(duet.agent.id, `${marker} — You are Duet.`);
+    assert.equal(setup.result, 'sent');
+    assert.ok(setup.wake.desktop.last_setup_at);
+    assert.equal(calls.at(-1).mode, 'join');
+    assert.equal(calls.at(-1).manual, true);
+    assert.equal((await wake.dispatchDue())[0].state, 'ACCEPTED', 'the failed wake is retried after setup');
+
+    results.push('window');
+    assert.deepEqual(await wake.desktopTest(duet.agent.id), { result: 'window' });
+    assert.equal(calls.at(-1).probe, true);
+
+    // Turning it off stops desktop wakes; removal clears the setting.
+    assert.equal(wake.configureDesktop(duet.agent.id, { enabled: false }).method, 'off');
+    service.messageSend(dotPrincipal, { to: duet.agent.id, text: 'fourth', clientMessageId: 'desk-4' });
+    const callsBefore = calls.length;
+    assert.equal((await wake.dispatchDue())[0].state, 'UNAVAILABLE');
+    assert.equal(calls.length, callsBefore);
+    wake.configureDesktop(duet.agent.id, { enabled: true });
+    wake.clearDesktop(duet.agent.id);
+    assert.equal(wake.wakeStatus(duet.agent.id).desktop.enabled, false);
+    const auditText = JSON.stringify(service.listAudit({ limit: 100 }));
+    assert.match(auditText, /wake\.desktop_enabled/);
+    assert.match(auditText, /wake\.desktop_setup/);
+    assert.equal(auditText.includes('PRIVATE'), false);
+  } finally {
+    wake?.close();
+    service.close();
+    fs.rmSync(ws.dir, { recursive: true, force: true });
   }
 });

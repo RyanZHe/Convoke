@@ -53,6 +53,7 @@ export function networkWakeLabel(wake, now = Date.now()) {
     return `Dot events active${until}`;
   }
   if (wake.method === 'webhook' && wake.configured) return 'Grok webhook configured';
+  if (wake.method === 'desktop' && wake.configured) return `Desktop wake on in ${wake.desktop?.app_name || 'the app'}`;
   return 'Wake off';
 }
 
@@ -194,6 +195,33 @@ export function connectedNote(agent, result = {}) {
     return `Launcher saved${result.launcher ? ` at ${result.launcher}` : ''}. Point ${agent?.name || 'the agent'}'s command runner at it.`;
   }
   return 'Connection details are ready.';
+}
+
+// Plain-language results for desktop wake setup, tests, and failed wakes.
+export function desktopWakeResultText(name, appName, result, { setup = false } = {}) {
+  const app = appName || 'the app';
+  switch (result) {
+    case 'sent': return setup
+      ? `Sent ${name}'s instructions to ${app}. That chat now gets a short note when messages arrive.`
+      : `Asked ${name} to check its messages in ${app}.`;
+    case 'ready': return `Found ${name}'s chat in ${app}. Desktop wake is ready.`;
+    case 'window': return setup
+      ? `Open one ${app} window showing the chat you want ${name} to use, then try again.`
+      : `Couldn't find ${name}'s chat. Keep ${app} open on that chat, or send the instructions again.`;
+    case 'busy': return `${app}'s message box has a draft or a reply in progress. Clear it and try again.`;
+    case 'composer': return `Windows couldn't find the message box or Send button in ${app}.`;
+    default: return `Desktop wake didn't work. Check that ${app} is open.`;
+  }
+}
+
+export function wakeFailureText(name, wake) {
+  const app = wake?.desktop?.app_name || 'the app';
+  switch (wake?.last_result) {
+    case 'desktop_window': return `Couldn't notify ${name}: its chat wasn't showing in ${app}.`;
+    case 'desktop_busy': return `Couldn't notify ${name}: ${app} stayed busy.`;
+    case 'desktop_composer': return `Couldn't notify ${name}: Windows couldn't find ${app}'s message box.`;
+    default: return `Couldn't notify ${name} about new messages.`;
+  }
 }
 
 export function connectionCheckSummary(name, checks = {}) {
@@ -629,7 +657,12 @@ export function installAgentNetwork({
 
   async function wakeAgent(agent) {
     const result = await request(agentPath(agent, '/wake'), { method: 'POST', body: '{}' });
-    if (result.queued) toast(`Asked ${agent.name} to check its messages.`);
+    const desktopResult = { desktop_sent: 'sent', desktop_window: 'window', desktop_busy: 'busy', desktop_composer: 'composer' }[result.wake?.last_result];
+    if (result.queued && desktopResult) {
+      toast(desktopWakeResultText(agent.name, agent.wake?.desktop?.app_name, desktopResult), desktopResult === 'sent' ? {} : { tone: 'error' });
+    } else if (result.queued && ['UNAVAILABLE', 'FAILED'].includes(result.wake?.state)) {
+      toast(`Couldn't notify ${agent.name}. Set up desktop wake in its settings.`, { tone: 'error' });
+    } else if (result.queued) toast(`Asked ${agent.name} to check its messages.`);
     else {
       toast({
         no_pending_work: `${agent.name} has no new messages.`,
@@ -637,6 +670,32 @@ export function installAgentNetwork({
         local_listener: `${agent.name} is already listening.`,
       }[result.reason] || `Could not notify ${agent.name}.`);
     }
+    await refresh({ silent: false });
+  }
+
+  function setupDesktopWake(agent) {
+    const app = agent.wake?.desktop?.app_name || 'the app';
+    confirmAction(`Set up desktop wake for ${agent.name}?`,
+      `Open ${app} on the chat you want ${agent.name} to use (a new chat is fine) and keep it showing. Convoke sends ${agent.name}'s instructions there. After that, when messages arrive, Convoke types a short note into that chat so ${agent.name} checks its inbox. The note never includes message text, and Convoke leaves the chat alone while you're typing in it.`,
+      false, async () => {
+        try {
+          const result = await request(agentPath(agent, '/wake/desktop'), { method: 'POST', body: JSON.stringify({ action: 'setup' }) });
+          toast(desktopWakeResultText(agent.name, app, result.result, { setup: true }), result.result === 'sent' ? {} : { tone: 'error' });
+        } catch (error) {
+          toast(error.message || 'Desktop wake setup failed.', { tone: 'error' });
+        }
+        await refresh({ silent: false });
+      }, { confirmLabel: 'Send instructions' });
+  }
+
+  async function testDesktopWake(agent) {
+    const result = await request(agentPath(agent, '/wake/desktop'), { method: 'POST', body: JSON.stringify({ action: 'test' }) });
+    toast(desktopWakeResultText(agent.name, agent.wake?.desktop?.app_name, result.result), result.result === 'ready' ? {} : { tone: 'error' });
+  }
+
+  async function setDesktopWake(agent, enabled) {
+    await request(agentPath(agent, '/wake'), { method: 'PUT', body: JSON.stringify({ method: 'desktop', enabled }) });
+    toast(enabled ? `Desktop wake on for ${agent.name}.` : `Desktop wake off for ${agent.name}.`);
     await refresh({ silent: false });
   }
 
@@ -697,6 +756,9 @@ export function installAgentNetwork({
       entries.push({ label: 'Check connection', run: () => checkConnection(agent) });
       if (state.state !== 'disconnected' && agent.status === 'active') entries.push({ label: 'Connect again', run: () => connectAgent(agent, recommendedConnect(agent)) });
       if (agent.wake?.configured && agent.status === 'active') entries.push({ label: 'Notify now', run: () => wakeAgent(agent) });
+      if (agent.wake?.desktop?.available && !agent.wake.desktop.enabled && agent.status === 'active') {
+        entries.push({ label: 'Set up desktop wake…', run: () => setupDesktopWake(agent) });
+      }
       entries.push('divider', {
         label: 'Settings…',
         run: () => {
@@ -743,10 +805,21 @@ export function installAgentNetwork({
     const pending = agent.status === 'revoked' ? 0 : (agent.pending_deliveries || 0);
     child(status, 'span', '', pending ? `${state.label} · ${pending} waiting` : state.label);
 
-    if (failedWake && agent.status === 'active') {
+    const desktop = agent.wake?.desktop;
+    const connected = ['connected', 'waiting'].includes(state.state);
+    if (agent.status === 'active' && connected && agent.wake?.method === 'off' && desktop?.available) {
+      // Without a wake channel, new messages wait until someone prompts the agent in its app.
+      const alert = child(card, 'div', 'network-agent-alert warn');
+      child(alert, 'span', '', `${agent.name} won't hear about new messages until you prompt it in ${desktop.app_name}.`);
+      button(alert, 'Set up desktop wake', 'secondary-button', () => setupDesktopWake(agent));
+    } else if (failedWake && agent.status === 'active') {
       const alert = child(card, 'div', 'network-agent-alert');
-      child(alert, 'span', '', `Couldn't notify ${agent.name} about new messages.`);
-      button(alert, 'Try again', 'secondary-button', () => wakeAgent(agent));
+      child(alert, 'span', '', wakeFailureText(agent.name, { ...failedWake, desktop }));
+      const actions = child(alert, 'div', 'network-action-row');
+      if (String(failedWake.last_result || '').startsWith('desktop_')) {
+        button(actions, 'Send instructions again', 'secondary-button', () => setupDesktopWake(agent));
+      }
+      button(actions, 'Try again', 'secondary-button', () => wakeAgent(agent));
     }
     const note = data.notes[agent.id];
     if (note && agent.status !== 'revoked') {
@@ -868,13 +941,31 @@ export function installAgentNetwork({
       });
     }
 
-    if (agent.provider === 'openai' || agent.provider === 'xai') {
+    const desktop = agent.wake?.desktop;
+    if (agent.provider === 'openai' || agent.provider === 'xai' || desktop?.available) {
       const wakeSection = child(panel, 'section', 'network-manage-section');
       child(wakeSection, 'h4', '', 'Notifications');
       child(wakeSection, 'p', 'settings-help', `${networkWakeLabel(agent.wake, now)}. Notifications only say that new messages exist; they never include message text.`);
+      if (desktop?.available) {
+        const block = child(wakeSection, 'div', 'network-desktop-wake');
+        child(block, 'strong', '', 'Desktop wake');
+        child(block, 'p', 'settings-help', desktop.enabled
+          ? `On. When messages arrive, Convoke types a short note into ${agent.name}'s chat in ${desktop.app_name}. Keep ${desktop.app_name} open on that chat.`
+          : `Convoke types a short note into ${agent.name}'s chat in ${desktop.app_name} when messages arrive, so it checks its inbox. Works while ${desktop.app_name} is open on this computer.`);
+        const actions = child(block, 'div', 'network-action-row');
+        if (desktop.enabled) {
+          button(actions, 'Test', 'secondary-button', () => testDesktopWake(agent));
+          button(actions, 'Send instructions again', 'secondary-button', () => setupDesktopWake(agent));
+          button(actions, 'Turn off', 'secondary-button danger-button', () => setDesktopWake(agent, false));
+        } else {
+          button(actions, 'Set up desktop wake', 'send-button', () => setupDesktopWake(agent));
+          const already = button(actions, 'Turn on without sending', 'secondary-button', () => setDesktopWake(agent, true));
+          already.title = `Use this if ${agent.name}'s chat already shows its instructions with the Convoke-Network marker.`;
+        }
+      }
       if (agent.provider === 'openai') {
         child(wakeSection, 'p', 'settings-help', 'Dot turns notifications on itself after you pair it over the internet. They expire; Dot renews them.');
-      } else {
+      } else if (agent.provider === 'xai') {
         const webhookForm = child(wakeSection, 'form', 'room-form network-inline-form');
         const wakeRow = child(webhookForm, 'div', 'network-form-row');
         const urlInput = child(child(wakeRow, 'label', 'form-label', 'Grok webhook URL'), 'input');

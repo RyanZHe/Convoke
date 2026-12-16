@@ -1,9 +1,10 @@
 // Agent Network wake machinery: durable outbox dispatch, coalescing/retry/backoff, Dot MCP events,
-// and Grok webhook delivery. Wake payloads never include message content.
+// Grok webhook delivery, and Windows desktop wake. Wake payloads never include message content.
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { NetworkError, invalidInput, isPlainObject } from './agent-network-contract.js';
 import { publicRequest, publicUrl } from './agent-room-https.js';
+import { desktopNudge, networkMarker } from './agent-room-windows.js';
 import {
   clearNetworkSecret, loadNetworkSecret, networkSecretExists, storeNetworkSecret,
 } from './agent-network-secrets.js';
@@ -23,6 +24,24 @@ const MAX_COALESCE_ROWS = 100;
 const CALLBACK_HOSTS = /(^|\.)(chatgpt\.com|openai\.com)$/;
 const WEBHOOK_HOSTS = /(^|\.)(grok\.com|grokbot\.com|x\.ai|cursor\.com|cursor\.sh)$/;
 const hash = text => createHash('sha256').update(text).digest('base64url');
+const DESKTOP_APP_BY_PROVIDER = Object.freeze({ openai: 'dot', anthropic: 'duet', xai: 'grok' });
+export const DESKTOP_APP_NAMES = Object.freeze({ dot: 'ChatGPT', duet: 'Claude', grok: 'Grok' });
+
+export function desktopAppFor(agent) {
+  return DESKTOP_APP_BY_PROVIDER[agent?.provider] || null;
+}
+
+// What Convoke types into the agent's marked chat. It names no sender and carries no message text.
+export function desktopWakeText(agentId) {
+  return `${networkMarker(agentId)} - New Convoke Agent Network messages are waiting. Call inbox_read with if_needed set to true (or run the launcher check command), handle them, then stop.`;
+}
+
+const DESKTOP_RESULTS = Object.freeze({
+  sent: { outcome: 'accepted', detail: 'desktop_sent' },
+  busy: { outcome: 'retry', detail: 'desktop_busy' },
+  window: { outcome: 'retry', detail: 'desktop_window' },
+  composer: { outcome: 'rejected', detail: 'desktop_composer' },
+});
 const iso = ms => new Date(ms).toISOString();
 
 function problem(message, code = -32602, reason) {
@@ -91,6 +110,7 @@ function publicWakeRow(row) {
 export function createAgentNetworkWake({
   service, now = Date.now, fetchImpl = fetch, request = publicRequest, random = Math.random,
   retryDelaysMs = DEFAULT_RETRY_DELAYS, maxAttempts, tickMs = 5000, dispatchTimeoutMs = 15_000,
+  desktop = desktopNudge, platform = process.platform,
 } = {}) {
   if (!service?.store) throw new TypeError('Agent Network wake requires the Agent Network service.');
   if (!Array.isArray(retryDelaysMs) || !retryDelaysMs.length || retryDelaysMs.some(delay => !Number.isSafeInteger(delay) || delay < 1)) {
@@ -122,6 +142,24 @@ export function createAgentNetworkWake({
   function eventRow(agentId) {
     return db().prepare('SELECT * FROM network_event_subscriptions WHERE agent_id = ? AND owner_network_id = ?')
       .get(agentId, ownerNetworkId) || null;
+  }
+
+  function desktopRow(agentId) {
+    return db().prepare('SELECT * FROM network_desktop_wake WHERE agent_id = ? AND owner_network_id = ?')
+      .get(agentId, ownerNetworkId) || null;
+  }
+
+  function desktopInfo(agent) {
+    const app = desktopAppFor(agent);
+    const row = desktopRow(agent.id);
+    return {
+      available: platform === 'win32' && Boolean(app),
+      enabled: Boolean(row) && platform === 'win32' && Boolean(app),
+      app,
+      app_name: app ? DESKTOP_APP_NAMES[app] : null,
+      enabled_at: row?.enabled_at ?? null,
+      last_setup_at: row?.last_setup_at ?? null,
+    };
   }
 
   function supportsEvents(principal) {
@@ -179,7 +217,7 @@ export function createAgentNetworkWake({
         SET state = 'PENDING', attempt_count = 0, retry_after = NULL, last_result = NULL, updated_at = ?
         WHERE agent_id = ? AND (
           state = 'UNAVAILABLE'
-          OR (state = 'FAILED' AND last_result IN ('subscription_expired', 'subscription_unavailable', 'webhook_unavailable', 'webhook_invalid'))
+          OR (state = 'FAILED' AND last_result IN ('subscription_expired', 'subscription_unavailable', 'webhook_unavailable', 'webhook_invalid', 'retry_limit', 'desktop_window', 'desktop_busy', 'desktop_failed', 'desktop_composer'))
         )
       `).run(at, agentId);
       if (Number(result.changes) > 0) {
@@ -336,23 +374,104 @@ export function createAgentNetworkWake({
     return { agent_id: agentId, method: 'off', configured: false };
   }
 
+  // The method shown is the one dispatch uses first: Dot events, then a Grok webhook, then
+  // desktop wake. `desktop` always describes the desktop option.
   function wakeStatus(agentId) {
     let agent;
     try { agent = service.getAgent(agentId); } catch { agent = null; }
     if (!agent) throw invalidInput('Agent not found.');
     const at = atIso();
+    const desktop = desktopInfo(agent);
     const row = eventRow(agentId);
-    if (row) {
-      if (row.expires_at > at && networkSecretExists(service, agentId, 'events')) {
-        return {
-          method: 'events', configured: true, subscription_id: row.subscription_id,
-          expires_at: row.expires_at, verified_at: row.verified_at,
-        };
-      }
-      return { method: 'events', configured: false, expired: row.expires_at <= at, expires_at: row.expires_at };
+    if (row && row.expires_at > at && networkSecretExists(service, agentId, 'events')) {
+      return {
+        method: 'events', configured: true, subscription_id: row.subscription_id,
+        expires_at: row.expires_at, verified_at: row.verified_at, desktop,
+      };
     }
-    if (networkSecretExists(service, agentId, 'webhook')) return { method: 'webhook', configured: true };
-    return { method: 'off', configured: false };
+    if (networkSecretExists(service, agentId, 'webhook')) return { method: 'webhook', configured: true, desktop };
+    if (desktop.enabled) return { method: 'desktop', configured: true, desktop };
+    if (row) return { method: 'events', configured: false, expired: row.expires_at <= at, expires_at: row.expires_at, desktop };
+    return { method: 'off', configured: false, desktop };
+  }
+
+  function requireDesktopAgent(agentId) {
+    let agent;
+    try { agent = service.getAgent(agentId); } catch { agent = null; }
+    if (!agent || agent.status === 'revoked') throw invalidInput('Agent not found.');
+    const app = desktopAppFor(agent);
+    if (!app) throw invalidInput('Desktop wake works with ChatGPT, Claude, and Grok agents.');
+    if (platform !== 'win32') throw invalidInput('Desktop wake needs Convoke running on Windows.');
+    return { agent, app };
+  }
+
+  function configureDesktop(agentId, { enabled } = {}) {
+    if (typeof enabled !== 'boolean') throw invalidInput('enabled must be true or false.');
+    const { app } = requireDesktopAgent(agentId);
+    const at = atIso();
+    service.store.transaction(() => {
+      if (enabled) {
+        db().prepare(`
+          INSERT INTO network_desktop_wake (agent_id, owner_network_id, app, enabled_at, last_setup_at)
+          VALUES (?, ?, ?, ?, NULL)
+          ON CONFLICT (agent_id) DO UPDATE SET app = excluded.app
+        `).run(agentId, ownerNetworkId, app, at);
+      } else {
+        db().prepare('DELETE FROM network_desktop_wake WHERE agent_id = ? AND owner_network_id = ?').run(agentId, ownerNetworkId);
+      }
+      audit(service.ownerPrincipalId, enabled ? 'wake.desktop_enabled' : 'wake.desktop_disabled', 'agent', agentId, 'accepted', app, at);
+    });
+    if (enabled) rearmNoChannel(agentId);
+    nudge();
+    return wakeStatus(agentId);
+  }
+
+  function clearDesktop(agentId) {
+    db().prepare('DELETE FROM network_desktop_wake WHERE agent_id = ? AND owner_network_id = ?').run(agentId, ownerNetworkId);
+  }
+
+  // Sends the agent's instructions, which start with its marker, into the one open app window.
+  // That chat becomes the agent's marked chat; later wakes only ever type into it.
+  async function desktopSetup(agentId, instructions, { signal } = {}) {
+    const { app } = requireDesktopAgent(agentId);
+    const marker = networkMarker(agentId);
+    if (typeof instructions !== 'string' || !instructions.includes(marker)) throw invalidInput('Setup instructions must include the chat marker.');
+    let result;
+    try {
+      result = await desktop({ app, marker, mode: 'join', manual: true, text: instructions, signal });
+    } catch {
+      result = 'failed';
+    }
+    const at = atIso();
+    if (result === 'sent') {
+      service.store.transaction(() => {
+        db().prepare(`
+          INSERT INTO network_desktop_wake (agent_id, owner_network_id, app, enabled_at, last_setup_at)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT (agent_id) DO UPDATE SET app = excluded.app, last_setup_at = excluded.last_setup_at
+        `).run(agentId, ownerNetworkId, app, at, at);
+        audit(service.ownerPrincipalId, 'wake.desktop_setup', 'agent', agentId, 'accepted', app, at);
+      });
+      rearmNoChannel(agentId);
+      nudge();
+    } else {
+      service.store.transaction(() => {
+        audit(service.ownerPrincipalId, 'wake.desktop_setup', 'agent', agentId, 'rejected', `desktop_${result}`, at);
+      });
+    }
+    return { result, wake: wakeStatus(agentId) };
+  }
+
+  // Looks for the marked chat without typing anything.
+  async function desktopTest(agentId, { signal } = {}) {
+    const { app } = requireDesktopAgent(agentId);
+    let result;
+    try {
+      result = await desktop({ app, marker: networkMarker(agentId), mode: 'wake', probe: true, manual: true, signal });
+    } catch {
+      result = 'failed';
+    }
+    return { result };
   }
 
   // Dot network events arrive over the remote MCP resource, so they need a remote credential.
@@ -382,13 +501,16 @@ export function createAgentNetworkWake({
 
   function resolveChannel(agent, at) {
     const row = eventRow(agent.id);
+    let eventProblem = null;
     if (row && agent.provider === 'openai') {
-      if (row.expires_at <= at) return { channel: null, terminalState: 'FAILED', detail: 'subscription_expired' };
-      if (!networkSecretExists(service, agent.id, 'events')) return { channel: null, terminalState: 'UNAVAILABLE', detail: 'subscription_unavailable' };
-      return { channel: 'events' };
+      if (row.expires_at <= at) eventProblem = { channel: null, terminalState: 'FAILED', detail: 'subscription_expired' };
+      else if (!networkSecretExists(service, agent.id, 'events')) eventProblem = { channel: null, terminalState: 'UNAVAILABLE', detail: 'subscription_unavailable' };
+      else return { channel: 'events' };
     }
     if (networkSecretExists(service, agent.id, 'webhook')) return { channel: 'webhook' };
-    return { channel: null, terminalState: 'UNAVAILABLE', detail: 'no_channel' };
+    // Desktop wake also covers a Dot whose event subscription lapsed.
+    if (desktopInfo(agent).enabled) return { channel: 'desktop' };
+    return eventProblem || { channel: null, terminalState: 'UNAVAILABLE', detail: 'no_channel' };
   }
 
   function classifyRange(agentId, fromSeq, toSeq, at) {
@@ -493,6 +615,13 @@ export function createAgentNetworkWake({
     return { outcome: 'rejected', detail: `http_${response.status}` };
   }
 
+  async function deliverDesktopWake(agent, signal) {
+    const app = desktopAppFor(agent);
+    if (!app || platform !== 'win32') return { outcome: 'unavailable', detail: 'desktop_unavailable' };
+    const result = await desktop({ app, marker: networkMarker(agent.id), mode: 'wake', text: desktopWakeText(agent.id), signal });
+    return DESKTOP_RESULTS[result] || { outcome: 'retry', detail: 'desktop_failed' };
+  }
+
   async function attemptGroup(agent, rows, at) {
     const agentId = agent.id;
     const eligible = [];
@@ -571,7 +700,9 @@ export function createAgentNetworkWake({
     try {
       result = channelInfo.channel === 'events'
         ? await deliverEventWake(agentId, { eventId, id: canonical.id, minSeq, maxSeq }, signal)
-        : await deliverWebhookWake(agentId, { eventId, id: canonical.id, minSeq, maxSeq }, signal);
+        : channelInfo.channel === 'desktop'
+          ? await deliverDesktopWake(agent, signal)
+          : await deliverWebhookWake(agentId, { eventId, id: canonical.id, minSeq, maxSeq }, signal);
     } catch {
       if (closed) return { agentId, wakeId: canonical.id, outcome: 'closed', state: 'ATTEMPTED', detail: 'closed', coalesced: eligible.length - 1 };
       result = { outcome: 'retry', detail: signal.aborted ? 'timeout' : 'network_error' };
@@ -590,7 +721,8 @@ export function createAgentNetworkWake({
       state = 'ACCEPTED'; lastResult = result.detail || 'accepted';
     } else if (result.outcome === 'retry') {
       if (attempt >= maxTries) {
-        state = 'FAILED'; lastResult = 'retry_limit';
+        // Desktop wake keeps its reason (chat not found, composer busy) so the owner knows what to fix.
+        state = 'FAILED'; lastResult = String(result.detail || '').startsWith('desktop_') ? result.detail : 'retry_limit';
       } else {
         const delay = retryDelays[Math.min(attempt - 1, retryDelays.length - 1)];
         retryAfter = iso(doneMs + Math.round(delay * randomFactor()));
@@ -806,6 +938,10 @@ export function createAgentNetworkWake({
     configureWebhook,
     removeWebhook,
     wakeStatus,
+    configureDesktop,
+    clearDesktop,
+    desktopSetup,
+    desktopTest,
     dispatchDue,
     wakeNow,
     recover,

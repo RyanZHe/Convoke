@@ -7,6 +7,9 @@ import {
   networkConnectorPrompt, networkConnectorStatus,
 } from './agent-network-connector.js';
 import { clearNetworkSecret } from './agent-network-secrets.js';
+import { networkLauncherPath, networkMcpInstalled } from './agent-network-mcp-install.js';
+import { desktopAppFor } from './agent-network-wake.js';
+import fs from 'node:fs';
 
 class HttpError extends Error {
   constructor(status, message, code = null, headers = {}) {
@@ -195,6 +198,7 @@ export function createAgentNetworkOwnerApi({
             } catch { cleaned[app] = false; }
           }
           for (const kind of ['webhook', 'events']) clearNetworkSecret(service, agent.id, kind);
+          try { wakeService()?.clearDesktop(agent.id); } catch {}
           auditOwner(service, 'agent.removed', 'agent', agent.id, Object.keys(cleaned).filter(app => cleaned[app]).join(', ') || 'no local connectors');
           return reply(res, 200, { agent, removed: cleaned });
         }
@@ -348,10 +352,40 @@ export function createAgentNetworkOwnerApi({
           assertObjectKeys(body, ['method']);
           return reply(res, 200, wake.removeWebhook(agentId));
         }
+        if (body.method === 'desktop') {
+          assertObjectKeys(body, ['method', 'enabled']);
+          return reply(res, 200, { wake: wake.configureDesktop(agentId, { enabled: body.enabled }) });
+        }
         if (body.method === 'events') {
           throw invalidInput('Dot network events are configured by the connector with events/subscribe.');
         }
-        throw invalidInput('Choose wake method webhook or off.');
+        throw invalidInput('Choose wake method webhook, desktop, or off.');
+      }
+
+      // Desktop wake: "setup" sends the agent's instructions (which carry its chat marker) into the
+      // open app window; "test" looks for the marked chat without typing.
+      if (path.length === 4 && path[0] === 'agents' && path[2] === 'wake' && path[3] === 'desktop') {
+        if (!allowedMethod(req, res, ['POST'])) return;
+        const agent = service.getAgent(path[1]);
+        if (!agent || agent.status === 'revoked') throw new HttpError(404, 'Agent not found.');
+        const wake = wakeService();
+        if (!wake) throw new HttpError(503, 'Wake dispatch is not enabled yet.', 'TEMPORARILY_UNAVAILABLE');
+        const body = assertObjectKeys(await readObject(req, readBody), ['action']);
+        if (body.action === 'test') return reply(res, 200, await wake.desktopTest(agent.id));
+        if (body.action !== 'setup') throw invalidInput('Choose action setup or test.');
+        const app = desktopAppFor(agent);
+        const env = connectorOptions.env ?? process.env;
+        const platform = connectorOptions.platform ?? process.platform;
+        const home = connectorOptions.home ?? undefined;
+        let instructions = null;
+        if (['dot', 'duet'].includes(app) && networkMcpInstalled(app, { agentId: agent.id, env, platform, home }).installed) {
+          instructions = networkConnectorPrompt(agent, { transport: 'local-mcp', app });
+        } else if (connectorOptions.stateFilename) {
+          const launcher = networkLauncherPath(connectorOptions.stateFilename, { id: agent.id, name: agent.name });
+          if (fs.existsSync(launcher)) instructions = networkConnectorPrompt(agent, { transport: 'local-launcher', launcherFile: launcher });
+        }
+        if (!instructions) throw invalidInput(`Connect ${agent.name} on this computer before setting up desktop wake.`);
+        return reply(res, 200, await wake.desktopSetup(agent.id, instructions));
       }
 
       if (path.length === 4 && path[0] === 'agents' && path[2] === 'grants') {

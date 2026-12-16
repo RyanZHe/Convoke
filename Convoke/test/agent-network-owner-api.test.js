@@ -8,6 +8,8 @@ import { createApp } from '../src/server.js';
 import { networkDiscoveryPath } from '../src/agent-network-discovery.js';
 import { AGENT_NETWORK_SCHEMA_VERSION } from '../src/agent-network-store.js';
 
+const withoutDesktop = ({ desktop, ...rest }) => rest;
+
 test('owner API manages network identities, contacts, threads, attention, and audit through local auth', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-owner-'));
   const stateFile = path.join(dir, 'state.json');
@@ -115,20 +117,29 @@ test('owner API manages network identities, contacts, threads, attention, and au
     assert.deepEqual(wake.data, { queued: false, reason: 'no_pending_work' });
     const wakeOff = await api(`/api/network/agents/${duet.agent.id}/wake`);
     assert.equal(wakeOff.status, 200);
-    assert.deepEqual(wakeOff.data.wake, { method: 'off', configured: false });
+    assert.deepEqual(withoutDesktop(wakeOff.data.wake), { method: 'off', configured: false });
     const webhookKey = 'grok-api-test-secret';
     const configuredWake = await api(`/api/network/agents/${grok.agent.id}/wake`, 'PUT', {
       method: 'webhook', url: 'https://api.grok.com/hooks/owner-api', key: webhookKey,
     });
     assert.equal(configuredWake.status, 200);
     assert.deepEqual(configuredWake.data, { agent_id: grok.agent.id, method: 'webhook', configured: true });
-    assert.deepEqual((await api(`/api/network/agents/${grok.agent.id}/wake`)).data.wake, { method: 'webhook', configured: true });
+    assert.deepEqual(withoutDesktop((await api(`/api/network/agents/${grok.agent.id}/wake`)).data.wake), { method: 'webhook', configured: true });
     assert.equal((await api(`/api/network/agents/${grok.agent.id}/wake`, 'PUT', {
       method: 'webhook', url: 'https://evil.example/hook', key: webhookKey,
     })).status, 400);
     assert.equal((await api(`/api/network/agents/${grok.agent.id}/wake`, 'PUT', { method: 'events' })).status, 400);
     assert.equal((await api(`/api/network/agents/${grok.agent.id}/wake`, 'PUT', { method: 'off' })).status, 200);
-    assert.deepEqual((await api(`/api/network/agents/${grok.agent.id}/wake`)).data.wake, { method: 'off', configured: false });
+    assert.deepEqual(withoutDesktop((await api(`/api/network/agents/${grok.agent.id}/wake`)).data.wake), { method: 'off', configured: false });
+    assert.equal(wakeOff.data.wake.desktop.app, 'duet');
+    assert.equal(wakeOff.data.wake.desktop.enabled, false);
+    assert.equal((await api(`/api/network/agents/${duet.agent.id}/wake`, 'PUT', { method: 'desktop', enabled: 'yes' })).status, 400);
+    assert.equal((await api(`/api/network/agents/${duet.agent.id}/wake`, 'PUT', { method: 'desktop', enabled: true, extra: 1 })).status, 400);
+    assert.equal((await api(`/api/network/agents/${duet.agent.id}/wake/desktop`, 'POST', { action: 'type-anything' })).status, 400);
+    const notConnected = await api(`/api/network/agents/${duet.agent.id}/wake/desktop`, 'POST', { action: 'setup' });
+    assert.equal(notConnected.status, 400, 'setup needs a local connection to send instructions for');
+    assert.match(notConnected.data.error?.message || JSON.stringify(notConnected.data), /Connect Duet on this computer/);
+    assert.equal((await api(`/api/network/agents/${duet.agent.id}/wake/desktop`, 'GET')).status, 405);
 
     const agents = await api('/api/network/agents');
     assert.equal(agents.status, 200);

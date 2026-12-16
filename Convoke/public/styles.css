@@ -6612,7 +6612,12 @@ dialog.command-palette { margin: 12vh auto auto; }
 .network-agent-status.warn .network-status-dot { background: var(--theme-warning-text); }
 .network-agent-status.danger .network-status-dot { background: var(--theme-danger-text); }
 .network-agent-alert, .network-agent-note { display: grid; gap: 8px; padding: 9px 10px; border-radius: var(--radius-md); font-size: var(--text-sm); }
-.network-agent-alert { grid-template-columns: 1fr auto; align-items: center; background: var(--theme-danger-surface); color: var(--theme-danger-text); }
+.network-agent-alert { grid-template-columns: minmax(0, 1fr); justify-items: start; background: var(--theme-danger-surface); color: var(--theme-danger-text); }
+.network-agent-alert .network-action-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.network-agent-alert.warn { background: var(--theme-warning-surface); color: var(--theme-warning-text); }
+.network-desktop-wake { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--theme-border-subtle); border-radius: var(--radius-md); background: var(--theme-canvas); }
+.network-desktop-wake p { margin: 0; }
+.network-desktop-wake strong { font-size: var(--text-sm); }
 .network-agent-note { background: var(--theme-accent-surface); border: 1px solid var(--theme-accent-border); }
 .network-agent-note p { margin: 0; overflow-wrap: anywhere; }
 .network-agent-primary { display: flex; }

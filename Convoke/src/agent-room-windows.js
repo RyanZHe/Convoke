@@ -26,6 +26,10 @@ export async function protectHook(text, decrypt = false, signal) {
 }
 
 export const roomMarker = agent => 'Convoke-Room-' + agent.id;
+// Agent Network chats carry their own marker, so a Space chat and a network chat never collide.
+export const networkMarker = agentId => 'Convoke-Network-' + agentId;
+const MARKER_RE = /^Convoke-(?:Room-xa_[a-z0-9]{12}|Network-ag_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
+export const DESKTOP_APPS = Object.freeze(['dot', 'duet', 'grok']);
 
 // Never use the clipboard, global keystrokes, coordinates or the foreground window.
 // Wake/resume only targets the marked conversation; explicit join targets the single open app window.
@@ -154,7 +158,7 @@ function Get-AriaPlaceholder($node) {
 }
 function Test-PlaceholderText($text, $editNode) {
   if ($text.Length -eq 0) { return $true }
-  if ($text.StartsWith($marker) -or $text.StartsWith('Convoke-Room-xa_')) { return $true }
+  if ($text.StartsWith($marker) -or $text.StartsWith('Convoke-Room-xa_') -or $text.StartsWith('Convoke-Network-ag_')) { return $true }
   $candidates = @(
     (Get-CleanText $editNode.Current.Name),
     (Get-CleanText $editNode.Current.HelpText),
@@ -185,7 +189,7 @@ $pattern = $null
 if (!$edit.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -or $pattern.Current.IsReadOnly) { 'composer'; exit }
 if (Test-ComposerBusy $edit $pattern $root $docs $manual) { 'busy'; exit }
 if ($inputData.probe) { 'ready'; exit }
-$text = if ($mode -eq 'join' -and $inputData.text) {
+$text = if ($inputData.text) {
   [string]$inputData.text
 } elseif ($mode -eq 'resume') {
   "$marker - Convoke restarted. Read any unread messages with room_read and resume listening with room_wait (or the launcher listen command)."
@@ -214,9 +218,23 @@ if ($sent) {
 }
 `;
 
+// Results: sent, ready (probe), window (no single marked chat), busy (draft, focus or a reply in
+// progress), composer (no accessible composer or Send button).
+export async function desktopNudge({ app, marker, probe = false, mode = 'wake', manual = false, text = '', signal } = {}) {
+  if (process.platform !== 'win32' || !DESKTOP_APPS.includes(app) || !MARKER_RE.test(String(marker || ''))) {
+    throw new Error('Windows desktop required.');
+  }
+  if (!['wake', 'join', 'resume'].includes(mode)) throw new Error('Unknown desktop wake mode.');
+  const payload = { app, marker, selfPid: process.pid, probe: Boolean(probe), mode, manual: Boolean(manual) };
+  // Custom text must carry the marker: Send is only pressed once the composer holds it.
+  if (typeof text === 'string' && text) {
+    if (!text.includes(marker) || text.length > 8000) throw new Error('Desktop wake text must include the chat marker.');
+    payload.text = text;
+  }
+  return run(automation, JSON.stringify(payload), signal);
+}
+
 export async function desktopWake(agent, { probe = false, mode = 'wake', manual = false, text = '', signal } = {}) {
   if (process.platform !== 'win32' || !/^xa_[a-z0-9]{12}$/.test(agent.id)) throw new Error('Windows desktop required.');
-  const payload = { app: agent.app, marker: roomMarker(agent), selfPid: process.pid, probe, mode, manual: Boolean(manual) };
-  if (mode === 'join' && typeof text === 'string' && text) payload.text = text;
-  return run(automation, JSON.stringify(payload), signal);
+  return desktopNudge({ app: agent.app, marker: roomMarker(agent), probe, mode, manual, text: mode === 'join' ? text : '', signal });
 }

@@ -7,7 +7,7 @@ import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import {
   NETWORK_AGENT_PRESETS, NETWORK_SECTIONS, agentConnectionState, chainStopText, agentInitials, connectedNote, connectionCheckSummary,
-  chatDeliveryLabel, chatTime, defaultComposerRecipient, mergeThreadMessages, deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
+  chatDeliveryLabel, chatTime, desktopWakeResultText, wakeFailureText, defaultComposerRecipient, mergeThreadMessages, deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
   networkAttentionCount, networkProviderLabel, networkWakeLabel, parseAgentNetworkHash,
   relativeContactTime, setupTransportOptions, suggestedNetworkAgents, threadPreview, threadTitle,
 } from '../public/agent-network.js';
@@ -42,6 +42,16 @@ test('Agent Network UI helpers describe honest presence, wake, delivery, and set
   assert.equal(networkWakeLabel({ method: 'events', configured: false, expired: true }, now), 'Dot events expired');
   assert.equal(networkWakeLabel({ method: 'webhook', configured: true }, now), 'Grok webhook configured');
   assert.equal(networkWakeLabel({ method: 'off', configured: false }, now), 'Wake off');
+  assert.equal(networkWakeLabel({ method: 'desktop', configured: true, desktop: { app_name: 'Claude' } }, now), 'Desktop wake on in Claude');
+  assert.match(desktopWakeResultText('Duet', 'Claude', 'sent', { setup: true }), /Sent Duet's instructions to Claude/);
+  assert.equal(desktopWakeResultText('Duet', 'Claude', 'sent'), 'Asked Duet to check its messages in Claude.');
+  assert.match(desktopWakeResultText('Duet', 'Claude', 'ready'), /ready/);
+  assert.match(desktopWakeResultText('Duet', 'Claude', 'window', { setup: true }), /Open one Claude window/);
+  assert.match(desktopWakeResultText('Duet', 'Claude', 'window'), /Couldn't find Duet's chat/);
+  assert.match(desktopWakeResultText('Duet', 'Claude', 'busy'), /draft or a reply/);
+  assert.match(desktopWakeResultText('Duet', null, 'failed'), /Check that the app is open/);
+  assert.equal(wakeFailureText('Duet', { last_result: 'desktop_window', desktop: { app_name: 'Claude' } }), "Couldn't notify Duet: its chat wasn't showing in Claude.");
+  assert.equal(wakeFailureText('Duet', { last_result: 'no_channel' }), "Couldn't notify Duet about new messages.");
   assert.equal(deliveryStateLabel('QUEUED'), 'Queued');
   assert.equal(deliveryStateLabel('CLAIMED'), 'Claimed (lease active)');
   assert.equal(deliveryStateLabel('PROCESSED', 'processed'), 'Processed (processed)');
