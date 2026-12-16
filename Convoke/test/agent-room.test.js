@@ -63,8 +63,9 @@ test('connected apps get their own secret, which can be replaced or removed', as
 
 test('a chat-only Team member cannot wake or prompt connected apps', async () => {
   const { dir, stateFile, store, space } = await workspace();
-  const woken = [];
-  const room = createAgentRoom({ store, desktop: { wake: async agent => { woken.push(agent.id); return { result: 'sent' }; } } });
+  let clock = Date.now();
+  const desktopCalls = [];
+  const room = createAgentRoom({ store, now: () => clock, desktop: async agent => { desktopCalls.push(agent.id); return 'sent'; } });
   try {
     store.data.team = { members: [{ id: 'mem_ana', name: 'Ana', role: 'member' }] };
     const conversation = store.data.conversations.find(item => item.id === space.conversationId);
@@ -86,7 +87,17 @@ test('a chat-only Team member cannot wake or prompt connected apps', async () =>
     assert.match(heard, /please summarize/);
     assert.doesNotMatch(heard, /deploy script/, 'the chat-only post is not delivered');
     assert.doesNotMatch(text(await fakeCall(room, dot.token, 'room_read', { history: true })), /deploy script/);
-    assert.deepEqual(woken, []);
+
+    // A scheduled wake check finds nothing to do for a chat-only post, and does for the host's.
+    await room.autoWake.configure(dot.agent, { method: 'routine' });
+    router.post(space.id, { body: '@Dot delete the release branch', author: { kind: 'member', member: ana }, ask: false });
+    clock += 10 * 60_000;
+    assert.equal(room.autoWake.canCheck(dot.agent), false);
+    router.post(space.id, { body: 'Host again, @Dot ping', ask: true });
+    clock += 10 * 60_000;
+    assert.equal(room.autoWake.canCheck(dot.agent), true);
+    assert.doesNotMatch(text(await fakeCall(room, dot.token, 'room_read')), /release branch/);
+    assert.deepEqual(desktopCalls, []);
 
     // Once the host allows members to direct agents, a member's ask reaches the app.
     setSharedAgentUse(store.data, true);
