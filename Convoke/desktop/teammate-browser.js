@@ -83,21 +83,22 @@ export function installTeammateBrowser(contents, appUrl) {
 }
 
 let ipcRegistered = false;
-export function registerTeammateBrowserIpc(appUrl) {
+// allowSender decides whether an IPC call comes from the app's own page in its main window.
+export function registerTeammateBrowserIpc(appUrl, { allowSender = () => false } = {}) {
   if (ipcRegistered) return;
   ipcRegistered = true;
   const appOrigin = URL.parse(appUrl)?.origin || null;
 
-  ipcMain.handle('teammate-browser:configure', (_event, { teammateId, allowedDomains } = {}) => {
-    if (typeof teammateId !== 'string') return { ok: false };
+  ipcMain.handle('teammate-browser:configure', (event, { teammateId, allowedDomains } = {}) => {
+    if (!allowSender(event) || typeof teammateId !== 'string') return { ok: false };
     const partition = teammateBrowserPartition(teammateId);
     setTeammateBrowserPolicy(teammateId, { allowedDomains });
     configureTeammateSession(partition, teammateId, appOrigin);
     return { ok: true, partition, allowedDomains: getTeammateBrowserPolicy(teammateId).allowedDomains };
   });
 
-  ipcMain.handle('teammate-browser:clear', async (_event, { teammateId } = {}) => {
-    if (typeof teammateId !== 'string') return { ok: false };
+  ipcMain.handle('teammate-browser:clear', async (event, { teammateId } = {}) => {
+    if (!allowSender(event) || typeof teammateId !== 'string') return { ok: false };
     const partition = teammateBrowserPartition(teammateId);
     const ses = session.fromPartition(partition);
     await ses.clearStorageData();

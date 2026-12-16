@@ -9,7 +9,8 @@ const AGENT_ACTIVE_MS = 15000;
 const PRESENCE_MS = 20000;
 
 export function installProjectPreview({ panel, child, candidateLabel, openTerminal, request = null, addToDraft = null, askNote = null, toast = () => {} }) {
-  const enabled = Boolean(globalThis.convokeNavigation);
+  // Desktop only, and not for a remote runtime host, whose window cannot open local pages.
+  const enabled = Boolean(globalThis.convokeNavigation && globalThis.convokePreview);
   const projects = new Map();
   let cards = [];
   let shownKey = '';

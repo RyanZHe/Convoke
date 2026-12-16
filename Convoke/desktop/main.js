@@ -50,6 +50,9 @@ function isWorkspacePage(value) {
   const url = URL.parse(value);
   return url?.origin === baseUrl && (url.pathname === '/' || url.pathname === '/index.html');
 }
+// A remote host serves the page this window shows. That host must not reach what only this
+// computer has: its screen and windows, or web pages and local services opened in a <webview>.
+const remoteRuntime = () => runtimeHost.kind === 'remote';
 function desktopWindow(event) {
   return window && !window.isDestroyed() && event.sender === window.webContents &&
     event.senderFrame === event.sender.mainFrame && isWorkspacePage(event.senderFrame.url) ? window : null;
@@ -71,17 +74,17 @@ async function pickProjectFolder() {
 ipcMain.handle('desktop:pick-folder', event => desktopWindow(event) ? pickProjectFolder() : null);
 // Screenshots of the live project preview, for element comments, repros and the agent's preview tools.
 ipcMain.handle('desktop:preview-capture', async (event, id, rect) => {
-  const guest = desktopWindow(event) && Number.isInteger(id) ? webContents.fromId(id) : null;
+  const guest = desktopWindow(event) && !remoteRuntime() && Number.isInteger(id) ? webContents.fromId(id) : null;
   if (!isProjectPreviewGuest(guest, event.sender)) throw new Error('That is not a live preview.');
   const clip = rect && ['x', 'y', 'width', 'height'].every(key => Number.isFinite(rect[key]) && rect[key] >= 0 && rect[key] <= 20000) && rect.width >= 1 && rect.height >= 1
     ? { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) } : undefined;
   return (await guest.capturePage(clip)).toDataURL();
 });
 // Window capture for the composer. Convoke's own windows are left out of the list.
-ipcMain.handle('desktop:capture-sources', event => desktopWindow(event)
+ipcMain.handle('desktop:capture-sources', event => desktopWindow(event) && !remoteRuntime()
   ? listCaptureSources({ ownWindowIds: BrowserWindow.getAllWindows().map(item => item.getMediaSourceId()) }) : []);
 ipcMain.handle('desktop:capture-source', (event, id) => {
-  if (!desktopWindow(event)) throw new Error('Unavailable.');
+  if (!desktopWindow(event) || remoteRuntime()) throw new Error('Unavailable.');
   return captureSource(id);
 });
 // Prompt links (convoke://prompt?...) open a prefilled draft. They are never sent automatically.
@@ -159,13 +162,15 @@ async function openWindow() {
     icon: fileURLToPath(new URL('../public/icons/convoke.png', import.meta.url)),
     webPreferences: {
       preload: fileURLToPath(new URL('./preload.cjs', import.meta.url)),
-      nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: true,
+      nodeIntegration: false, contextIsolation: true, sandbox: true, webviewTag: !remoteRuntime(),
+      // The preload leaves out window capture, the live preview and the teammate browser for a remote host.
+      additionalArguments: remoteRuntime() ? ['--convoke-remote-runtime'] : [],
     },
   });
   if (process.platform !== 'darwin') window.setMenuBarVisibility(false);
   installProjectPreview(window.webContents, baseUrl);
   installTeammateBrowser(window.webContents, baseUrl);
-  registerTeammateBrowserIpc(baseUrl);
+  registerTeammateBrowserIpc(baseUrl, { allowSender: event => Boolean(desktopWindow(event)) && !remoteRuntime() });
   const publishMaximized = () => { if (window && !window.isDestroyed()) window.webContents.send('desktop:maximized', window.isMaximized()); };
   window.on('maximize', publishMaximized);
   window.on('unmaximize', publishMaximized);
