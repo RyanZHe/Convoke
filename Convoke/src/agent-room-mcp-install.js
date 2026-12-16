@@ -1,6 +1,7 @@
 // One-click local MCP config installer for desktop AI apps on this computer:
 // - Dot (ChatGPT app / Codex): ~/.codex/config.toml -> [mcp_servers.convoke_dot]
 // - Duet (Claude Desktop): claude_desktop_config.json -> mcpServers.convoke_duet
+//   (on Windows, whichever copy the installed Claude build reads; see claudeWindowsConfigCandidates)
 //
 // Each app gets one workspace-wide local MCP entry so adding the app to new Spaces never
 // requires editing config files or restarting the desktop app again.
@@ -16,13 +17,52 @@ const SERVER_KEYS = Object.freeze({ dot: 'convoke_dot', duet: 'convoke_duet' });
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 
+const CLAUDE_CONFIG_FILE = 'claude_desktop_config.json';
+
+function mtime(file) {
+  try { return fs.statSync(file).mtimeMs; } catch { return -1; }
+}
+
+// Every place Claude Desktop for Windows has kept its config, newest layout first:
+// - %LOCALAPPDATA%\Claude-Data\claude_<id>\ (current builds move their data here and leave a
+//   ".user-data-left" marker in the old folder; the old file is then ignored)
+// - the Microsoft Store package's redirected copy of %APPDATA%\Claude, when one exists
+// - %APPDATA%\Claude (classic installs)
+function claudeWindowsConfigCandidates(env, home) {
+  const localAppData = env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+  const roaming = path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude', CLAUDE_CONFIG_FILE);
+  const listDirs = (root, pattern) => {
+    try {
+      return fs.readdirSync(root, { withFileTypes: true })
+        .filter(entry => entry.isDirectory() && pattern.test(entry.name))
+        .map(entry => path.join(root, entry.name));
+    } catch { return []; }
+  };
+  const newest = dirs => dirs
+    .map(dir => ({ dir, time: Math.max(mtime(path.join(dir, CLAUDE_CONFIG_FILE)), mtime(dir)) }))
+    .sort((a, b) => b.time - a.time)
+    .map(item => path.join(item.dir, CLAUDE_CONFIG_FILE));
+  const dataDirs = newest(listDirs(path.join(localAppData, 'Claude-Data'), /^claude(?:_|$)/i));
+  const packaged = listDirs(path.join(localAppData, 'Packages'), /^Claude_/i)
+    .map(dir => path.join(dir, 'LocalCache', 'Roaming', 'Claude', CLAUDE_CONFIG_FILE))
+    .filter(file => fs.existsSync(file));
+  return [...dataDirs, ...packaged, roaming];
+}
+
+// Config files Claude Desktop no longer reads. Entries left there are cleaned up on install and
+// removal so stale credentials do not linger.
+export function legacyConfigPathsForApp(app, env = process.env, platform = process.platform, home = os.homedir()) {
+  if (app !== 'duet' || platform !== 'win32') return [];
+  if (typeof env.CONVOKE_CLAUDE_DESKTOP_CONFIG === 'string' && env.CONVOKE_CLAUDE_DESKTOP_CONFIG.trim()) return [];
+  const [active, ...rest] = claudeWindowsConfigCandidates(env, home);
+  return rest.filter(file => file !== active && fs.existsSync(file));
+}
+
 export function claudeDesktopConfigPath(env = process.env, platform = process.platform, home = os.homedir()) {
   if (typeof env.CONVOKE_CLAUDE_DESKTOP_CONFIG === 'string' && env.CONVOKE_CLAUDE_DESKTOP_CONFIG.trim()) {
     return path.resolve(env.CONVOKE_CLAUDE_DESKTOP_CONFIG.trim());
   }
-  if (platform === 'win32') {
-    return path.join(env.APPDATA || path.join(home, 'AppData', 'Roaming'), 'Claude', 'claude_desktop_config.json');
-  }
+  if (platform === 'win32') return claudeWindowsConfigCandidates(env, home)[0];
   if (platform === 'darwin') {
     return path.join(home, 'Library', 'Application Support', 'Claude', 'claude_desktop_config.json');
   }
@@ -203,6 +243,9 @@ export function installLocalRoomMcp(data, {
     const key = SERVER_KEYS[app];
     if (app === 'duet') writeClaudeMcpServer(file, key, server);
     else writeCodexMcpServer(file, key, server);
+    for (const legacy of legacyConfigPathsForApp(app, env, platform, home)) {
+      try { removeClaudeMcpServer(legacy, key); } catch {}
+    }
     data.localRoomMcp[app] = { tokenSha256: sha256(token), installedAt: iso };
     installed.push({ app, key, configPath: file });
   }
@@ -221,7 +264,10 @@ export function uninstallLocalRoomMcp(data, {
     if (!MCP_INSTALL_APPS.includes(app)) continue;
     const file = configPathForApp(app, env, platform, home);
     const key = SERVER_KEYS[app];
-    const changed = app === 'duet' ? removeClaudeMcpServer(file, key) : removeCodexMcpServer(file, key);
+    let changed = app === 'duet' ? removeClaudeMcpServer(file, key) : removeCodexMcpServer(file, key);
+    for (const legacy of legacyConfigPathsForApp(app, env, platform, home)) {
+      try { changed = removeClaudeMcpServer(legacy, key) || changed; } catch {}
+    }
     if (data?.localRoomMcp?.[app]) {
       delete data.localRoomMcp[app];
       if (!Object.keys(data.localRoomMcp).length) delete data.localRoomMcp;

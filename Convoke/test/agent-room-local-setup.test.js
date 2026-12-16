@@ -15,10 +15,70 @@ import {
   claudeDesktopConfigPath,
   codexConfigPath,
   installLocalRoomMcp,
+  legacyConfigPathsForApp,
   publicLocalRoomMcp,
   stripTomlMcpServer,
   uninstallLocalRoomMcp,
 } from '../src/agent-room-mcp-install.js';
+import { installNetworkMcp, networkMcpInstalled, uninstallNetworkMcp } from '../src/agent-network-mcp-install.js';
+
+test('Duet setup on Windows writes the config file the installed Claude build reads', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'convoke-claude-paths-'));
+  try {
+    const env = { LOCALAPPDATA: path.join(dir, 'Local'), APPDATA: path.join(dir, 'Roaming') };
+    const roaming = path.join(env.APPDATA, 'Claude', 'claude_desktop_config.json');
+    assert.equal(claudeDesktopConfigPath(env, 'win32', dir), roaming, 'classic installs keep using %APPDATA%\\Claude');
+    assert.deepEqual(legacyConfigPathsForApp('duet', env, 'win32', dir), []);
+
+    // Microsoft Store builds with a redirected copy read that copy.
+    const packaged = path.join(env.LOCALAPPDATA, 'Packages', 'Claude_abc123', 'LocalCache', 'Roaming', 'Claude', 'claude_desktop_config.json');
+    fs.mkdirSync(path.dirname(packaged), { recursive: true });
+    fs.writeFileSync(packaged, '{}');
+    assert.equal(claudeDesktopConfigPath(env, 'win32', dir), packaged);
+
+    // Current builds move their data to %LOCALAPPDATA%\Claude-Data\claude_<id>.
+    const dataDir = path.join(env.LOCALAPPDATA, 'Claude-Data', 'claude_abc123');
+    fs.mkdirSync(dataDir, { recursive: true });
+    const current = path.join(dataDir, 'claude_desktop_config.json');
+    fs.writeFileSync(current, JSON.stringify({ preferences: { keep: true } }));
+    fs.mkdirSync(path.dirname(roaming), { recursive: true });
+    const agentId = 'ag_00000000-0000-4000-8000-000000000001';
+    fs.writeFileSync(roaming, JSON.stringify({ mcpServers: { other: { command: 'x' } } }));
+    assert.equal(claudeDesktopConfigPath(env, 'win32', dir), current);
+    assert.deepEqual(legacyConfigPathsForApp('duet', env, 'win32', dir).sort(), [packaged, roaming].sort());
+    assert.deepEqual(legacyConfigPathsForApp('dot', env, 'win32', dir), []);
+    assert.deepEqual(legacyConfigPathsForApp('duet', { ...env, CONVOKE_CLAUDE_DESKTOP_CONFIG: current }, 'win32', dir), []);
+
+    // An entry left in the old file is moved: written to the current file, removed from the old one.
+    const legacyKey = installNetworkMcp({ app: 'duet', agentId, token: 'cvk_net_old', networkFile: 'n.json', launch: { command: 'node', args: [], env: {} }, env: { CONVOKE_CLAUDE_DESKTOP_CONFIG: roaming } }).key;
+    assert.ok(JSON.parse(fs.readFileSync(roaming, 'utf8')).mcpServers[legacyKey]);
+    const installed = installNetworkMcp({ app: 'duet', agentId, token: 'cvk_net_new', networkFile: 'n.json', launch: { command: 'node', args: [], env: {} }, env, platform: 'win32', home: dir });
+    assert.equal(installed.configPath, current);
+    const currentJson = JSON.parse(fs.readFileSync(current, 'utf8'));
+    assert.equal(currentJson.mcpServers[legacyKey].env.CONVOKE_NETWORK_TOKEN, 'cvk_net_new');
+    assert.deepEqual(currentJson.preferences, { keep: true }, "Claude's own settings are kept");
+    const roamingJson = JSON.parse(fs.readFileSync(roaming, 'utf8'));
+    assert.equal(roamingJson.mcpServers[legacyKey], undefined, 'the stale credential is removed from the old file');
+    assert.ok(roamingJson.mcpServers.other, 'unrelated servers stay');
+    assert.equal(networkMcpInstalled('duet', { agentId, env, platform: 'win32', home: dir }).installed, true);
+
+    // Removal cleans every location.
+    fs.writeFileSync(roaming, JSON.stringify({ mcpServers: { [legacyKey]: { command: 'node' } } }));
+    assert.equal(uninstallNetworkMcp({ app: 'duet', agentId, env, platform: 'win32', home: dir }).removed, true);
+    assert.equal(JSON.parse(fs.readFileSync(current, 'utf8')).mcpServers[legacyKey], undefined);
+    assert.equal(JSON.parse(fs.readFileSync(roaming, 'utf8')).mcpServers[legacyKey], undefined);
+
+    // The Agent Room entry follows the same rule.
+    fs.writeFileSync(roaming, JSON.stringify({ mcpServers: { convoke_duet: { command: 'node' } } }));
+    const data = {};
+    installLocalRoomMcp(data, { apps: ['duet'], roomFile: path.join(dir, 'room.json'), launch: { command: 'node', args: [], env: {} }, env, platform: 'win32', home: dir });
+    assert.ok(JSON.parse(fs.readFileSync(current, 'utf8')).mcpServers.convoke_duet);
+    assert.equal(JSON.parse(fs.readFileSync(roaming, 'utf8')).mcpServers.convoke_duet, undefined);
+    assert.equal(publicLocalRoomMcp(data, { env, platform: 'win32', home: dir }).duet.installed, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 function startBridge(env) {
   const child = spawn(process.execPath, [bridgeScriptPath()], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });

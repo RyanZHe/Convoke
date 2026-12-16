@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { bridgeLaunch, bridgeScriptPath, removeLauncher, writeLauncher } from './agent-room.js';
-import { configPathForApp, formatTomlMcpServer, stripTomlMcpServer } from './agent-room-mcp-install.js';
+import { configPathForApp, formatTomlMcpServer, legacyConfigPathsForApp, stripTomlMcpServer } from './agent-room-mcp-install.js';
 import { isValidPrefixedId } from './agent-network-contract.js';
 
 export const MCP_NETWORK_APPS = Object.freeze(['dot', 'duet']);
@@ -135,13 +135,19 @@ export function installNetworkMcp({
   const file = configPathForApp(app, env, platform, home);
   if (app === 'duet') writeClaudeNetworkServer(file, key, server);
   else writeCodexNetworkServer(file, key, server);
+  for (const legacy of legacyConfigPathsForApp(app, env, platform, home)) {
+    try { removeClaudeNetworkServer(legacy, key); } catch {}
+  }
   return { app, key, configPath: file, installed: true };
 }
 
 export function uninstallNetworkMcp({ app, agentId, env = process.env, platform = process.platform, home = os.homedir() } = {}) {
   const key = networkServerKey(app, agentId);
   const file = configPathForApp(app, env, platform, home);
-  const changed = app === 'duet' ? removeClaudeNetworkServer(file, key) : removeCodexNetworkServer(file, key);
+  let changed = app === 'duet' ? removeClaudeNetworkServer(file, key) : removeCodexNetworkServer(file, key);
+  for (const legacy of legacyConfigPathsForApp(app, env, platform, home)) {
+    try { changed = removeClaudeNetworkServer(legacy, key) || changed; } catch {}
+  }
   return { app, key, configPath: file, removed: changed };
 }
 
