@@ -7,7 +7,7 @@ import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import {
   NETWORK_AGENT_PRESETS, NETWORK_SECTIONS, agentConnectionState, chainStopText, agentInitials, connectedNote, connectionCheckSummary,
-  deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
+  chatDeliveryLabel, chatTime, defaultComposerRecipient, mergeThreadMessages, deliveryStateLabel, recommendedConnect, uniqueAgentName, visibleNetworkAgents, formatNetworkTranscript, networkAgentPresence,
   networkAttentionCount, networkProviderLabel, networkWakeLabel, parseAgentNetworkHash,
   relativeContactTime, setupTransportOptions, suggestedNetworkAgents, threadPreview, threadTitle,
 } from '../public/agent-network.js';
@@ -135,6 +135,46 @@ test('Agent Network UI helpers cover legacy suggestions, threads, and transcript
   assert.match(transcript, /Owner -> Duet \(reply to msg_1\) \[Processed \(processed\)\]/);
 });
 
+test('Agent Network chat view helpers use plain delivery words, short times, and safe paging', () => {
+  assert.equal(chatDeliveryLabel('QUEUED'), 'Waiting');
+  assert.equal(chatDeliveryLabel('CLAIMED'), 'Being read');
+  assert.equal(chatDeliveryLabel('PROCESSED', 'processed'), 'Read');
+  assert.equal(chatDeliveryLabel('PROCESSED', 'no_reply'), 'Read · no reply needed');
+  assert.equal(chatDeliveryLabel('DEFERRED', 'deferred'), 'Will retry later');
+  assert.equal(chatDeliveryLabel('BLOCKED'), 'Blocked');
+  assert.equal(chatDeliveryLabel('CANCELED'), 'Canceled');
+  assert.equal(chatDeliveryLabel(undefined), '', 'messages without a delivery show no status');
+
+  const now = new Date(2026, 11, 15, 16, 30).getTime();
+  const today = new Date(2026, 11, 15, 9, 5);
+  assert.equal(chatTime(today.toISOString(), now), today.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  const earlier = chatTime(new Date(2026, 11, 3, 9, 5).toISOString(), now);
+  assert.notEqual(earlier, today.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }));
+  assert.match(earlier, /3/, 'older messages include the date');
+  assert.doesNotMatch(earlier, /2026/, 'the year is left out for this year');
+  assert.match(chatTime(new Date(2025, 5, 1, 9, 5).toISOString(), now), /2025/);
+  assert.equal(chatTime(null, now), '');
+  assert.equal(chatTime('not a date', now), '');
+
+  const msg = id => ({ message_id: id });
+  const latest = { items: [msg('m3'), msg('m4')], has_more: true, next_cursor: '3' };
+  assert.deepEqual(mergeThreadMessages(null, latest).items.map(item => item.message_id), ['m3', 'm4']);
+  const loaded = { items: [msg('m1'), msg('m2'), msg('m3'), msg('m4')], hasMore: false };
+  const refreshed = { items: [msg('m4'), msg('m5')], has_more: true };
+  const merged = mergeThreadMessages(loaded, refreshed);
+  assert.deepEqual(merged.items.map(item => item.message_id), ['m1', 'm2', 'm3', 'm4', 'm5'], 'earlier pages stay after a refresh');
+  assert.equal(merged.earlier, loaded);
+  const gap = mergeThreadMessages(loaded, { items: [msg('m9'), msg('m10')], has_more: true });
+  assert.deepEqual(gap.items.map(item => item.message_id), ['m9', 'm10'], 'a gap drops the earlier pages instead of hiding messages');
+  assert.equal(gap.earlier, null);
+
+  const thread = { participants: [{ id: 'ag_dot', name: 'Dot' }, { id: 'ag_duet', name: 'Duet' }] };
+  assert.equal(defaultComposerRecipient(thread, []), 'ag_dot');
+  assert.equal(defaultComposerRecipient(thread, [{ recipient_id: 'ag_dot' }, { recipient_id: 'ag_duet' }]), 'ag_duet', 'defaults to whoever is expected to act next');
+  assert.equal(defaultComposerRecipient(thread, [{ recipient_id: 'ag_gone' }]), 'ag_dot');
+  assert.equal(defaultComposerRecipient({}, []), '');
+});
+
 test('Agent Network page, navigation, module script, and CSS are wired into the app', async () => {
   const root = new URL('..', import.meta.url);
   const html = fs.readFileSync(new URL('public/index.html', root), 'utf8');
@@ -151,6 +191,7 @@ test('Agent Network page, navigation, module script, and CSS are wired into the 
   assert.match(app, /Boolean\(parseAgentNetworkHash\(\)\)/);
   assert.match(server, /allowedAssets\.set\('\/agent-network\.js'/);
   assert.match(css, /\.network-messages-layout/);
+  assert.match(css, /\.network-chat-composer/);
   assert.match(css, /\.network-agent-card/);
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-ui-'));

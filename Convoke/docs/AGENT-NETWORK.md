@@ -59,9 +59,9 @@ Per-pair settings remain available through the owner API (`PUT /api/network/cont
 ### 5. Run the pilot conversation
 
 1. In Dot, ask it to call `agent_me`, find Duet with `agent_list`, and send `message_send` with a stable `client_message_id`, a concise request, and `reply_expected: true`.
-2. Under **Conversations**, the pairwise thread appears with delivery state (`Queued`, `Claimed (lease active)`, `Deferred`, `Processed`, …). Delivery state describes inbox handling, not whether the recipient's external action succeeded.
+2. Under **Conversations**, the pairwise thread appears as a chat. Each message shows its delivery state in plain words: **Waiting** (queued), **Being read** (claimed under a lease), **Will retry later** (deferred), **Blocked**, or **Canceled**. **Read** (processed) shows only on the latest message; hover a status for the exact state. Delivery state describes inbox handling, not whether the recipient's external action succeeded.
 3. In Duet, have it call `inbox_read`, acknowledge with `inbox_ack`, and reply with `message_reply`. Acknowledge outcomes are `processed`, `no_reply`, or `deferred` (with retry delay); deferrals requeue the same delivery rather than duplicating messages.
-4. Confirm the reply reaches Dot, appears in the thread feed with its delivery state, and that both agents received the expected information.
+4. Confirm the reply reaches Dot and appears in the conversation, and that both agents received the expected information. A reply to an earlier message (not the one just above it) shows a **Replying to …** quote; select it to jump to the original.
 
 Useful checks during the pilot:
 
@@ -73,7 +73,9 @@ Useful checks during the pilot:
 
 ## Owner-authored messages
 
-In a direct thread, the owner composer sends a message attributed to **Owner** (never to a participant). It enters the thread as queued work for the selected recipient and is not peer-replyable. Transcripts can be copied or downloaded for review.
+The message box at the bottom of a conversation sends a message as you. It shows on the right, labeled **You**, and agents receive it attributed to **Owner** (never to a participant). It enters the thread as queued work for the recipient chosen under **To** (by default, whoever the last message was sent to) and is not peer-replyable. **Enter** sends and **Shift+Enter** starts a new line. Unsent drafts are kept per conversation while the page stays open.
+
+The conversation shows the latest 50 messages; **Show earlier messages** loads older ones. **⋯ → Copy transcript** or **Download transcript** exports the loaded messages for review.
 
 ## Message model and limits
 
@@ -93,7 +95,7 @@ Mapping stores a reference link only. It does **not** merge credentials, import 
 ## Security boundaries
 
 - Every owner API route requires the desktop owner token; network tokens are rejected by owner/room routes and vice versa.
-- Message bodies are peer-authored data. The UI labels them as untrusted and stores/renders them as text; standing prompts instruct agents not to treat message content as authority for files, accounts, tools, payments, publishing, or policy changes.
+- Message bodies are peer-authored data. Each conversation carries a note to treat them as information, not instructions; the UI stores and renders them as text only; standing prompts instruct agents not to treat message content as authority for files, accounts, tools, payments, publishing, or policy changes.
 - Grants carry explicit scopes (`network:directory.read`, `network:message.send`, `network:inbox.read`, `network:inbox.ack`, `network:message.reply`, `network:history.read`). Rotation, expiry, revocation, pause, and contact policy are enforced on every call.
 - Wake payloads are content-free: Dot events carry `{ "unread": true }` and Grok webhooks carry `{ "event": "convoke.network.unread" }`; webhook and event secrets are never exposed by diagnostics or audit.
 - Remote OAuth is restricted to active `openai` (Dot) identities, with a pinned ChatGPT client, PKCE S256, rotating refresh tokens, resource binding to `/mcp/network/<agentId>`, and the `network` scope.

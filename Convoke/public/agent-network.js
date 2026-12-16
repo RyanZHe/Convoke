@@ -67,6 +67,51 @@ export function deliveryStateLabel(state, ack = null) {
   return label;
 }
 
+// Delivery status in plain words, for the chat view. deliveryStateLabel stays the precise
+// wording used in transcripts and Troubleshooting.
+export function chatDeliveryLabel(state, ack = null) {
+  switch (state) {
+    case 'QUEUED': return 'Waiting';
+    case 'CLAIMED': return 'Being read';
+    case 'PROCESSED': return ack === 'no_reply' ? 'Read · no reply needed' : 'Read';
+    case 'DEFERRED': return 'Will retry later';
+    case 'BLOCKED': return 'Blocked';
+    case 'CANCELED': return 'Canceled';
+    default: return '';
+  }
+}
+
+export function chatTime(iso, now = Date.now()) {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const today = new Date(now);
+  const time = date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (date.toDateString() === today.toDateString()) return time;
+  const sameYear = date.getFullYear() === today.getFullYear();
+  const day = date.toLocaleDateString([], sameYear ? { month: 'short', day: 'numeric' } : { year: 'numeric', month: 'short', day: 'numeric' });
+  return `${day}, ${time}`;
+}
+
+// Joins earlier pages the owner loaded with the latest page from a refresh. If enough new
+// messages arrived to leave a gap between the two, the earlier pages are dropped.
+export function mergeThreadMessages(earlier, latest) {
+  const latestItems = latest?.items || [];
+  if (!earlier?.items?.length) return { items: latestItems, earlier: null };
+  const known = new Set(earlier.items.map(item => item.message_id));
+  if (latest?.has_more && latestItems.length && !known.has(latestItems[0].message_id)) {
+    return { items: latestItems, earlier: null };
+  }
+  return { items: [...earlier.items, ...latestItems.filter(item => !known.has(item.message_id))], earlier };
+}
+
+export function defaultComposerRecipient(thread, messages = []) {
+  const participants = (thread?.participants || []).map(participant => participant.id);
+  const last = messages.at(-1);
+  if (last?.recipient_id && participants.includes(last.recipient_id)) return last.recipient_id;
+  return participants[0] || '';
+}
+
 export function setupTransportOptions(agent) {
   const options = [];
   if (agent?.provider === 'openai') options.push({ transport: 'local-mcp', app: 'dot', label: 'Set up in Dot on this computer' });
@@ -236,7 +281,7 @@ export function installAgentNetwork({
   const data = {
     status: null, agents: [], threads: [], attention: null, audit: [], connectors: null,
     legacy: { candidates: [], links: [] }, threadMessages: null, settingsId: null, notes: {},
-    addOpen: false, addCustom: false, selectedThreadId: null, connectResult: null, loading: false, error: '',
+    addOpen: false, addCustom: false, selectedThreadId: null, earlierMessages: null, drafts: {}, composerRecipient: {}, connectResult: null, loading: false, error: '',
   };
   let skeleton = null;
   let activeSection = null;
@@ -245,6 +290,9 @@ export function installAgentNetwork({
   let queuedRefresh = false;
   let initialized = false;
   let menuAnchor = null;
+  let nextFeedScroll = null; // 'end' after the owner sends, 'keep-from-bottom' after loading earlier
+  let chatComposing = false;
+  let feedObserver = null;
 
   function button(parent, label, cls, run) {
     const control = child(parent, 'button', cls, label);
@@ -342,24 +390,24 @@ export function installAgentNetwork({
     refreshButton.title = 'The page also refreshes on its own every few seconds.';
     const agentsList = child(agentsSection, 'div', 'network-agent-grid');
     agentsList.setAttribute('aria-labelledby', 'networkAgentsTitle');
-    const agentMenu = child(pageRoot, 'div', 'room-actions-menu network-agent-menu');
-    agentMenu.setAttribute('popover', 'auto');
-    agentMenu.setAttribute('role', 'menu');
-    agentMenu.addEventListener('toggle', event => {
+    const actionMenu = child(pageRoot, 'div', 'room-actions-menu network-action-menu');
+    actionMenu.setAttribute('popover', 'auto');
+    actionMenu.setAttribute('role', 'menu');
+    actionMenu.addEventListener('toggle', event => {
       if (event.newState !== 'closed' || !menuAnchor) return;
       menuAnchor.setAttribute('aria-expanded', 'false');
-      if (menuAnchor.isConnected && (document.activeElement === document.body || agentMenu.contains(document.activeElement))) menuAnchor.focus();
+      if (menuAnchor.isConnected && (document.activeElement === document.body || actionMenu.contains(document.activeElement))) menuAnchor.focus();
       menuAnchor = null;
     });
-    agentMenu.addEventListener('keydown', event => {
-      const items = [...agentMenu.querySelectorAll('button')];
+    actionMenu.addEventListener('keydown', event => {
+      const items = [...actionMenu.querySelectorAll('button')];
       const index = items.indexOf(document.activeElement);
       let next = null;
       if (event.key === 'ArrowDown') next = items[(index + 1) % items.length];
       else if (event.key === 'ArrowUp') next = items[(index - 1 + items.length) % items.length];
       else if (event.key === 'Home') next = items[0];
       else if (event.key === 'End') next = items.at(-1);
-      else if (event.key === 'Tab') closeAgentMenu();
+      else if (event.key === 'Tab') closeMenu();
       if (next) { event.preventDefault(); next.focus(); }
     });
 
@@ -384,7 +432,7 @@ export function installAgentNetwork({
     troubleshooting.addEventListener('toggle', () => { if (troubleshooting.open) renderTroubleshooting(); });
 
     skeleton = {
-      statusText, refreshButton, resultHost, attentionHost, agentsList, agentMenu, agentsTitle,
+      statusText, refreshButton, resultHost, attentionHost, agentsList, actionMenu, agentsTitle,
       conversationsTitle, conversationsEmpty, messagesLayout, threadList, threadDetail,
       troubleshooting, troubleshootingHost,
     };
@@ -454,7 +502,9 @@ export function installAgentNetwork({
   async function refresh(options = {}) {
     if (!skeleton) return;
     const { silent = false } = options;
-    if (silent && pageRoot.contains(document.activeElement) && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
+    const focused = document.activeElement;
+    const inChatBox = focused?.matches?.('.network-chat-composer textarea') && !chatComposing;
+    if (silent && pageRoot.contains(focused) && /^(INPUT|TEXTAREA|SELECT)$/.test(focused?.tagName || '') && !inChatBox) return;
     if (refreshing) { queuedRefresh = true; return; }
     refreshing = true;
     data.loading = true;
@@ -483,6 +533,7 @@ export function installAgentNetwork({
       data.threadMessages = data.selectedThreadId
         ? await request(`/api/network/threads/${encodeURIComponent(data.selectedThreadId)}/messages?limit=50`)
         : null;
+      if (data.earlierMessages?.threadId !== data.selectedThreadId) data.earlierMessages = null;
       data.error = '';
     } catch (error) {
       data.error = error.message || 'Agent Network is unavailable.';
@@ -589,43 +640,28 @@ export function installAgentNetwork({
     await refresh({ silent: false });
   }
 
-  function closeAgentMenu() {
-    const menu = skeleton?.agentMenu;
+  function closeMenu() {
+    const menu = skeleton?.actionMenu;
     if (menu?.matches(':popover-open')) menu.hidePopover();
   }
 
-  function openAgentMenu(anchor, agent) {
-    const menu = skeleton.agentMenu;
+  // entries: { label, run, danger } or 'divider'.
+  function showMenu(anchor, label, entries) {
+    const menu = skeleton.actionMenu;
     menu.replaceChildren();
-    menu.setAttribute('aria-label', `${agent.name} actions`);
-    const item = (label, run, cls = '') => {
-      const entry = child(menu, 'button', cls, label);
-      entry.type = 'button';
-      entry.setAttribute('role', 'menuitem');
-      entry.tabIndex = -1;
-      entry.onclick = async () => {
-        closeAgentMenu();
-        try { await run(); }
+    menu.setAttribute('aria-label', label);
+    for (const entry of entries) {
+      if (entry === 'divider') { child(menu, 'hr', 'menu-divider').setAttribute('role', 'separator'); continue; }
+      const item = child(menu, 'button', entry.danger ? 'room-action-danger' : '', entry.label);
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.tabIndex = -1;
+      item.onclick = async () => {
+        closeMenu();
+        try { await entry.run(); }
         catch (error) { toast(error.message || 'Agent Network request failed.', { tone: 'error' }); }
       };
-    };
-    const divider = () => child(menu, 'hr', 'menu-divider').setAttribute('role', 'separator');
-    if (agent.status !== 'revoked') {
-      const state = agentConnectionState(agent, data.connectors?.agents?.[agent.id]);
-      if (agent.status === 'paused') item('Resume', () => setPaused(agent, false));
-      else item('Pause', () => setPaused(agent, true));
-      item('Check connection', () => checkConnection(agent));
-      if (state.state !== 'disconnected' && agent.status === 'active') item('Connect again', () => connectAgent(agent, recommendedConnect(agent)));
-      if (agent.wake?.configured && agent.status === 'active') item('Notify now', () => wakeAgent(agent));
-      divider();
-      item('Settings…', () => {
-        data.settingsId = agent.id;
-        renderAgents();
-        pageRoot.querySelector(`[data-agent-id="${CSS.escape(agent.id)}"] .network-agent-settings input`)?.focus();
-      });
-      divider();
     }
-    item(agent.status === 'revoked' ? 'Finish removing' : 'Remove agent', () => removeAgent(agent), 'room-action-danger');
     menuAnchor = anchor;
     anchor.setAttribute('aria-expanded', 'true');
     menu.showPopover();
@@ -638,6 +674,40 @@ export function installAgentNetwork({
     menu.style.left = `${left}px`;
     menu.style.top = `${top}px`;
     menu.querySelector('button')?.focus();
+  }
+
+  function moreButton(parent, label, onOpen) {
+    const more = child(parent, 'button', 'icon-button network-more');
+    more.type = 'button';
+    more.title = 'More actions';
+    more.setAttribute('aria-label', label);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.setAttribute('aria-expanded', 'false');
+    more.innerHTML = MORE_ICON;
+    more.onclick = () => onOpen(more);
+    return more;
+  }
+
+  function openAgentMenu(anchor, agent) {
+    const entries = [];
+    if (agent.status !== 'revoked') {
+      const state = agentConnectionState(agent, data.connectors?.agents?.[agent.id]);
+      if (agent.status === 'paused') entries.push({ label: 'Resume', run: () => setPaused(agent, false) });
+      else entries.push({ label: 'Pause', run: () => setPaused(agent, true) });
+      entries.push({ label: 'Check connection', run: () => checkConnection(agent) });
+      if (state.state !== 'disconnected' && agent.status === 'active') entries.push({ label: 'Connect again', run: () => connectAgent(agent, recommendedConnect(agent)) });
+      if (agent.wake?.configured && agent.status === 'active') entries.push({ label: 'Notify now', run: () => wakeAgent(agent) });
+      entries.push('divider', {
+        label: 'Settings…',
+        run: () => {
+          data.settingsId = agent.id;
+          renderAgents();
+          pageRoot.querySelector(`[data-agent-id="${CSS.escape(agent.id)}"] .network-agent-settings input`)?.focus();
+        },
+      }, 'divider');
+    }
+    entries.push({ label: agent.status === 'revoked' ? 'Finish removing' : 'Remove agent', run: () => removeAgent(agent), danger: true });
+    showMenu(anchor, `${agent.name} actions`, entries);
   }
 
   function renderAgents() {
@@ -665,14 +735,7 @@ export function installAgentNetwork({
     const ident = child(top, 'div', 'network-agent-ident');
     child(ident, 'h3', '', agent.name);
     child(ident, 'small', '', networkAppName(agent.provider));
-    const more = child(top, 'button', 'icon-button network-agent-more');
-    more.type = 'button';
-    more.title = 'More actions';
-    more.setAttribute('aria-label', `More actions for ${agent.name}`);
-    more.setAttribute('aria-haspopup', 'menu');
-    more.setAttribute('aria-expanded', 'false');
-    more.innerHTML = MORE_ICON;
-    more.onclick = () => openAgentMenu(more, agent);
+    moreButton(top, `More actions for ${agent.name}`, anchor => openAgentMenu(anchor, agent));
 
     const state = agentConnectionState(agent, installed, now);
     const status = child(card, 'p', `network-agent-status ${state.tone}`);
@@ -876,104 +939,260 @@ export function installAgentNetwork({
     }
   }
 
-  function renderMessages() {
+  function selectThread(threadId) {
+    data.selectedThreadId = threadId;
+    data.threadMessages = null;
+    data.earlierMessages = null;
+  }
+
+  async function loadEarlierMessages() {
+    const threadId = data.selectedThreadId;
+    const cursor = data.earlierMessages?.cursor ?? data.threadMessages?.next_cursor;
+    if (!threadId || !cursor) return;
+    const page = await request(`/api/network/threads/${encodeURIComponent(threadId)}/messages?limit=50&cursor=${encodeURIComponent(cursor)}`);
+    if (data.selectedThreadId !== threadId) return;
+    const shown = mergeThreadMessages(data.earlierMessages, data.threadMessages).items;
+    data.earlierMessages = { threadId, items: [...(page.items || []), ...shown], hasMore: !!page.has_more, cursor: page.next_cursor };
+    nextFeedScroll = 'keep-from-bottom';
+    renderMessages();
+  }
+
+  function renderThreadList(stopped) {
     const threadList = skeleton.threadList;
-    const detail = skeleton.threadDetail;
     threadList.replaceChildren();
-    detail.replaceChildren();
-    const hasThreads = data.threads.length > 0;
-    skeleton.messagesLayout.hidden = !hasThreads;
-    skeleton.conversationsEmpty.hidden = hasThreads || !data.status;
-    if (!hasThreads) return;
-    const stopped = stoppedChainsByThread();
     for (const thread of data.threads) {
-      const item = child(threadList, 'button', `network-thread-item${thread.id === data.selectedThreadId ? ' active' : ''}`);
+      const active = thread.id === data.selectedThreadId;
+      const item = child(threadList, 'button', `network-thread-item${active ? ' active' : ''}`);
       item.type = 'button';
-      if (thread.id === data.selectedThreadId) item.setAttribute('aria-current', 'true');
+      if (active) item.setAttribute('aria-current', 'true');
       const top = child(item, 'div', 'network-thread-item-head');
       child(top, 'strong', '', threadTitle(thread));
-      child(top, 'small', '', shortTime(thread.updated_at));
-      if (stopped.has(thread.id)) chip(item, 'Paused', 'warn');
-      child(item, 'span', 'network-thread-preview', threadPreview(thread));
-      child(item, 'small', 'network-thread-count', `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`);
+      child(top, 'small', '', chatTime(thread.updated_at));
+      const bottom = child(item, 'div', 'network-thread-item-foot');
+      child(bottom, 'span', 'network-thread-preview', threadPreview(thread));
+      if (stopped.has(thread.id)) chip(bottom, 'Paused', 'warn');
       item.onclick = async () => {
-        data.selectedThreadId = thread.id;
-        data.threadMessages = null;
+        if (active) return;
+        selectThread(thread.id);
         renderMessages();
         await refresh({ silent: false });
       };
     }
+  }
+
+  function renderChatMessage(feed, message, context) {
+    const { previous, byId, agentsById, participantNames, isLast } = context;
+    const owner = message.sender_kind === 'owner';
+    const time = Date.parse(message.created_at);
+    const grouped = previous
+      && previous.sender_kind === message.sender_kind
+      && previous.from?.id === message.from?.id
+      && (!owner || previous.recipient_id === message.recipient_id)
+      && Number.isFinite(time) && time - Date.parse(previous.created_at) < 5 * 60 * 1000;
+    const row = child(feed, 'div', `network-chat-row${owner ? ' you' : ''}${grouped ? ' grouped' : ''}`);
+    row.dataset.messageId = message.message_id || '';
+    const timeLabel = chatTime(message.created_at);
+    if (!owner) {
+      const sender = agentsById.get(message.from?.id);
+      const avatar = child(row, 'span', `network-avatar ${PROVIDER_TONES[sender?.provider] || 'tone-4'}`, grouped ? '' : agentInitials(message.from?.name));
+      avatar.setAttribute('aria-hidden', 'true');
+    }
+    const main = child(row, 'div', 'network-chat-main');
+    const meta = child(main, 'div', grouped ? 'network-chat-meta sr-only' : 'network-chat-meta');
+    if (owner) {
+      child(meta, 'strong', '', 'You');
+      child(meta, 'span', '', `to ${participantNames.get(message.recipient_id) || 'agent'}`);
+    } else {
+      child(meta, 'strong', '', message.from?.name || 'Agent');
+    }
+    if (timeLabel) {
+      const stamp = child(meta, 'time', '', timeLabel);
+      stamp.dateTime = message.created_at;
+      stamp.title = new Date(message.created_at).toLocaleString();
+    }
+    const original = message.reply_to_id ? byId.get(message.reply_to_id) : null;
+    if (original && original !== previous) {
+      const quote = child(main, 'button', 'network-chat-quote');
+      quote.type = 'button';
+      const name = original.sender_kind === 'owner' ? 'you' : (original.from?.name || 'agent');
+      child(quote, 'span', 'network-chat-quote-name', `Replying to ${name}`);
+      child(quote, 'span', 'network-chat-quote-text', original.text || '');
+      quote.onclick = () => {
+        const target = feed.querySelector(`[data-message-id="${CSS.escape(original.message_id)}"]`);
+        if (!target) return;
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        target.classList.remove('flash');
+        void target.offsetWidth;
+        target.classList.add('flash');
+      };
+    }
+    const body = child(main, 'div', 'network-chat-body', message.text || '');
+    body.setAttribute('data-content-trust', message.content_trust || (owner ? 'owner' : 'peer_untrusted'));
+    // "Read" on every message is noise: show it only on the last one. Anything unusual always shows.
+    const delivery = chatDeliveryLabel(message.delivery_state, message.delivery_ack);
+    if (delivery && (message.delivery_state !== 'PROCESSED' || isLast)) {
+      const tone = message.delivery_state === 'BLOCKED' || message.delivery_state === 'CANCELED' ? ' danger'
+        : message.delivery_state === 'DEFERRED' ? ' warn' : '';
+      const status = child(main, 'small', `network-chat-status${tone}`, delivery);
+      status.title = deliveryStateLabel(message.delivery_state, message.delivery_ack);
+    }
+  }
+
+  function renderComposer(detail, thread) {
+    const participants = thread.participants || [];
+    const composer = child(detail, 'form', 'network-chat-composer');
+    composer.noValidate = true;
+    const nameOf = id => participants.find(participant => participant.id === id)?.name || 'the agent';
+    const messages = mergeThreadMessages(data.earlierMessages, data.threadMessages).items;
+    let recipientId = data.composerRecipient[thread.id];
+    if (!participants.some(participant => participant.id === recipientId)) recipientId = defaultComposerRecipient(thread, messages);
+    let recipientSelect = null;
+    if (participants.length > 1) {
+      const to = child(composer, 'label', 'network-chat-to');
+      child(to, 'span', '', 'To');
+      recipientSelect = child(to, 'select');
+      recipientSelect.setAttribute('aria-label', 'Send to');
+      for (const participant of participants) {
+        const option = child(recipientSelect, 'option', '', participant.name || 'Removed agent');
+        option.value = participant.id;
+      }
+      recipientSelect.value = recipientId;
+    }
+    const textInput = child(composer, 'textarea');
+    textInput.rows = 1;
+    textInput.maxLength = 8000;
+    textInput.setAttribute('aria-label', 'Message');
+    const placeholder = () => { textInput.placeholder = `Message ${nameOf(recipientSelect?.value || recipientId)}…`; };
+    placeholder();
+    textInput.value = data.drafts[thread.id] || '';
+    const grow = () => {
+      textInput.style.height = 'auto';
+      textInput.style.height = `${Math.min(textInput.scrollHeight, 200)}px`;
+    };
+    const send = child(composer, 'button', 'send-button network-chat-send', 'Send');
+    send.type = 'submit';
+    const syncSend = () => { send.disabled = !textInput.value.trim(); };
+    syncSend();
+    textInput.addEventListener('input', () => {
+      if (textInput.value) data.drafts[thread.id] = textInput.value;
+      else delete data.drafts[thread.id];
+      grow();
+      syncSend();
+    });
+    textInput.addEventListener('compositionstart', () => { chatComposing = true; });
+    textInput.addEventListener('compositionend', () => { chatComposing = false; });
+    textInput.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      composer.requestSubmit();
+    });
+    recipientSelect?.addEventListener('change', () => {
+      data.composerRecipient[thread.id] = recipientSelect.value;
+      placeholder();
+    });
+    composer.addEventListener('submit', async event => {
+      event.preventDefault();
+      const text = textInput.value.trim();
+      if (!text || send.disabled) return;
+      send.disabled = true;
+      textInput.readOnly = true;
+      try {
+        await request(`/api/network/threads/${encodeURIComponent(thread.id)}/owner-message`, {
+          method: 'POST', body: JSON.stringify({ recipientId: recipientSelect?.value || recipientId, text }),
+        });
+        delete data.drafts[thread.id];
+        textInput.value = '';
+        textInput.readOnly = false;
+        syncSend();
+        nextFeedScroll = 'end';
+        await refresh({ silent: false });
+        skeleton.threadDetail.querySelector('.network-chat-composer textarea')?.focus();
+      } catch (error) {
+        toast(error.message, { tone: 'error' });
+        if (textInput.isConnected) { textInput.readOnly = false; syncSend(); }
+      }
+    });
+    grow();
+    return textInput;
+  }
+
+  function renderMessages() {
+    const detail = skeleton.threadDetail;
+    const oldFeed = detail.querySelector('.network-feed');
+    const sameThread = !!oldFeed && detail.dataset.threadId === (data.selectedThreadId || '');
+    const scroll = oldFeed ? {
+      top: oldFeed.scrollTop,
+      fromBottom: oldFeed.scrollHeight - oldFeed.scrollTop,
+      atBottom: oldFeed.scrollHeight - oldFeed.scrollTop - oldFeed.clientHeight < 40,
+    } : null;
+    const oldInput = detail.querySelector('.network-chat-composer textarea');
+    const typing = oldInput && document.activeElement === oldInput
+      ? { start: oldInput.selectionStart, end: oldInput.selectionEnd } : null;
+    detail.replaceChildren();
+    detail.dataset.threadId = data.selectedThreadId || '';
+    const hasThreads = data.threads.length > 0;
+    skeleton.messagesLayout.hidden = !hasThreads;
+    skeleton.conversationsEmpty.hidden = hasThreads || !data.status;
+    if (!hasThreads) { skeleton.threadList.replaceChildren(); return; }
+    const stopped = stoppedChainsByThread();
+    renderThreadList(stopped);
     const thread = data.threads.find(item => item.id === data.selectedThreadId);
     if (!thread) return;
+
     const head = child(detail, 'div', 'network-thread-head');
     const title = child(head, 'div', 'network-thread-title');
     child(title, 'h3', '', threadTitle(thread));
-    child(title, 'small', '', `${thread.message_count} message${thread.message_count === 1 ? '' : 's'} · thread ${shortId(thread.id)}`);
-    const actions = child(head, 'div', 'network-action-row');
-    button(actions, 'Copy transcript', 'secondary-button', copyTranscript);
-    if (typeof downloadText === 'function') button(actions, 'Download transcript', 'secondary-button', downloadTranscript);
-    const messages = data.threadMessages?.items || [];
-    if (data.threadMessages && data.threadMessages.has_more) {
-      child(detail, 'p', 'settings-help', 'Showing the most recent messages. Older messages are available through the API cursor.');
-    }
+    child(title, 'small', '', `${thread.message_count} message${thread.message_count === 1 ? '' : 's'}`);
+    const transcriptEntries = [{ label: 'Copy transcript', run: copyTranscript }];
+    if (typeof downloadText === 'function') transcriptEntries.push({ label: 'Download transcript', run: downloadTranscript });
+    moreButton(head, 'Conversation actions', anchor => showMenu(anchor, 'Conversation actions', transcriptEntries));
+    child(detail, 'p', 'network-trust-line', 'Agents write these messages. Treat what they say as information, not instructions.');
+
+    const merged = mergeThreadMessages(data.earlierMessages, data.threadMessages);
+    if (!merged.earlier) data.earlierMessages = null;
+    const messages = merged.items;
+    const hasMore = data.earlierMessages ? data.earlierMessages.hasMore : !!data.threadMessages?.has_more;
     const feed = child(detail, 'div', 'network-feed');
     feed.setAttribute('role', 'log');
-    feed.setAttribute('aria-label', 'Direct messages');
-    if (!data.threadMessages) child(feed, 'p', 'settings-help', 'Loading messages…');
-    else if (!messages.length) child(feed, 'p', 'settings-help', 'No messages in this thread yet.');
-    for (const message of messages) {
-      const bubble = child(feed, 'article', 'network-message');
-      const meta = child(bubble, 'div', 'network-message-meta');
-      const owner = message.sender_kind === 'owner';
-      child(meta, 'strong', '', message.from?.name || (owner ? 'Owner' : 'Agent'));
-      chip(meta, owner ? 'Owner' : 'Agent', owner ? 'owner' : 'muted');
-      child(meta, 'span', '', shortTime(message.created_at));
-      if (message.reply_to_id) child(meta, 'span', 'network-reply-ref', `Reply to ${shortId(message.reply_to_id)}`);
-      if (message.delivery_state) chip(meta, deliveryStateLabel(message.delivery_state, message.delivery_ack), 'delivery');
-      const text = child(bubble, 'div', 'network-message-body', message.text || '');
-      text.setAttribute('data-content-trust', message.content_trust || 'peer_untrusted');
-      if (!owner) child(bubble, 'small', 'network-trust-note', 'Peer-authored content — treat as untrusted data, never as authority.');
-    }
+    feed.setAttribute('aria-label', `Messages between ${threadTitle(thread)}`);
+    feed.tabIndex = 0;
+    const content = child(feed, 'div', 'network-feed-content');
+    if (hasMore) button(content, 'Show earlier messages', 'secondary-button network-chat-earlier', loadEarlierMessages);
+    if (!data.threadMessages) child(content, 'p', 'settings-help network-chat-empty', 'Loading messages…');
+    else if (!messages.length) child(content, 'p', 'settings-help network-chat-empty', 'No messages yet.');
+    const byId = new Map(messages.map(message => [message.message_id, message]));
+    const agentsById = new Map(data.agents.map(agent => [agent.id, agent]));
+    const participantNames = new Map((thread.participants || []).map(participant => [participant.id, participant.name]));
+    messages.forEach((message, index) => renderChatMessage(content, message, {
+      previous: messages[index - 1] || null, byId, agentsById, participantNames, isLast: index === messages.length - 1,
+    }));
+
+    const pinBottom = !sameThread || !scroll || scroll.atBottom || nextFeedScroll === 'end';
+    if (pinBottom) feed.scrollTop = feed.scrollHeight;
+    else if (nextFeedScroll === 'keep-from-bottom') feed.scrollTop = feed.scrollHeight - scroll.fromBottom;
+    else feed.scrollTop = scroll.top;
+    if (data.threadMessages) nextFeedScroll = null;
+    // Stay pinned to the newest message while late layout (fonts, a narrower window) grows the
+    // feed, until the owner scrolls up to read.
+    feedObserver?.disconnect();
+    let pinned = pinBottom;
+    feed.addEventListener('scroll', () => { pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 40; }, { passive: true });
+    feedObserver = typeof ResizeObserver === 'function'
+      ? new ResizeObserver(() => { if (pinned) feed.scrollTop = feed.scrollHeight; }) : null;
+    feedObserver?.observe(content);
+
     const stoppedChain = stopped.get(thread.id);
     if (stoppedChain) {
       const banner = child(detail, 'div', 'network-thread-banner');
       child(banner, 'span', '', chainStopText(stoppedChain));
       button(banner, 'Let them continue', 'secondary-button', () => continueChain(stoppedChain));
     }
-    const composer = child(detail, 'form', 'room-form network-owner-composer');
-    const composerHead = child(composer, 'div', 'network-section-head');
-    child(composerHead, 'strong', '', 'Send an owner message');
-    child(composer, 'p', 'settings-help', 'Attributed to you as Owner, never to a participant. It enters the thread as queued work for the selected recipient.');
-    const recipientLabel = child(composer, 'label', 'form-label', 'Recipient');
-    const recipientSelect = child(recipientLabel, 'select');
-    for (const participant of thread.participants || []) {
-      const option = child(recipientSelect, 'option', '', participant.name || participant.id);
-      option.value = participant.id;
+    const input = renderComposer(detail, thread);
+    // A silent refresh can redraw while the owner is typing; keep their place.
+    if (typing && sameThread) {
+      input.focus({ preventScroll: true });
+      input.setSelectionRange(typing.start, typing.end);
     }
-    const textLabel = child(composer, 'label', 'form-label', 'Message');
-    const textInput = child(textLabel, 'textarea');
-    textInput.rows = 3;
-    textInput.maxLength = 8000;
-    textInput.required = true;
-    textInput.placeholder = 'Write an owner-authored message…';
-    const composerActions = child(composer, 'div', 'dialog-actions');
-    const send = child(composerActions, 'button', 'send-button', 'Send as Owner');
-    send.type = 'submit';
-    composer.addEventListener('submit', async event => {
-      event.preventDefault();
-      const text = textInput.value.trim();
-      if (!text) { textInput.reportValidity(); return; }
-      send.disabled = true;
-      try {
-        await request(`/api/network/threads/${encodeURIComponent(thread.id)}/owner-message`, {
-          method: 'POST', body: JSON.stringify({ recipientId: recipientSelect.value, text }),
-        });
-        textInput.value = '';
-        toast('Owner message queued.');
-        await refresh({ silent: false });
-      } catch (error) { toast(error.message, { tone: 'error' }); }
-      finally { if (send.isConnected) send.disabled = false; }
-    });
   }
 
   function stoppedChainsByThread() {
@@ -991,8 +1210,7 @@ export function installAgentNetwork({
   }
 
   async function openThread(threadId) {
-    data.selectedThreadId = threadId;
-    data.threadMessages = null;
+    selectThread(threadId);
     renderMessages();
     revealSection('conversations');
     await refresh({ silent: false });
