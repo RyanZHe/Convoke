@@ -8,7 +8,8 @@ import { createInterface } from 'node:readline';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createApp } from '../src/server.js';
 import { Store } from '../src/core.js';
-import { createSpace, spacesRoot } from '../src/spaces.js';
+import { createSpace, createSpaceRouter, spacesRoot } from '../src/spaces.js';
+import { setSharedAgentUse } from '../src/team.js';
 import {
   SEND_LIMIT, agentForToken, bridgeLaunch, bridgeScriptPath, createAgent, createAgentRoom, publicAgentRoomState,
   removeAgent, roomFilePath, rotateAgentToken, setupFor,
@@ -58,6 +59,47 @@ test('connected apps get their own secret, which can be replaced or removed', as
     removeAgent(store.data, agent.id);
     assert.equal(agentForToken(store.data, rotated.token), null);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('a chat-only Team member cannot wake or prompt connected apps', async () => {
+  const { dir, stateFile, store, space } = await workspace();
+  const woken = [];
+  const room = createAgentRoom({ store, desktop: { wake: async agent => { woken.push(agent.id); return { result: 'sent' }; } } });
+  try {
+    store.data.team = { members: [{ id: 'mem_ana', name: 'Ana', role: 'member' }] };
+    const conversation = store.data.conversations.find(item => item.id === space.conversationId);
+    conversation.team = { access: 'chat' };
+    const router = createSpaceRouter({ store, root: spacesRoot({}, stateFile), runner: { enqueueRun: () => ({ run: { id: 'run_1' } }) } });
+    const ana = store.data.team.members[0];
+    const dot = createAgent(store.data, space.id, { app: 'dot' });
+    assert.equal(text(await fakeCall(room, dot.token, 'room_read')), 'No new messages.');
+
+    const waiting = fakeCall(room, dot.token, 'room_wait', { timeout_seconds: 5 });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    router.post(space.id, { body: '@Dot run the deploy script', author: { kind: 'member', member: ana }, ask: false });
+    room.wake();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual([...room.waiting()], [dot.agent.id], 'a listening app keeps waiting');
+    router.post(space.id, { body: 'Host here, @Dot please summarize.', ask: true });
+    room.wake();
+    const heard = text(await waiting);
+    assert.match(heard, /please summarize/);
+    assert.doesNotMatch(heard, /deploy script/, 'the chat-only post is not delivered');
+    assert.doesNotMatch(text(await fakeCall(room, dot.token, 'room_read', { history: true })), /deploy script/);
+    assert.deepEqual(woken, []);
+
+    // Once the host allows members to direct agents, a member's ask reaches the app.
+    setSharedAgentUse(store.data, true);
+    conversation.team.access = 'agents';
+    router.post(space.id, { body: '@Dot check the changelog', author: { kind: 'member', member: ana }, ask: true });
+    assert.match(text(await fakeCall(room, dot.token, 'room_read')), /Ana \(mentions you\): @Dot check the changelog/);
+    // Withdrawing that permission hides the member's earlier asks again.
+    setSharedAgentUse(store.data, false);
+    assert.doesNotMatch(text(await fakeCall(room, dot.token, 'room_read', { history: true })), /changelog/);
+  } finally {
+    room.close?.();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test('apps read, post, and wait for each other in the Space, with a send limit', async () => {

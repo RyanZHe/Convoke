@@ -385,7 +385,8 @@ export function createSpaceRouter({ store, root, runner, onEvent = () => {}, onS
     const message = addMessage(store.data, room.id, 'you', text, 'message', {
       teamNote: true,
       spaceId: space.id,
-      ...(member ? { member: { id: member.id, name: member.name } } : {}),
+      // agentRequest records that the host let this member direct agents when it was posted.
+      ...(member ? { member: { id: member.id, name: member.name, ...(ask ? { agentRequest: true } : {}) } } : {}),
     });
     const chainId = `chn_${randomUUID().replace(/-/g, '').slice(0, 12)}`;
     if (chains.size >= 500) chains.delete(chains.keys().next().value);

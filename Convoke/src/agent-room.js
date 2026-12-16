@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { addMessage } from './core.js';
 import { findSpace } from './spaces.js';
 import { findTeammate } from './teammates.js';
+import { sharedAgentUse } from './team.js';
 import { createRoomWake, publicWake, wakeMessages } from './agent-room-wake.js';
 import { desktopWake, roomMarker } from './agent-room-windows.js';
 import { workspaceAppForToken } from './agent-room-mcp-install.js';
@@ -216,7 +217,18 @@ function messageAuthor(data, message) {
   return message.runtimeName || 'Agent';
 }
 
-const roomMessages = (data, space) => (data.messages || []).filter(item => item.conversationId === space.conversationId && ['message', 'info'].includes(item.kind));
+// Connected apps run with the host's accounts and tools. A Team member's post reaches them only
+// when the member was allowed to direct agents when posting and still is: chat-only posts must
+// not wake, prompt or steer them.
+function memberMayDirect(data, space, message) {
+  if (!message.member) return true;
+  if (message.member.agentRequest !== true || !sharedAgentUse(data)) return false;
+  const room = (data.conversations || []).find(item => item.id === space.conversationId);
+  return room?.team?.access === 'agents';
+}
+
+const roomMessages = (data, space) => (data.messages || []).filter(item => item.conversationId === space.conversationId
+  && ['message', 'info'].includes(item.kind) && memberMayDirect(data, space, item));
 
 function unread(data, agent, space) {
   const messages = roomMessages(data, space);
