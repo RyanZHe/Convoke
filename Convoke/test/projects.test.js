@@ -196,6 +196,28 @@ test('folders that are too broad or hold credentials cannot be attached', () => 
   assert.throws(() => validateProject({ path: os.homedir() }), /whole home folder/);
 });
 
+test('Convoke’s own data, agent CLI sign-ins and installed programs cannot be attached', () => {
+  const env = { SystemRoot: 'C:\\WINDOWS', APPDATA: 'C:\\Users\\Ada\\AppData\\Roaming', ProgramFiles: 'C:\\Program Files', CONVOKE_HOME: 'D:\\convoke-data' };
+  const windows = folder => projectPathProblem(folder, { home: 'C:\\Users\\Ada', platform: 'win32', env });
+  assert.match(windows('C:\\Users\\Ada\\.convoke'), /Convoke’s own data/);
+  assert.match(windows('C:\\Users\\Ada\\AppData\\Roaming\\Convoke\\plugins'), /Convoke’s own data/);
+  assert.match(windows('D:\\convoke-data'), /Convoke’s own data/);
+  assert.match(windows('C:\\Users\\Ada\\AppData\\Roaming'), /credentials|Convoke’s own data/, 'a folder containing them is refused');
+  assert.match(windows('C:\\Users\\Ada\\AppData\\Roaming\\GitHub CLI'), /%APPDATA%\\GitHub CLI/);
+  assert.match(windows('C:\\Users\\Ada\\.claude'), /~\/\.claude/);
+  assert.match(windows('C:\\Users\\Ada\\.codex\\sessions'), /~\/\.codex/);
+  assert.match(windows('C:\\Program Files\\Git'), /operating system/);
+  assert.equal(windows('C:\\Users\\Ada\\AppData\\Roaming\\Code\\User'), null);
+  assert.equal(windows('C:\\Users\\Ada\\code\\convoke'), null, 'a project named like Convoke is fine');
+  const mac = folder => projectPathProblem(folder, { home: '/Users/ada', platform: 'darwin', env: {} });
+  assert.match(mac('/Users/ada/Library/Application Support/Convoke'), /Convoke’s own data/);
+  assert.match(mac('/Users/ada/.gemini'), /credentials/);
+  const linux = folder => projectPathProblem(folder, { home: '/home/ada', platform: 'linux', env: { XDG_DATA_HOME: '/data/ada' } });
+  assert.match(linux('/home/ada/.config/Convoke'), /Convoke’s own data/);
+  assert.match(linux('/data/ada/convoke/backups'), /Convoke’s own data/);
+  assert.equal(linux('/data/ada/projects'), null);
+});
+
 test('runner works in the project folder, reports activity live, and never deletes the folder', async () => {
   const project = fs.realpathSync.native(await mkdtemp(path.join(os.tmpdir(), 'convoke-project-run-')));
   const fixtures = await mkdtemp(path.join(os.tmpdir(), 'convoke-project-cli-'));

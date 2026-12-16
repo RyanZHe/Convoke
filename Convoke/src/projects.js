@@ -24,12 +24,33 @@ export async function approveProjectAction(onApproval, title, detail) {
 const CREDENTIAL_FOLDERS = Object.freeze([
   '.ssh', '.gnupg', '.aws', '.azure', '.kube', '.docker', '.password-store',
   '.config/gcloud', '.config/gh', 'Library/Keychains',
+  // Agent CLIs keep their sign-ins and the hooks they run here.
+  '.claude', '.codex', '.gemini',
 ]);
+// Windows keeps the same kinds of stores under %APPDATA%.
+const WINDOWS_APPDATA_CREDENTIALS = Object.freeze(['GitHub CLI', 'gcloud', 'gnupg']);
+
+// Convoke's own data: its state (with channel tokens), the headless runtime's token, plugins and
+// background bundles. An agent that could change these could give itself more access.
+function convokeFolders(home, platform, env) {
+  const paths = platform === 'win32' ? path.win32 : path.posix;
+  const folders = [];
+  if (env.CONVOKE_HOME?.trim()) folders.push(env.CONVOKE_HOME.trim());
+  if (home) folders.push(paths.join(home, '.convoke'));
+  if (platform === 'win32') { if (env.APPDATA) folders.push(paths.join(env.APPDATA, 'Convoke')); }
+  else if (platform === 'darwin') { if (home) folders.push(paths.join(home, 'Library', 'Application Support', 'Convoke')); }
+  else {
+    if (env.XDG_DATA_HOME?.trim()) folders.push(paths.join(env.XDG_DATA_HOME.trim(), 'convoke'));
+    const config = env.XDG_CONFIG_HOME?.trim() || (home && paths.join(home, '.config'));
+    if (config) folders.push(paths.join(config, 'Convoke'));
+  }
+  return folders.filter(folder => paths.isAbsolute(folder));
+}
 const POSIX_SYSTEM_FOLDERS = Object.freeze(['/bin', '/boot', '/dev', '/etc', '/proc', '/sbin', '/sys', '/System', '/private/etc', '/usr/bin', '/usr/sbin']);
 
 function systemFolders(platform, env) {
   if (platform !== 'win32') return POSIX_SYSTEM_FOLDERS;
-  return [env.SystemRoot || env.windir || 'C:\\Windows'];
+  return [env.SystemRoot || env.windir || 'C:\\Windows', env.ProgramFiles, env['ProgramFiles(x86)']].filter(Boolean);
 }
 
 // Decides whether an existing folder may be attached to a conversation.
@@ -58,6 +79,18 @@ export function projectPathProblem(folder, { home, platform = process.platform, 
         return `That folder holds or contains private keys or credentials (~/${name}). Choose a project folder outside it.`;
       }
     }
+  }
+  if (platform === 'win32' && env.APPDATA) {
+    for (const name of WINDOWS_APPDATA_CREDENTIALS) {
+      const credentials = fold(paths.join(env.APPDATA, name));
+      if (within(target, credentials) || within(credentials, target)) {
+        return `That folder holds or contains private keys or credentials (%APPDATA%\\${name}). Choose a project folder outside it.`;
+      }
+    }
+  }
+  for (const own of convokeFolders(home, platform, env)) {
+    const folder = fold(own);
+    if (within(target, folder) || within(folder, target)) return 'That folder holds Convoke’s own data and access tokens. Choose a project folder outside it.';
   }
   for (const system of systemFolders(platform, env)) {
     const systemFolder = fold(system);
