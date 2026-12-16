@@ -60,7 +60,8 @@ test('a folder the user chose is never overridden by repository filing', () => {
 test('repository names come from the origin remote, else the work tree, else nothing', async () => {
   const fake = responses => async (file, args) => {
     assert.equal(file, 'git');
-    const key = args.slice(2).join(' ');
+    assert.deepEqual(args.slice(0, 2), ['-c', 'core.fsmonitor=false']);
+    const key = args.slice(args.indexOf('-C') + 2).join(' ');
     if (!(key in responses)) throw new Error('not a repo');
     return { stdout: responses[key] + '\n', stderr: '' };
   };

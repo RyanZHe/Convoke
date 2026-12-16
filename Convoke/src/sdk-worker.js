@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { canEditProject, needsProjectApproval } from './projects.js';
+import { canEditProject, isGitMetadataPath, needsProjectApproval } from './projects.js';
+import fs from 'node:fs';
 import { claudeTurnUsage } from './usage-snapshots.js';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
@@ -14,12 +15,29 @@ import { PREVIEW_MCP_SERVER, PREVIEW_MCP_TOOL_IDS, PREVIEW_TOOL_TIMEOUT_MS, PREV
 const privateValues = new Set();
 let quotaRequest = false;
 
+// Whether a file the agent wants to write is in the project's Git metadata, also through a link.
+function writesGitMetadata(cwd, file) {
+  if (typeof file !== 'string' || !file) return true;
+  const root = path.resolve(cwd || '.');
+  const target = path.resolve(root, file);
+  const candidates = [path.relative(root, target)];
+  try {
+    let existing = target;
+    const rest = [];
+    while (!fs.existsSync(existing) && path.dirname(existing) !== existing) { rest.unshift(path.basename(existing)); existing = path.dirname(existing); }
+    candidates.push(path.relative(fs.realpathSync.native(root), path.join(fs.realpathSync.native(existing), ...rest)));
+  } catch { /* the lexical check still applies */ }
+  return candidates.some(isGitMetadataPath);
+}
+
 // SDKs run in a separate process so environment, credentials and cancellation stay isolated.
 export function claudeSdkOptions(packet, env = process.env, requestApproval) {
   const edit = canEditProject(packet.project);
   const ask = needsProjectApproval(packet.project) ? (packet.project.access === 'ask' ? ['Bash', 'Edit', 'Write'] : ['Bash']) : [];
   const web = packet.runtime.webSearch ? ['WebSearch', 'WebFetch'] : [];
   const tools = packet.project ? ['Read', 'Glob', 'Grep', ...(edit ? ['Edit', 'Write', 'Bash'] : []), ...web] : web;
+  // In Auto, edits run without asking, except in Git metadata: canUseTool sees each one.
+  const screened = packet.project?.access === 'auto' ? ['Edit', 'Write'] : [];
   const cleanEnv = { ...env }; delete cleanEnv.CLAUDECODE;
   const executablePath = packet.runtime.executablePath;
   const subagents = typeof packet.subagents?.url === 'string' && /^http:\/\/(127\.0\.0\.1|\[::1\]|localhost):\d+\/mcp\/subagents\/[a-f0-9]+$/.test(packet.subagents.url) ? packet.subagents : null;
@@ -44,9 +62,14 @@ export function claudeSdkOptions(packet, env = process.env, requestApproval) {
     ...(packet.runtime.effort ? { effort: packet.runtime.effort } : {}),
     ...(packet.sessionId ? { resume: packet.sessionId } : {}),
     persistSession: Boolean(packet.persistent), includePartialMessages: true,
-    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : []), ...(featureMcp ? FEATURE_MCP_TOOL_IDS : []), ...(previewMcp ? PREVIEW_MCP_TOOL_IDS : []), ...workspaceTools],
+    tools, allowedTools: [...tools.filter(tool => !ask.includes(tool) && !screened.includes(tool)), ...(subagents ? [SUBAGENT_TOOL_ID] : []), ...(todoMcp ? TODO_MCP_TOOL_IDS : []), ...(featureMcp ? FEATURE_MCP_TOOL_IDS : []), ...(previewMcp ? PREVIEW_MCP_TOOL_IDS : []), ...workspaceTools],
     ...(ask.length ? { settings: { permissions: { ask, blockWritesOutsideWorkingDirectories: true } } } : {}),
     canUseTool: async (tool, input) => {
+      if (screened.includes(tool)) {
+        return writesGitMetadata(packet.cwd, input?.file_path)
+          ? { behavior: 'deny', message: 'Files in .git cannot be edited without approval. Run a command instead, which asks the user first.' }
+          : { behavior: 'allow', updatedInput: input };
+      }
       if (ask.includes(tool)) {
         const command = tool === 'Bash';
         const detail = command ? input.command : JSON.stringify(input, null, 2);

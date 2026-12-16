@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { approveProjectAction } from './projects.js';
+import { approveProjectAction, isGitMetadataPath } from './projects.js';
 
 function tool(name, description, fields, required = Object.keys(fields)) {
   const properties = Object.fromEntries(Object.entries(fields).map(([key, description]) => [key, { type: 'string', description }]));
@@ -46,6 +46,8 @@ function fileOperation() {
   const resolved = fs.existsSync(file) ? fs.realpathSync(file) : path.join(fs.realpathSync(path.dirname(file)), path.basename(file));
   const relative = path.relative(root, resolved);
   if (relative.split(path.sep)[0] === '..' || path.isAbsolute(relative)) throw Error('Path is outside the project.');
+  // The same check as isGitMetadataPath, after links are resolved. This helper runs on its own.
+  if (operation === 'project_edit' && relative.split(path.sep).some(part => /^(?:\.git|git~\d+)$/i.test(part.replace(/[. ]+$/, '')))) throw Error('Git metadata cannot be edited.');
   if (operation === 'project_read') {
     if (fs.statSync(file).isDirectory()) console.log(fs.readdirSync(file).join('\n'));
     else if (fs.statSync(file).size <= 4 * 1024 * 1024) process.stdout.write(fs.readFileSync(file));
@@ -65,6 +67,7 @@ export async function runProjectTool({ tool: name, arguments: args }, options, r
   const spec = projectTools.find(spec => spec.name === name);
   if (!spec || !spec.inputSchema.required.every(key => typeof args?.[key] === 'string')) return reply('Invalid project tool request.', false);
   const edit = name === 'project_edit', shell = name === 'project_command';
+  if (edit && isGitMetadataPath(args.path)) return reply('Files in .git cannot be edited with project_edit. Use project_command, which asks the user first.', false);
   if ((edit && options.project.access === 'ask') || shell) {
     const allowed = await approveProjectAction(options.onApproval, shell ? 'Run command' : 'Edit file', shell ? args.command : JSON.stringify(args, null, 2));
     if (!allowed) return reply('User denied this action.', false);

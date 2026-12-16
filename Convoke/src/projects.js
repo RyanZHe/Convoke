@@ -13,6 +13,12 @@ export function needsProjectApproval(project) {
   return ['ask', 'auto'].includes(project?.access);
 }
 
+// Git metadata (.git, or its Windows short name GIT~1) holds config and hooks that Git runs, also when
+// Convoke itself reads a project's changes. Agents change it only through a command the user approves.
+export function isGitMetadataPath(name) {
+  return String(name).split(/[\\/]+/).some(part => /^(?:\.git|git~\d+)$/i.test(part.replace(/[. ]+$/, '')));
+}
+
 export async function approveProjectAction(onApproval, title, detail) {
   const decision = await onApproval?.({ kind: 'tool', title, detail, options: [
     { optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' },

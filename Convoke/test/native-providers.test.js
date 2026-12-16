@@ -243,6 +243,13 @@ test('interactive project permissions gate Codex commands and edits before execu
   assert.equal(cards.length, 3);
   assert.equal(calls.length, 2);
   assert.ok(calls.every(({ method, params }) => method === 'command/exec' && params.sandboxPolicy.writableRoots[0] === cwd));
+  // Git metadata is never edited without approval, however the path is spelled.
+  for (const name of ['.git/config', '.GIT/hooks/pre-commit', 'sub/../.git/config', 'GIT~1\\config', '.git./config', 'vendor/lib/.git/config']) {
+    const result = await run('approve-all', { tool: 'project_edit', arguments: { path: name, before: '', after: '[core]\n\tfsmonitor = evil' } });
+    assert.equal(result.success, false, name);
+  }
+  assert.equal(calls.length, 2);
+  assert.ok((await run('auto', { tool: 'project_edit', arguments: { path: '.github/workflows/ci.yml', before: 'a', after: 'b' } })).success, '.github is not Git metadata');
 });
 
 test('Claude asks through the SDK before gated actions and only grants the submitted input', async () => {
@@ -253,7 +260,14 @@ test('Claude asks through the SDK before gated actions and only grants the submi
     const ask = options.settings?.permissions.ask || [];
     assert.deepEqual(ask, mode === 'ask' ? ['Bash', 'Edit', 'Write'] : mode === 'auto' ? ['Bash'] : []);
     assert.ok(ask.every(name => !options.allowedTools.includes(name)));
-    assert.equal(options.allowedTools.includes('Edit'), ['auto', 'approve-all'].includes(mode));
+    assert.equal(options.allowedTools.includes('Edit'), mode === 'approve-all', 'Auto screens each edit for Git metadata');
+    if (mode === 'auto') {
+      const allowed = { file_path: path.join(packet.cwd, 'src', 'app.js') };
+      assert.deepEqual(await options.canUseTool('Edit', allowed), { behavior: 'allow', updatedInput: allowed });
+      for (const file_path of [path.join(packet.cwd, '.git', 'config'), '.GIT/hooks/pre-commit', 'GIT~1/config', '']) {
+        assert.equal((await options.canUseTool('Write', { file_path })).behavior, 'deny', file_path);
+      }
+    }
     assert.equal((await options.canUseTool('Bash', input)).behavior, 'deny');
     approved = true;
     if (ask.includes('Bash')) assert.deepEqual(await options.canUseTool('Bash', input), { behavior: 'allow', updatedInput: input });

@@ -84,10 +84,14 @@ export async function cloneGitProject({
 }
 
 const REPO_NAME_TIMEOUT_MS = 5000;
+// Convoke runs these reads by itself, for example after each agent turn. A repository's own config
+// must not start a filesystem monitor program for them. Filters and other config still apply: an
+// agent cannot change .git without approval (see codex-project-tools.js and project-file-tools.js).
+const READ_ONLY_GIT = Object.freeze(['-c', 'core.fsmonitor=false']);
 
 async function gitOutput(execFileImpl, folder, args) {
   try {
-    const { stdout } = await execFileImpl('git', ['-C', folder, ...args], { windowsHide: true, timeout: REPO_NAME_TIMEOUT_MS, maxBuffer: 64 * 1024 });
+    const { stdout } = await execFileImpl('git', [...READ_ONLY_GIT, '-C', folder, ...args], { windowsHide: true, timeout: REPO_NAME_TIMEOUT_MS, maxBuffer: 64 * 1024 });
     return String(stdout || '').trim() || null;
   } catch { return null; }
 }
@@ -114,7 +118,7 @@ const MAX_UNTRACKED_PREVIEW_BYTES = 64 * 1024;
 const MAX_UNTRACKED_PREVIEW_FILES = 50;
 
 async function gitRaw(execFileImpl, folder, args, maxBuffer = 4 * MAX_DIFF_BYTES) {
-  const { stdout } = await execFileImpl('git', ['-C', folder, ...args], { windowsHide: true, timeout: DIFF_TIMEOUT_MS, maxBuffer, encoding: 'utf8' });
+  const { stdout } = await execFileImpl('git', [...READ_ONLY_GIT, '-C', folder, ...args], { windowsHide: true, timeout: DIFF_TIMEOUT_MS, maxBuffer, encoding: 'utf8' });
   return String(stdout || '');
 }
 
