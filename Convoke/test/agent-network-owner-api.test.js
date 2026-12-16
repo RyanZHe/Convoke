@@ -86,7 +86,7 @@ test('owner API manages network identities, contacts, threads, attention, and au
     assert.deepEqual(pair.data.grant.scopes, ['network:directory.read']);
     knownTokens.push(pair.data.token);
     const limitedList = await tool(pair.data.token, 'agent_list');
-    assert.equal(limitedList.contacts.length, 0);
+    assert.equal(limitedList.contacts.length, 2, 'new agents can reach every other agent');
     const limitedSend = await mcp(pair.data.token, {
       jsonrpc: '2.0', id: 2, method: 'tools/call',
       params: { name: 'message_send', arguments: { to: dot.agent.id, text: 'not allowed', client_message_id: 'limited-1' } },
@@ -149,8 +149,8 @@ test('owner API manages network identities, contacts, threads, attention, and au
     assert.equal((await api(`/api/network/contacts/${dot.agent.id}/${duet.agent.id}`, 'PUT', { sendAllowed: 'yes' })).status, 400);
     const contacts = await api('/api/network/contacts');
     assert.equal(contacts.status, 200);
-    assert.equal(contacts.data.contacts.length, 2);
-    assert.equal(contacts.data.contacts.find(item => item.from === dot.agent.id).send_allowed, true);
+    assert.equal(contacts.data.contacts.length, 6, 'all three agents are connected both ways');
+    assert.equal(contacts.data.contacts.find(item => item.from === dot.agent.id && item.to === duet.agent.id).send_allowed, true);
 
     const sent = await tool(dotToken, 'message_send', {
       to: duet.agent.id, text: 'Hello owner API', client_message_id: 'owner-api-1', reply_expected: true,
@@ -228,7 +228,7 @@ test('owner API manages network identities, contacts, threads, attention, and au
     const audit = await api('/api/network/audit?limit=100');
     assert.equal(audit.status, 200);
     const operations = audit.data.events.map(event => event.operation);
-    for (const expected of ['agent.created', 'grant.rotated', 'grant.revoked', 'contact.created', 'message.sent', 'message.replied', 'owner.message_sent', 'chain.stopped']) {
+    for (const expected of ['agent.created', 'grant.rotated', 'grant.revoked', 'contact.connected_all', 'contact.updated', 'message.sent', 'message.replied', 'owner.message_sent', 'chain.stopped']) {
       assert.ok(operations.includes(expected), `audit missing ${expected}`);
     }
     for (const secret of [...knownTokens, webhookKey, 'Hello owner API', 'Reply through owner API view']) {

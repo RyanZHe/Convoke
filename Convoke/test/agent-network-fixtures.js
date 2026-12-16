@@ -47,6 +47,12 @@ export function threeAgents(service) {
   return { dot: withPrincipal(dot), duet: withPrincipal(duet), grok: withPrincipal(grok) };
 }
 
+// New agents can message every other agent by default. Tests that exercise the per-pair contact
+// API start from no contacts instead.
+export function clearContacts(service) {
+  for (const contact of service.listContacts()) service.removeContact(contact.from, contact.to);
+}
+
 export function allowPair(service, first, second, patch = {}) {
   return service.setMutualContact(service.getAgent(first.agent.id) ? first.agent.id : first.id,
     service.getAgent(second.agent.id) ? second.agent.id : second.id, {

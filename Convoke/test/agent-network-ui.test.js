@@ -6,8 +6,8 @@ import path from 'node:path';
 import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import {
-  NETWORK_TABS, contactFor, deliveryStateLabel, formatNetworkTranscript, networkAgentPresence,
-  networkAttentionCount, networkProviderLabel, networkWakeLabel, orderedAgentPairs, parseAgentNetworkHash,
+  NETWORK_TABS, deliveryStateLabel, formatNetworkTranscript, networkAgentPresence,
+  networkAttentionCount, networkProviderLabel, networkWakeLabel, parseAgentNetworkHash,
   relativeContactTime, setupTransportOptions, suggestedNetworkAgents, threadPreview, threadTitle,
 } from '../public/agent-network.js';
 
@@ -16,8 +16,9 @@ test('Agent Network UI helpers describe honest presence, wake, delivery, and set
   assert.deepEqual(parseAgentNetworkHash('#agent-network'), { tab: 'agents' });
   assert.deepEqual(parseAgentNetworkHash('#agent-network/messages'), { tab: 'messages' });
   assert.deepEqual(parseAgentNetworkHash('#agent-network/unknown'), { tab: 'agents' });
+  assert.deepEqual(parseAgentNetworkHash('#agent-network/permissions'), { tab: 'agents' }, 'the removed Permissions tab falls back to Agents');
   assert.equal(parseAgentNetworkHash('#chat'), null);
-  assert.deepEqual(NETWORK_TABS.map(tab => tab.id), ['agents', 'messages', 'permissions', 'attention', 'diagnostics', 'migrate']);
+  assert.deepEqual(NETWORK_TABS.map(tab => tab.id), ['agents', 'messages', 'attention', 'diagnostics', 'migrate']);
 
   assert.equal(networkProviderLabel('openai'), 'ChatGPT / Dot');
   assert.equal(networkProviderLabel('custom'), 'custom');
@@ -46,19 +47,13 @@ test('Agent Network UI helpers describe honest presence, wake, delivery, and set
   assert.equal(setupTransportOptions({ provider: 'xai' })[0].app, 'grok');
 });
 
-test('Agent Network UI helpers cover permissions, legacy suggestions, threads, and transcripts', () => {
+test('Agent Network UI helpers cover legacy suggestions, threads, and transcripts', () => {
   const agents = [
     { id: 'ag_dot', name: 'Dot', provider: 'openai', status: 'active' },
     { id: 'ag_duet', name: 'Duet', provider: 'anthropic', status: 'active' },
     { id: 'ag_grok', name: 'Grok Bot', provider: 'xai', status: 'active' },
     { id: 'ag_old', name: 'Old', provider: 'openai', status: 'revoked' },
   ];
-  assert.equal(orderedAgentPairs(agents.slice(0, 3)).length, 3);
-  const denied = contactFor([], 'ag_dot', 'ag_duet');
-  assert.equal(denied.send_allowed, false);
-  assert.equal(denied.discoverable, false);
-  const allowed = contactFor([{ from: 'ag_dot', to: 'ag_duet', send_allowed: true, receive_allowed: true, discoverable: true, paused: false, muted: false, allow_late_replies: false }], 'ag_dot', 'ag_duet');
-  assert.equal(allowed.send_allowed, true);
   assert.deepEqual(suggestedNetworkAgents({ app: 'dot' }, agents).map(agent => agent.id), ['ag_dot'], 'revoked and unrelated providers are not suggested');
   assert.deepEqual(suggestedNetworkAgents({ app: 'grok' }, agents).map(agent => agent.id), ['ag_grok']);
   assert.deepEqual(suggestedNetworkAgents({ app: 'other' }, agents), []);

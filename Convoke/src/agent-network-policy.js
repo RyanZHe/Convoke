@@ -1,4 +1,4 @@
-// Agent Network policy: default-deny contacts, directory visibility, rate/backlog budgets,
+// Agent Network policy: contacts (open between all owner agents by default), directory visibility, rate/backlog budgets,
 // and per-chain loop prevention. All checks read current database state inside the caller's transaction.
 
 import {
@@ -152,6 +152,37 @@ export class AgentNetworkPolicy {
       this.setContact(agentA, agentB, patch),
       this.setContact(agentB, agentA, patch),
     ]);
+  }
+
+  // Every agent on the owner's network may message every other agent: a new agent gets an open,
+  // two-way contact with each existing non-revoked agent. Per-pair settings stay available through
+  // the owner contacts API; this only creates the rows a default-deny check needs.
+  connectToAll(agentId) {
+    assertPrefixedId('ag', agentId, 'agent ID');
+    return this.store.transaction(() => {
+      this._requireAgentRow(agentId);
+      const at = this._nowIso();
+      const peers = this.store.db.prepare(`
+        SELECT id FROM agents WHERE owner_network_id = ? AND id <> ? AND status <> 'revoked'
+      `).all(this.ownerNetworkId, agentId);
+      const upsert = this.store.db.prepare(`
+        INSERT INTO contacts (sender_id, recipient_id, discoverable, send_allowed, receive_allowed, paused, muted, allow_late_replies, updated_at)
+        VALUES (?, ?, 1, 1, 1, 0, 0, 0, ?)
+        ON CONFLICT (sender_id, recipient_id) DO UPDATE SET
+          discoverable = 1, send_allowed = 1, receive_allowed = 1, updated_at = excluded.updated_at
+      `);
+      for (const peer of peers) {
+        upsert.run(agentId, peer.id, at);
+        upsert.run(peer.id, agentId, at);
+      }
+      if (peers.length) {
+        this.store.audit({
+          actorId: this.ownerPrincipalId, operation: 'contact.connected_all', objectType: 'agent',
+          objectId: agentId, reason: `Peers: ${peers.length}`, at,
+        });
+      }
+      return peers.length;
+    });
   }
 
   removeContact(fromId, toId) {

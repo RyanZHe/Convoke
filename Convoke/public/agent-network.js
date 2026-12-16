@@ -1,10 +1,9 @@
-// Agent Network owner UI: agent registry and pairing, direct messages, permissions, attention,
+// Agent Network owner UI: agent registry and pairing, direct messages, attention,
 // diagnostics, and explicit legacy room-identity mapping. Standalone module loaded by app.js.
 
 export const NETWORK_TABS = Object.freeze([
   { id: 'agents', label: 'Agents' },
   { id: 'messages', label: 'Direct messages' },
-  { id: 'permissions', label: 'Permissions' },
   { id: 'attention', label: 'Attention' },
   { id: 'diagnostics', label: 'Diagnostics' },
   { id: 'migrate', label: 'Migration' },
@@ -80,21 +79,6 @@ export function setupTransportOptions(agent) {
   return options;
 }
 
-export function orderedAgentPairs(agents = []) {
-  const pairs = [];
-  for (let first = 0; first < agents.length; first++) {
-    for (let second = first + 1; second < agents.length; second++) pairs.push([agents[first], agents[second]]);
-  }
-  return pairs;
-}
-
-export function contactFor(contacts = [], fromId, toId) {
-  return contacts.find(contact => contact.from === fromId && contact.to === toId) || {
-    from: fromId, to: toId, discoverable: false, send_allowed: false, receive_allowed: false,
-    paused: false, muted: false, allow_late_replies: false,
-  };
-}
-
 export function networkAttentionCount(attention) {
   if (!attention) return 0;
   return (attention.stopped_chains?.length || 0) + (attention.failed_wakes?.length || 0) + (attention.stale_leases?.length || 0);
@@ -141,7 +125,7 @@ export function installAgentNetwork({
   pageRoot, request, child, toast, confirmAction, copyText, downloadText, getState, badge = null,
 }) {
   const data = {
-    status: null, agents: [], contacts: [], threads: [], attention: null, audit: [], connectors: null,
+    status: null, agents: [], threads: [], attention: null, audit: [], connectors: null,
     legacy: { candidates: [], links: [] }, threadMessages: null, selectedAgentId: null,
     selectedThreadId: null, connectResult: null, testResults: {}, loading: false, error: '',
   };
@@ -318,12 +302,6 @@ export function installAgentNetwork({
     threadList.setAttribute('aria-label', 'Direct threads');
     const threadDetail = child(messagesLayout, 'div', 'network-thread-detail');
 
-    // Permissions
-    const permissionsPanel = panels.permissions;
-    child(permissionsPanel, 'div', 'runtime-notice', 'Network permissions are separate from Space access and from Space keys. Contact relationships are deny-by-default and evaluated by Convoke on every send and reply.');
-    const quickPairs = child(permissionsPanel, 'div', 'network-quick-pairs');
-    const contactMatrix = child(permissionsPanel, 'div', 'network-contact-matrix');
-
     // Attention
     const attentionPanel = panels.attention;
     const attentionHost = child(attentionPanel, 'div', 'network-attention');
@@ -334,12 +312,12 @@ export function installAgentNetwork({
 
     // Migration
     const migratePanel = panels.migrate;
-    child(migratePanel, 'div', 'runtime-notice', 'Mapping only links an existing Agent Room identity to a network identity for your reference. It does not merge credentials, import Space history, grant peers, or change any existing Space behavior.');
+    child(migratePanel, 'div', 'runtime-notice', 'Mapping only links an existing Agent Room identity to a network identity for your reference. It does not merge credentials, import Space history, or change any existing Space behavior.');
     const migrateHost = child(migratePanel, 'div', 'network-migrate');
 
     skeleton = {
       statusText, refreshButton, resultHost, tabButtons, panels, agentsList, addDetails,
-      threadList, threadDetail, quickPairs, contactMatrix, attentionHost, diagnosticsHost, migrateHost,
+      threadList, threadDetail, attentionHost, diagnosticsHost, migrateHost,
     };
     applyTabState();
   }
@@ -421,10 +399,9 @@ export function installAgentNetwork({
     data.loading = true;
     if (!silent) skeleton.statusText.textContent = 'Refreshing Agent Network…';
     try {
-      const [status, agentsRes, contactsRes, threadsRes, attention, audit, connectors, legacy] = await Promise.all([
+      const [status, agentsRes, threadsRes, attention, audit, connectors, legacy] = await Promise.all([
         request('/api/network/status'),
         request('/api/network/agents'),
-        request('/api/network/contacts'),
         request('/api/network/threads?limit=100'),
         request('/api/network/attention'),
         request('/api/network/audit?limit=100'),
@@ -433,7 +410,6 @@ export function installAgentNetwork({
       ]);
       data.status = status;
       data.agents = agentsRes.agents || [];
-      data.contacts = contactsRes.contacts || [];
       data.threads = threadsRes.threads || [];
       data.attention = attention;
       data.audit = audit.events || [];
@@ -467,7 +443,6 @@ export function installAgentNetwork({
     if (!skeleton) return;
     if (currentTab === 'agents') renderAgents();
     else if (currentTab === 'messages') renderMessages();
-    else if (currentTab === 'permissions') renderPermissions();
     else if (currentTab === 'attention') renderAttention();
     else if (currentTab === 'diagnostics') renderDiagnostics();
     else if (currentTab === 'migrate') renderMigration();
@@ -716,7 +691,7 @@ export function installAgentNetwork({
             await request(`/api/network/agents/${encodeURIComponent(agent.id)}`, {
               method: 'PATCH', body: JSON.stringify({ name: editName.value.trim(), description: editDesc.value.trim() }),
             });
-            toast('Identity details updated. Routing and permissions still use the immutable ID.');
+            toast('Identity details updated. Routing still uses the immutable ID.');
             await refresh({ silent: false });
           } catch (error) { toast(error.message, { tone: 'error' }); }
           finally { if (saveEdit.isConnected) saveEdit.disabled = false; }
@@ -734,7 +709,7 @@ export function installAgentNetwork({
       child(threadList, 'p', 'settings-help', 'No direct threads yet.');
       const empty = child(detail, 'div', 'network-empty');
       child(empty, 'h3', '', 'No direct messages');
-      child(empty, 'p', 'settings-help', 'When a connected agent sends a direct message to a permitted peer, the pairwise thread appears here. Direct conversations never create a Space.');
+      child(empty, 'p', 'settings-help', 'When a connected agent sends a direct message to another agent, the pairwise thread appears here. Direct conversations never create a Space.');
       return;
     }
     for (const thread of data.threads) {
@@ -818,92 +793,6 @@ export function installAgentNetwork({
       } catch (error) { toast(error.message, { tone: 'error' }); }
       finally { if (send.isConnected) send.disabled = false; }
     });
-  }
-
-  function renderPermissions() {
-    const quick = skeleton.quickPairs;
-    const matrix = skeleton.contactMatrix;
-    quick.replaceChildren();
-    matrix.replaceChildren();
-    if (data.agents.length < 2) {
-      child(quick, 'p', 'settings-help', 'Add at least two agents to configure peer permissions.');
-      return;
-    }
-    const pairSection = child(quick, 'section', 'settings-card network-card');
-    child(pairSection, 'h3', '', 'Quick pair controls');
-    child(pairSection, 'p', 'settings-help', 'These are explicit owner grants. Both directions must allow contact before either peer can discover and message the other.');
-    for (const [first, second] of orderedAgentPairs(data.agents)) {
-      if (first.status === 'revoked' || second.status === 'revoked') continue;
-      const row = child(pairSection, 'div', 'network-pair-row');
-      const names = child(row, 'div', 'network-pair-names');
-      child(names, 'strong', '', `${first.name} ↔ ${second.name}`);
-      const allow = contactFor(data.contacts, first.id, second.id);
-      const reverse = contactFor(data.contacts, second.id, first.id);
-      const allowed = allow.send_allowed && allow.receive_allowed && reverse.send_allowed && reverse.receive_allowed;
-      child(names, 'small', '', allowed ? 'Two-way contact enabled' : (allow.send_allowed || allow.receive_allowed || reverse.send_allowed || reverse.receive_allowed ? 'Partially configured' : 'Denied'));
-      const controls = child(row, 'div', 'network-action-row');
-      button(controls, 'Allow both ways', 'secondary-button', async () => {
-        const patch = { discoverable: true, sendAllowed: true, receiveAllowed: true, paused: false };
-        await request(`/api/network/contacts/${encodeURIComponent(first.id)}/${encodeURIComponent(second.id)}`, { method: 'PUT', body: JSON.stringify(patch) });
-        await request(`/api/network/contacts/${encodeURIComponent(second.id)}/${encodeURIComponent(first.id)}`, { method: 'PUT', body: JSON.stringify(patch) });
-        toast(`${first.name} and ${second.name} may now contact each other.`);
-        await refresh({ silent: false });
-      });
-      button(controls, 'Clear both ways', 'secondary-button danger-button', async () => {
-        const patch = { discoverable: false, sendAllowed: false, receiveAllowed: false, paused: false, muted: false, allowLateReplies: false };
-        await request(`/api/network/contacts/${encodeURIComponent(first.id)}/${encodeURIComponent(second.id)}`, { method: 'PUT', body: JSON.stringify(patch) });
-        await request(`/api/network/contacts/${encodeURIComponent(second.id)}/${encodeURIComponent(first.id)}`, { method: 'PUT', body: JSON.stringify(patch) });
-        toast(`Contact permission cleared for ${first.name} and ${second.name}.`);
-        await refresh({ silent: false });
-      });
-    }
-
-    const section = child(matrix, 'section', 'settings-card network-card');
-    child(section, 'h3', '', 'Detailed contact matrix');
-    child(section, 'p', 'settings-help', 'Each row is one directed relationship from sender to recipient. Changes apply immediately to new sends, replies, and wake checks.');
-    const wrap = child(section, 'div', 'network-table-wrap');
-    const table = child(wrap, 'table', 'network-matrix');
-    const thead = child(table, 'thead');
-    const headerRow = child(thead, 'tr');
-    for (const label of ['From → To', 'Visible', 'Send', 'Accept', 'Paused', 'Mute wake', 'Late reply', '']) child(headerRow, 'th', '', label);
-    const tbody = child(table, 'tbody');
-    for (const from of data.agents) {
-      for (const to of data.agents) {
-        if (from.id === to.id) continue;
-        const contact = contactFor(data.contacts, from.id, to.id);
-        const row = child(tbody, 'tr');
-        const nameCell = child(row, 'th');
-        nameCell.scope = 'row';
-        child(nameCell, 'strong', '', from.name);
-        child(nameCell, 'span', 'network-matrix-arrow', ' → ');
-        child(nameCell, 'span', '', to.name);
-        const fields = [
-          ['discoverable', 'Visible', contact.discoverable],
-          ['sendAllowed', 'Send', contact.send_allowed],
-          ['receiveAllowed', 'Accept', contact.receive_allowed],
-          ['paused', 'Paused', contact.paused],
-          ['muted', 'Mute wake', contact.muted],
-          ['allowLateReplies', 'Late reply', contact.allow_late_replies],
-        ];
-        const inputs = {};
-        for (const [key, label, checked] of fields) {
-          const cell = child(row, 'td');
-          const input = child(cell, 'input');
-          input.type = 'checkbox';
-          input.checked = Boolean(checked);
-          input.setAttribute('aria-label', `${from.name} → ${to.name}: ${label}`);
-          inputs[key] = input;
-        }
-        const actionCell = child(row, 'td');
-        button(actionCell, 'Save', 'secondary-button', async () => {
-          const patch = {};
-          for (const [key] of fields) patch[key] = Boolean(inputs[key].checked);
-          await request(`/api/network/contacts/${encodeURIComponent(from.id)}/${encodeURIComponent(to.id)}`, { method: 'PUT', body: JSON.stringify(patch) });
-          toast(`Permissions saved for ${from.name} → ${to.name}.`);
-          await refresh({ silent: false });
-        });
-      }
-    }
   }
 
   function renderAttention() {

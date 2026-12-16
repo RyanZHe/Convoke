@@ -419,7 +419,11 @@ export class AgentNetworkService {
 
   createAgent(input) {
     this._assertOpen();
-    return this.registry.createAgent(input);
+    return this.store.transaction(() => {
+      const created = this.registry.createAgent(input);
+      this.policy.connectToAll(created.agent.id);
+      return created;
+    });
   }
 
   getAgent(agentId) {

@@ -7,7 +7,7 @@ import { Store } from '../src/core.js';
 import { createApp } from '../src/server.js';
 import { createAgentNetworkMcp, JsonRpcError, validateToolInput } from '../src/agent-network-mcp.js';
 import { networkDiscoveryPath } from '../src/agent-network-discovery.js';
-import { networkWorkspace, threeAgents, allowPair } from './agent-network-fixtures.js';
+import { networkWorkspace, threeAgents, allowPair, clearContacts } from './agent-network-fixtures.js';
 
 const TOOL_CALL = (name, args = {}) => ({
   jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args },
@@ -41,6 +41,7 @@ test('MCP protocol validates schemas, returns structured results with text fallb
   try {
     const service = ws.service;
     const { dot, duet, grok } = threeAgents(service);
+    clearContacts(service);
     allowPair(service, dot, duet);
 
     assert.throws(() => validateToolInput('agent_me', { extra: true }), error => error.code === 'INVALID_INPUT');

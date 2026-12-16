@@ -6,7 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { NETWORK_DB_FILE } from './agent-network-contract.js';
 
-export const AGENT_NETWORK_SCHEMA_VERSION = 5;
+export const AGENT_NETWORK_SCHEMA_VERSION = 6;
 
 export function agentNetworkDbPath(stateFilename) {
   return path.join(path.dirname(path.resolve(stateFilename)), NETWORK_DB_FILE);
@@ -239,12 +239,26 @@ ALTER TABLE agent_grants ADD COLUMN connector TEXT;
 CREATE INDEX idx_agent_grants_connector ON agent_grants(agent_id, connector, revoked_at);
 `;
 
+// Contacts are no longer configured in the UI: every pair of non-revoked agents on the same
+// network may discover and message each other. New agents get open contacts when created; this
+// opens the pairs that existed before. Pause, mute, and late-reply settings are kept as they were.
+const SCHEMA_V6 = `
+INSERT INTO contacts (sender_id, recipient_id, discoverable, send_allowed, receive_allowed, paused, muted, allow_late_replies, updated_at)
+SELECT a.id, b.id, 1, 1, 1, 0, 0, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+FROM agents a JOIN agents b ON a.owner_network_id = b.owner_network_id AND a.id <> b.id
+WHERE a.status <> 'revoked' AND b.status <> 'revoked'
+ON CONFLICT (sender_id, recipient_id) DO UPDATE SET
+  discoverable = 1, send_allowed = 1, receive_allowed = 1, updated_at = excluded.updated_at
+WHERE discoverable = 0 OR send_allowed = 0 OR receive_allowed = 0;
+`;
+
 export const AGENT_NETWORK_MIGRATIONS = Object.freeze([
   Object.freeze({ version: 1, sql: SCHEMA_V1 }),
   Object.freeze({ version: 2, sql: SCHEMA_V2 }),
   Object.freeze({ version: 3, sql: SCHEMA_V3 }),
   Object.freeze({ version: 4, sql: SCHEMA_V4 }),
   Object.freeze({ version: 5, sql: SCHEMA_V5 }),
+  Object.freeze({ version: 6, sql: SCHEMA_V6 }),
 ]);
 
 function normalizeAuditReason(reason) {

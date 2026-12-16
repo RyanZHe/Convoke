@@ -64,6 +64,46 @@ test('existing v1 databases migrate additively to the current schema without los
   }
 });
 
+test('the v6 migration opens contacts between existing non-revoked agents and keeps pause settings', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-contacts-'));
+  const filename = path.join(dir, 'agent-network.sqlite');
+  try {
+    const old = new AgentNetworkService({ filename, migrations: AGENT_NETWORK_MIGRATIONS.slice(0, 5) });
+    const at = new Date().toISOString();
+    const insertAgent = old.store.db.prepare(`
+      INSERT INTO agents (id, owner_network_id, provider, handle, display_name, description, status, created_at, revoked_at, last_seen_at)
+      VALUES (?, ?, 'other', ?, ?, NULL, ?, ?, NULL, NULL)
+    `);
+    const ids = {
+      dot: 'ag_00000000-0000-4000-8000-0000000000a1',
+      duet: 'ag_00000000-0000-4000-8000-0000000000a2',
+      grok: 'ag_00000000-0000-4000-8000-0000000000a3',
+      gone: 'ag_00000000-0000-4000-8000-0000000000a4',
+    };
+    insertAgent.run(ids.dot, old.ownerNetworkId, 'dot', 'Dot', 'active', at);
+    insertAgent.run(ids.duet, old.ownerNetworkId, 'duet', 'Duet', 'paused', at);
+    insertAgent.run(ids.grok, old.ownerNetworkId, 'grok', 'Grok', 'active', at);
+    insertAgent.run(ids.gone, old.ownerNetworkId, 'gone', 'Gone', 'revoked', at);
+    old.store.db.prepare(`
+      INSERT INTO contacts (sender_id, recipient_id, discoverable, send_allowed, receive_allowed, paused, muted, allow_late_replies, updated_at)
+      VALUES (?, ?, 0, 0, 0, 1, 1, 1, ?)
+    `).run(ids.dot, ids.duet, at);
+    assert.equal(old.store.schemaVersion, 5);
+    old.close();
+
+    const upgraded = new AgentNetworkService({ filename });
+    const contacts = upgraded.listContacts();
+    assert.equal(contacts.length, 6, 'every ordered pair of the three non-revoked agents');
+    assert.ok(contacts.every(item => item.discoverable && item.send_allowed && item.receive_allowed));
+    assert.ok(contacts.every(item => item.from !== ids.gone && item.to !== ids.gone), 'revoked agents stay disconnected');
+    const kept = upgraded.getContact(ids.dot, ids.duet);
+    assert.deepEqual([kept.paused, kept.muted, kept.allow_late_replies], [true, true, true], 'existing pause, mute, and late-reply settings are kept');
+    upgraded.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
 test('a newer database schema fails closed and leaves the file unchanged', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-network-schema-'));
   const filename = path.join(dir, 'agent-network.sqlite');
