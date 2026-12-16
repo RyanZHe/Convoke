@@ -143,6 +143,7 @@ allowedAssets.set('/conversation-drag.js', ['conversation-drag.js', 'text/javasc
 allowedAssets.set('/mention-autocomplete.js', ['mention-autocomplete.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/thread-search.js', ['thread-search.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/chat-helpers.js', ['chat-helpers.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/activity-display.js', ['activity-display.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/tooltip.js', ['tooltip.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/context-meter.js', ['context-meter.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/project-tasks.js', ['project-tasks.js', 'text/javascript; charset=utf-8']);

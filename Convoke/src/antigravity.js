@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ACP_TIMEOUT, openAcp } from './acp.js';
 import { finalizeActivity } from './activity.js';
+import { antigravityToolActivity } from '../public/activity-display.js';
 import { createProjectFileTools, isProjectToolName, PROJECT_TOOL_INSTRUCTIONS } from './project-file-tools.js';
 import { openProjectMcp } from './project-mcp.js';
 import { installAntigravity, installedAntigravity, harnessFilename, nativeFilename, supportsNativeAcp, markAntigravitySignIn } from './antigravity-install.js';
@@ -346,9 +347,13 @@ export function createAntigravity({ root = antigravityRoot(), settingsFile = cli
           } else activity.truncated = true;
         } else if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate)) {
           let step = steps.get(update.toolCallId);
-          if (!step && activity.entries.length < 300) { step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running' }; steps.set(update.toolCallId, step); activity.entries.push(step); }
+          if (!step && activity.entries.length < 300) {
+            step = { kind: 'step', action: 'tool', label: 'Tool', detail: '', status: 'running', ...antigravityToolActivity(update) };
+            steps.set(update.toolCallId, step); activity.entries.push(step);
+          }
           if (step && !step.blocked) {
-            Object.assign(step, { label: String(update.title || step.label).slice(0, 120), status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
+            const fields = antigravityToolActivity(update, step);
+            Object.assign(step, fields, { status: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : 'running' });
             onActivity?.(activity);
           }
         } else if (update?.sessionUpdate === 'usage_update') {

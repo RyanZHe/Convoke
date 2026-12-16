@@ -53,6 +53,7 @@ import { installMultiRepo } from './multi-repo.js';
 import { installSpaces, parseSpaceHash } from './spaces.js';
 import { installAgentNetwork, parseAgentNetworkHash } from './agent-network.js';
 import { installChannelsSettings } from './channels-settings.js';
+import { activityStepView } from './activity-display.js';
 
 const $ = id => document.getElementById(id);
 function installWindowControls() {
@@ -3076,14 +3077,16 @@ function activityList(parent, entries, { live = false, keyPrefix = '', previous 
       return;
     }
     const hasOutput = Boolean(entry.output);
+    const view = activityStepView(entry);
     const step = child(list, hasOutput ? 'details' : 'div', `activity-step step-${entry.status}`);
     step.activitySignature = signature;
     const row = child(step, hasOutput ? 'summary' : 'div', 'activity-row');
     const stepIcon = child(row, 'span', 'activity-icon');
     stepIcon.setAttribute('aria-hidden', 'true');
-    stepIcon.innerHTML = STEP_ICONS[entry.action] || STEP_ICONS.tool;
-    child(row, 'span', 'activity-label', entry.label);
-    if (entry.detail) child(row, 'code', 'activity-detail', entry.detail).title = entry.detail;
+    stepIcon.innerHTML = STEP_ICONS[view.action] || STEP_ICONS.tool;
+    const label = child(row, 'span', 'activity-label', view.label);
+    if (view.label) label.title = view.label;
+    if (view.detail) child(row, 'code', 'activity-detail', view.detail).title = view.detail;
     child(row, 'span', 'activity-status', (STEP_STATUS[entry.status] || entry.status) + (entry.status === 'failed' && Number.isInteger(entry.exitCode) ? ` · exit ${entry.exitCode}` : ''));
     if (hasOutput) {
       child(step, 'pre', 'activity-output', entry.output);

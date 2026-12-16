@@ -319,6 +319,32 @@ test('ACP permission requests reach the user only for web tools, and only offere
   assert.deepEqual(answers, [{ outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'selected', optionId: 'yes' } }, { outcome: { outcome: 'cancelled' } }, { outcome: { outcome: 'cancelled' } }]);
 }));
 
+test('Antigravity ACP web tool calls render as web searches with decoded queries', async () => fixture(async ({ root, runtime }) => {
+  const snapshots = [];
+  const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), openAcpImpl: input => ({ async request(method) {
+    if (method === 'initialize') return { protocolVersion: 2, agentInfo: { name: 'antigravity-acp', version: 'agy_acp_server_1.4.5' } };
+    if (method === 'session/new') return session;
+    if (method === 'session/prompt') {
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call', toolCallId: 'w1', kind: 'search', title: '"\\"Top 20\\" 2026 prediction" on Web', status: 'in_progress' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call_update', toolCallId: 'w1', status: 'completed' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call', toolCallId: 'w2', title: `"${'long query '.repeat(40).trim()}" on Web`, status: 'in_progress' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call_update', toolCallId: 'w2', status: 'failed' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call', toolCallId: 'f1', kind: 'fetch', title: '"https://example.com/page" on Web', status: 'in_progress' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'tool_call_update', toolCallId: 'f1', status: 'completed' } });
+      input.onUpdate({ sessionId: 'session', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } } });
+      return { stopReason: 'end_turn' };
+    }
+    return {};
+  }, async close() {} }) });
+  const result = await service.run({ runtime: { ...runtime, webSearch: true }, messages: [], onActivity: activity => snapshots.push(activity.entries.map(entry =>({ ...entry }))) });
+  assert.ok(snapshots.some(entries => entries.some(entry => entry.label === 'Web search' && entry.detail === '"Top 20" 2026 prediction' && entry.action === 'web')));
+  assert.equal(result.activity.entries.length, 3);
+  assert.deepEqual(result.activity.entries[0], { kind: 'step', action: 'web', label: 'Web search', detail: '"Top 20" 2026 prediction', status: 'done' });
+  assert.equal(result.activity.entries[1].detail.length, 400);
+  assert.equal(result.activity.entries[1].status, 'failed');
+  assert.deepEqual(result.activity.entries[2], { kind: 'step', action: 'web', label: 'Fetch', detail: 'https://example.com/page', status: 'done' });
+}));
+
 test('an Antigravity turn can ask for a longer deadline than chat replies', async () => fixture(async ({ root, runtime }) => {
   const deadlines = [];
   const service = createAntigravity({ root, settingsFile: path.join(root, 'cli-settings.json'), timeoutMs: 180000, openAcpImpl: input => { deadlines.push(input.timeoutMs); return { async request(method) {
