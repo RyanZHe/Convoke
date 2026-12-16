@@ -10,6 +10,7 @@ import { workspaceServerName } from './workspace-tools.js';
 import { TODO_MCP_SERVER, TODO_TOOL_TIMEOUT_MS } from './project-task-agent.js';
 import { FEATURE_MCP_SERVER, FEATURE_TOOL_TIMEOUT_MS } from './features.js';
 import { PREVIEW_MCP_SERVER, PREVIEW_TOOL_TIMEOUT_MS, PREVIEW_URL_PATTERN } from './preview-broker.js';
+import { withoutControlSecrets } from './child-env.js';
 
 // Convoke's per-turn subagent endpoint, as Codex MCP configuration. Its one tool needs no approval.
 export function codexSubagentConfig(subagents) {
@@ -77,7 +78,7 @@ export function createCodexProvider({ openRpcImpl = openJsonRpc } = {}) {
     if (process.versions.electron && path.resolve(options.runtime.executablePath || '') === path.resolve(process.execPath)) throw new Error('Choose the Codex CLI executable, not the Convoke application.');
     if (!options.profileDirectory) throw new Error('Codex native profile directory is required.');
     await prepareProfile(options.profileDirectory, options.cwd);
-    const env = { ...options.env, NO_COLOR: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.CLAUDECODE;
+    const env = { ...withoutControlSecrets(options.env), NO_COLOR: '1' }; delete env.ELECTRON_RUN_AS_NODE; delete env.CLAUDECODE;
     env.CODEX_HOME = options.profileDirectory;
     const rpc = openRpcImpl({ executablePath: options.runtime.executablePath, args: codexLaunchArguments({ webSearch: options.runtime.webSearch }), cwd: options.cwd, env, signal: options.signal, timeoutMs: options.timeoutMs || (options.project ? 20 * 60000 : 180000), ...hooks,
       onRequest: (method, params) => {

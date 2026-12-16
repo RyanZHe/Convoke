@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createActivityTracker, finalizeActivity } from './activity.js';
 import { isOpenCodeRuntime, openCodeModel, parseOpenCodeOutput, prepareOpenCodeChat } from './opencode.js';
 import { PROVIDER_CAPABILITIES, providerCapabilities } from './provider-capabilities.js';
+import { withoutControlSecrets } from './child-env.js';
 
 export const CHAT_RUNTIME_IDS = Object.keys(PROVIDER_CAPABILITIES);
 
@@ -191,7 +192,7 @@ export function createLocalRunner({ spawnImpl = spawn, timeoutMs = 180000, maxOu
         if (model) args.push('--model', model);
         args.push(...effortArguments(runtime.id, runtime.effort));
         const command = agentCommand(runtime.executablePath, args);
-        const childEnv = { ...env, NO_COLOR: '1' };
+        const childEnv = { ...withoutControlSecrets(env), NO_COLOR: '1' };
         // Do not inherit Electron's Node mode or a parent CLI's nested-session marker.
         delete childEnv.ELECTRON_RUN_AS_NODE;
         delete childEnv.CLAUDECODE;

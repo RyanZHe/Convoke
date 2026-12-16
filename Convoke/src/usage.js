@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 import { agentCommand } from './local-agents.js';
+import { withoutControlSecrets } from './child-env.js';
 
 const percentage = value => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.min(100, value) : null;
 const resetTime = value => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 8640000000000 ? new Date(value * 1000).toISOString() : null;
@@ -54,7 +55,7 @@ export function normalizeClaudeUsage(events, now = new Date()) {
 // Read-only account RPCs. No thread, inference, login, or settings changes are requested.
 export async function readCodexPlanUsage({ runtime, env = process.env, spawnImpl = spawn, timeoutMs = 12000 }) {
   const command = agentCommand(runtime.executablePath, ['app-server']);
-  const childEnv = { ...env, NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
+  const childEnv = { ...withoutControlSecrets(env), NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
   return new Promise((resolve, reject) => {
     const child = spawnImpl(command.file, command.args, { cwd: os.tmpdir(), env: childEnv, shell: false, windowsHide: true, windowsVerbatimArguments: command.windowsVerbatimArguments, stdio: ['pipe', 'pipe', 'pipe'] });
     let buffer = '', bytes = 0, settled = false, account, limits;

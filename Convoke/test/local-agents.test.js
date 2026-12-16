@@ -142,11 +142,14 @@ test('runner passes literal multiline prompts over stdin, cleans isolated cwd, a
   let captured;
   const spawnImpl = (file, args, options) => { captured = { file, args, options }; return spawn(process.execPath, [fixture, ...args], options); };
   const runner = createLocalRunner({ spawnImpl, timeoutMs: 1000, maxOutputBytes: 4000 });
-  const options = { runtime: runtime('claude'), messages: [{ role: 'user', content: 'Hi 中文\n$(touch nope) & echo %PATH% "quoted"' }], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: dir, ANTHROPIC_MODEL: '' } };
+  const options = { runtime: runtime('claude'), messages: [{ role: 'user', content: 'Hi 中文\n$(touch nope) & echo %PATH% "quoted"' }], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', CLAUDECODE: '1', CLAUDE_CONFIG_DIR: dir, ANTHROPIC_MODEL: '', CONVOKE_TELEGRAM_BOT_TOKEN: 'tg-secret', CONVOKE_DELIVERY_TOKEN: 'delivery-secret', GITHUB_TOKEN: 'user-token' } };
   try {
     const result = await runner.run(options);
     assert.match(result.content, /Hi 中文\n\$\(touch nope\)/);
     assert.match(result.content, /node=undefined\|nested=undefined/);
+    assert.equal(captured.options.env.CONVOKE_TELEGRAM_BOT_TOKEN, undefined, 'Convoke channel tokens stay with Convoke');
+    assert.equal(captured.options.env.CONVOKE_DELIVERY_TOKEN, undefined);
+    assert.equal(captured.options.env.GITHUB_TOKEN, 'user-token', 'the user’s own variables pass through');
     assert.equal(captured.options.shell, false);
     assert.equal(captured.options.windowsHide, true);
     assert.ok(!captured.args.some(arg => arg.includes('touch nope')));

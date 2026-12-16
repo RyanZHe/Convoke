@@ -7,6 +7,7 @@ import { canEditProject } from './projects.js';
 import { projectsRoot, normalizeGitBranch } from './git-projects.js';
 import { projectBase, createCandidate, checkCandidate } from './git-review.js';
 import { normalizeTokenUsage } from './token-usage.js';
+import { withoutControlSecrets } from './child-env.js';
 
 const execFileAsync = promisify(execFile);
 export const AUTO_DIR = '.auto';
@@ -280,7 +281,7 @@ export function runShellCommand(command, { cwd, timeoutMs = 120000, signal, env 
       shell: true,
       windowsHide: true,
       detached: process.platform !== 'win32',
-      env: { ...env, CI: '1', GIT_TERMINAL_PROMPT: '0' },
+      env: { ...withoutControlSecrets(env), CI: '1', GIT_TERMINAL_PROMPT: '0' },
     });
 
     const killTree = () => {

@@ -7,6 +7,7 @@ import { killProcessTree } from './json-rpc.js';
 import { agentCommand } from './local-agents.js';
 import { formatOpenCodeModelId, openCodeModel, openCodeModelRef, openCodeProviderId } from './opencode.js';
 import { approveProjectAction, canEditProject, needsProjectApproval } from './projects.js';
+import { withoutControlSecrets } from './child-env.js';
 
 const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const TURN_EVENT_TYPES = Object.freeze([
@@ -84,7 +85,7 @@ function redactText(value, secrets = []) {
 }
 
 function sanitizeEnv(env = process.env) {
-  const childEnv = { ...env, NO_COLOR: '1' };
+  const childEnv = { ...withoutControlSecrets(env), NO_COLOR: '1' };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   delete childEnv.CLAUDECODE;
   return childEnv;

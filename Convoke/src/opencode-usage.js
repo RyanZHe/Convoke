@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import os from 'node:os';
 import { promisify } from 'node:util';
 import { agentCommand } from './local-agents.js';
+import { withoutControlSecrets } from './child-env.js';
 
 const goWindows = [
   ['rolling', '5-hour', 300],
@@ -69,7 +70,7 @@ export function splitOpenCodeUsage(report) {
 // Runs a read-only OpenCode command on a private server, outside any project folder.
 export async function runOpenCodeCli(runtime, args, { env = process.env, execFileImpl = promisify(execFile) } = {}) {
   const cwd = os.tmpdir();
-  const childEnv = { ...env, PWD: cwd, NO_COLOR: '1' };
+  const childEnv = { ...withoutControlSecrets(env), PWD: cwd, NO_COLOR: '1' };
   delete childEnv.ELECTRON_RUN_AS_NODE;
   const command = agentCommand(runtime.executablePath, [...args, '--standalone']);
   const { stdout } = await execFileImpl(command.file, command.args, {

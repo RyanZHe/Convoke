@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { agentCommand, CHAT_RUNTIME_IDS } from './local-agents.js';
 import { OPENCODE_PROVIDERS, openCodeModels } from './opencode.js';
+import { withoutControlSecrets } from './child-env.js';
 
 // Claude aliases always resolve to the latest model in each family; availability depends on the plan.
 const CLAUDE_MODELS = [
@@ -116,7 +117,7 @@ export async function discoverChatModels({ runtimes, env = process.env, home = o
       if (!runtime) return;
       try {
         const command = agentCommand(runtime.executablePath, ['--list-models']);
-        const childEnv = { ...env, NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
+        const childEnv = { ...withoutControlSecrets(env), NO_COLOR: '1' }; delete childEnv.ELECTRON_RUN_AS_NODE;
         const { stdout } = await execFileImpl(command.file, command.args, { cwd: os.tmpdir(), env: childEnv, windowsHide: true, windowsVerbatimArguments: command.windowsVerbatimArguments, timeout: 8000, maxBuffer: 256 * 1024 });
         models['cursor-agent'] = groupCursorModels(parseCursorModels(stdout));
       } catch { /* Offline/unavailable catalogs still allow a custom model ID. */ }
