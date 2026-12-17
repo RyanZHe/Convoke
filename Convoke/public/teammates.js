@@ -419,7 +419,7 @@ export function installTeammates({
 
     const titleWrap = child(ident, 'div', 'teammate-home-title');
     const nameRow = child(titleWrap, 'div', 'teammate-home-name-row');
-    child(nameRow, 'h1', '', tm.name);
+    child(nameRow, 'h2', '', tm.name);
     child(nameRow, 'span', `brief-pill brief-pill-tm-${tm.paused ? 'paused' : tm.status}`, tm.paused ? 'Paused' : tm.status);
     child(nameRow, 'span', 'teammate-host-badge', runtimeHostText(state?.runtimeHost));
     child(titleWrap, 'p', 'teammate-home-summary', tm.summary || statusSummary(tm));

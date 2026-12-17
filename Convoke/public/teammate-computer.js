@@ -3,6 +3,8 @@
 //   - Inline domain allowlist management & one-click "Take control / Hand back"
 //   - Scoped workspace terminal launcher and workspace drafts list.
 
+import { setCloseIcon } from './close-icon.js';
+
 export function renderTeammateComputer(container, tm, detail, { child, request, toast, onOpenConversation, onRefreshState, onReloadDetail }) {
   const browserState = detail?.browser || {
     partition: tm.workspace?.browserPartition || `persist:teammate-${tm.id}`,
@@ -74,7 +76,7 @@ export function renderTeammateComputer(container, tm, detail, { child, request, 
     for (const domain of domains) {
       const chip = child(domainBar, 'span', 'tm-domain-chip');
       child(chip, 'span', '', domain);
-      const rmBtn = child(chip, 'button', 'tm-domain-remove', '×');
+      const rmBtn = setCloseIcon(child(chip, 'button', 'tm-domain-remove'), 11);
       rmBtn.type = 'button';
       rmBtn.setAttribute('aria-label', `Remove ${domain}`);
       rmBtn.onclick = async () => {

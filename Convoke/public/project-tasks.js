@@ -524,7 +524,7 @@ export function renderTasksWorkbench(
   };
 
   if (!list.length) {
-    child(container, 'p', 'tasks-empty', `No tasks in ${folder.name} yet. Add one above, or select text in any reply and click Add to TODO.`);
+    child(container, 'p', 'tasks-empty empty-state', `No tasks in ${folder.name} yet. Add one above, or select text in any reply and click Add to TODO.`);
     return;
   }
 
@@ -613,7 +613,7 @@ export function renderTasksWorkbench(
       child(head, 'span', 'task-pill', String(items.length));
       const cards = child(col, 'div', 'tasks-board-col-list');
       if (!items.length) {
-        child(cards, 'p', 'tasks-board-empty', colStatus === 'needs_you' ? 'All clear' : 'Empty');
+        child(cards, 'p', 'tasks-board-empty empty-state is-compact', colStatus === 'needs_you' ? 'All clear' : 'Empty');
         continue;
       }
       for (const task of items) {
@@ -694,7 +694,7 @@ export function renderTasksWorkbench(
   }
 
   if (summary.open === 0 && groups.done.length > 0) {
-    child(container, 'p', 'tasks-all-clear', 'All tasks in this folder are completed.');
+    child(container, 'p', 'tasks-all-clear empty-state is-compact', 'All tasks in this folder are completed.');
   }
 }
 

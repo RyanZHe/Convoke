@@ -26,6 +26,8 @@ const assets = new Map([
   ['/team', ['team.html', 'text/html']],
   ['/team.js', ['team.js', 'text/javascript']],
   ['/team.css', ['team.css', 'text/css']],
+  ['/theme.js', ['theme.js', 'text/javascript']],
+  ['/themes.css', ['themes.css', 'text/css']],
 ]);
 const errors = new Map([
   [400, 'Invalid request.'], [401, 'Sign in again with a new invite link from the host.'], [403, 'You do not have access to that.'],

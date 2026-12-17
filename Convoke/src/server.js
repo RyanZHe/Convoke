@@ -149,11 +149,12 @@ allowedAssets.set('/context-meter.js', ['context-meter.js', 'text/javascript; ch
 allowedAssets.set('/project-tasks.js', ['project-tasks.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/features.js', ['features.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/research-panel.js', ['research-panel.js', 'text/javascript; charset=utf-8']);
+allowedAssets.set('/close-icon.js', ['close-icon.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/theme.js', ['theme.js', 'text/javascript; charset=utf-8']);
 allowedAssets.set('/themes.css', ['themes.css', 'text/css; charset=utf-8']);
 allowedAssets.set('/favicon.svg', ['favicon.svg', 'image/svg+xml']);
 allowedAssets.set('/favicon.ico', ['favicon.ico', 'image/x-icon']);
-for (const name of ['openai', 'claude', 'cursor', 'gemini', 'opencode', 'openrouter']) {
+for (const name of ['openai', 'claude', 'cursor', 'gemini', 'opencode', 'openrouter', 'grok']) {
   allowedAssets.set(`/icons/${name}.svg`, [`icons/${name}.svg`, 'image/svg+xml']);
 }
 // Desktop avatars: one small window per agent loads this page with its character sprite or built-in picture.

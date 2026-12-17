@@ -254,10 +254,10 @@ export function renderResearchInspector(container, research, {
 } = {}) {
   container.replaceChildren();
   if (!research) {
-    const empty = el('div', 'research-empty');
+    const empty = el('div', 'research-empty empty-state is-start');
     empty.append(
-      el('h3', '', 'Autoresearch'),
-      el('p', '', 'Run autonomous metric-driven experiments in an isolated Git worktree. Improvements are committed automatically; regressions and failed checks are reverted.'),
+      el('h3', 'empty-state-title', 'Autoresearch'),
+      el('p', 'empty-state-text', 'Run autonomous metric-driven experiments in an isolated Git worktree. Improvements are committed automatically; regressions and failed checks are reverted.'),
     );
     const startBtn = el('button', 'send-button', 'Configure /research');
     startBtn.type = 'button';

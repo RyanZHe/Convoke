@@ -67,7 +67,7 @@ export function installCommandPalette({ dialog, input, list, child, getCommands,
     list.replaceChildren();
     input.removeAttribute('aria-activedescendant');
     if (!results.length) {
-      child(list, 'p', 'command-palette-empty', 'No chats or commands match.');
+      child(list, 'p', 'command-palette-empty empty-hint', 'No chats or commands match.');
       return;
     }
     let group = '';

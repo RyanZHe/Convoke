@@ -1,6 +1,8 @@
 // Proposal Inbox, Roadmap, and Feature Detail for the project workbench.
 // Pure DOM renderers with explicit event binding (no inline handlers or styles) for the strict CSP.
 
+import { setCloseIcon } from './close-icon.js';
+
 const INBOX_FILTERS = Object.freeze(['proposed', 'deferred', 'declined']);
 const DECISION_LABELS = { proposed: 'Proposed', accepted: 'Accepted', deferred: 'Deferred', declined: 'Declined' };
 const STAGE_LABELS = { queued: 'Queued', planning: 'Planning', implementing: 'Implementing', testing: 'Testing', repair: 'Fixing', ready: 'Ready for delivery', released: 'Released' };
@@ -540,11 +542,12 @@ function renderFeatureForm(container, { values, folderChats, repositories, submi
       input.placeholder = 'An observable result, e.g. “Reopening a project shows the last active task.”';
       input.setAttribute('aria-label', `Acceptance criterion ${index + 1}`);
       input.oninput = () => { item.text = input.value; changed(); };
-      const remove = button(row, 'icon-button feature-remove-btn', '×', () => {
+      const remove = button(row, 'icon-button feature-remove-btn', '', () => {
         draft.criteria.splice(index, 1);
         renderCriteria();
         changed();
       });
+      setCloseIcon(remove, 13);
       remove.setAttribute('aria-label', `Remove acceptance criterion ${index + 1}`);
     });
   };
@@ -590,11 +593,12 @@ function renderFeatureForm(container, { values, folderChats, repositories, submi
       const row = child(sourceList, 'li', 'feature-source-input');
       child(row, 'span', 'task-pill', source.kind === 'conversation' || source.kind === 'message' ? 'Chat' : source.kind === 'url' ? 'Link' : source.kind === 'file' ? 'File' : 'Note');
       child(row, 'span', 'feature-source-label', sourceLabel(source, folderChats));
-      const remove = button(row, 'icon-button feature-remove-btn', '×', () => {
+      const remove = button(row, 'icon-button feature-remove-btn', '', () => {
         draft.sources.splice(index, 1);
         renderSources();
         changed();
       });
+      setCloseIcon(remove, 13);
       remove.setAttribute('aria-label', `Remove source ${index + 1}`);
     });
   };
@@ -1464,7 +1468,7 @@ export function renderProposalInbox(container, { state, folder, filter = 'propos
       deferred: 'Nothing deferred. Deferred proposals wait here until you accept or reopen them.',
       declined: 'Nothing declined.',
     }[activeFilter];
-    child(container, 'p', 'tasks-empty', empty);
+    child(container, 'p', 'tasks-empty empty-state', empty);
     return;
   }
 
@@ -1644,7 +1648,7 @@ export function renderFeatureDetail(container, { state, folder, feature, editing
   container.replaceChildren();
   if (!folder) return;
   if (!feature || feature.folderId !== folder.id) {
-    child(container, 'p', 'tasks-empty', 'This feature no longer exists.');
+    child(container, 'p', 'tasks-empty empty-state', 'This feature no longer exists.');
     button(container, 'secondary-button', '← Proposals', () => callbacks.openView('proposals'));
     return;
   }

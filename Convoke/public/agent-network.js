@@ -232,7 +232,7 @@ export function connectionCheckSummary(name, checks = {}) {
   return `${name} is set up but hasn't connected yet. Restart its app.${waiting}`;
 }
 
-const PROVIDER_TONES = Object.freeze({ openai: 'tone-1', anthropic: 'tone-2', xai: 'tone-3' });
+const PROVIDER_ICONS = Object.freeze({ openai: 'openai', anthropic: 'claude', xai: 'grok' });
 
 const PROVIDER_APP_NAMES = Object.freeze({ openai: 'ChatGPT', anthropic: 'Claude', xai: 'Grok' });
 
@@ -357,6 +357,22 @@ export function installAgentNetwork({
     return node;
   }
 
+  function networkAvatar(parent, provider, name) {
+    const node = child(parent, 'span', 'network-avatar');
+    node.setAttribute('aria-hidden', 'true');
+    const icon = PROVIDER_ICONS[provider];
+    if (icon) {
+      const image = child(node, 'img', 'company-icon');
+      image.alt = '';
+      image.setAttribute('aria-hidden', 'true');
+      image.dataset.company = icon;
+      image.src = `/icons/${icon}.svg`;
+    } else {
+      node.textContent = agentInitials(name);
+    }
+    return node;
+  }
+
   function shortTime(value) {
     if (!value) return '—';
     const date = new Date(value);
@@ -443,7 +459,7 @@ export function installAgentNetwork({
     const conversationsSection = child(pageRoot, 'section', 'network-page-section');
     conversationsSection.id = 'networkSection-conversations';
     const { heading: conversationsTitle } = sectionHead(conversationsSection, 'Conversations');
-    const conversationsEmpty = child(conversationsSection, 'p', 'settings-help network-conversations-empty',
+    const conversationsEmpty = child(conversationsSection, 'p', 'network-conversations-empty empty-state is-compact',
       'No conversations yet. When one agent messages another, the conversation appears here.');
     const messagesLayout = child(conversationsSection, 'div', 'network-messages-layout');
     const threadList = child(messagesLayout, 'div', 'network-thread-list');
@@ -792,8 +808,7 @@ export function installAgentNetwork({
     const card = child(list, 'article', `settings-card network-agent-card${expanded ? ' expanded' : ''}`);
     card.dataset.agentId = agent.id;
     const top = child(card, 'div', 'network-agent-top');
-    const avatar = child(top, 'span', `network-avatar ${PROVIDER_TONES[agent.provider] || 'tone-4'}`, agentInitials(agent.name));
-    avatar.setAttribute('aria-hidden', 'true');
+    networkAvatar(top, agent.provider, agent.name);
     const ident = child(top, 'div', 'network-agent-ident');
     child(ident, 'h3', '', agent.name);
     child(ident, 'small', '', networkAppName(agent.provider));
@@ -1085,8 +1100,7 @@ export function installAgentNetwork({
     const timeLabel = chatTime(message.created_at);
     if (!owner) {
       const sender = agentsById.get(message.from?.id);
-      const avatar = child(row, 'span', `network-avatar ${PROVIDER_TONES[sender?.provider] || 'tone-4'}`, grouped ? '' : agentInitials(message.from?.name));
-      avatar.setAttribute('aria-hidden', 'true');
+      networkAvatar(row, sender?.provider, message.from?.name);
     }
     const main = child(row, 'div', 'network-chat-main');
     const meta = child(main, 'div', grouped ? 'network-chat-meta sr-only' : 'network-chat-meta');
@@ -1249,8 +1263,8 @@ export function installAgentNetwork({
     feed.tabIndex = 0;
     const content = child(feed, 'div', 'network-feed-content');
     if (hasMore) button(content, 'Show earlier messages', 'secondary-button network-chat-earlier', loadEarlierMessages);
-    if (!data.threadMessages) child(content, 'p', 'settings-help network-chat-empty', 'Loading messages…');
-    else if (!messages.length) child(content, 'p', 'settings-help network-chat-empty', 'No messages yet.');
+    if (!data.threadMessages) child(content, 'p', 'network-chat-empty empty-state is-compact is-plain', 'Loading messages…');
+    else if (!messages.length) child(content, 'p', 'network-chat-empty empty-state is-compact is-plain', 'No messages yet.');
     const byId = new Map(messages.map(message => [message.message_id, message]));
     const agentsById = new Map(data.agents.map(agent => [agent.id, agent]));
     const participantNames = new Map((thread.participants || []).map(participant => [participant.id, participant.name]));
@@ -1364,7 +1378,7 @@ export function installAgentNetwork({
 
     const agentSection = block('Agents in detail');
     const agents = data.agents.filter(agent => agent.status !== 'revoked');
-    if (!agents.length) child(agentSection, 'p', 'settings-help', 'No agents yet.');
+    if (!agents.length) child(agentSection, 'p', 'empty-hint', 'No agents yet.');
     for (const agent of agents) {
       const presence = networkAgentPresence(agent, now);
       const row = child(agentSection, 'div', 'network-attention-row');

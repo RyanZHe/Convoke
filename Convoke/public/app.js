@@ -8,6 +8,7 @@ import { enhanceRichContent, artifactDocument, copyText, downloadText, flashCopi
 import { stalledProjectTest } from './test-progress.js';
 import { MODEL_PRESETS, THINKING_LEVELS, resolveModelPresets, routeChatAuto, routeTask, recordAutoFailure, activeAutoBlocks } from './model-presets.js';
 import { renderAntigravitySettings } from './antigravity-settings.js';
+import { setCloseIcon } from './close-icon.js';
 import { renderProviderAccount } from './cursor-settings.js';
 import { mountSvgMarkup } from './inline-visuals.js';
 import { conversationTurns, agentSegments, switchLabel } from './agent-switches.js';
@@ -2074,7 +2075,7 @@ function renderCompareAgents() {
     identity.addEventListener('toggle', event => { if (event.newState === 'open') positionComparePopover(identity); });
     const heading = child(identity, 'div', 'compare-options-heading');
     child(heading, 'strong', '', `${chatRuntimeNames[id]} settings`);
-    const close = child(heading, 'button', 'icon-button', '×'); close.type = 'button';
+    const close = setCloseIcon(child(heading, 'button', 'icon-button'), 14); close.type = 'button';
     close.setAttribute('aria-label', `Close ${chatRuntimeNames[id]} settings`);
     close.onclick = () => { identity.hidePopover(); tab.focus(); };
     const modelLabel = child(identity, 'label', 'compare-model-field');
@@ -2138,7 +2139,7 @@ function renderCompareAgents() {
     }
     if (id === 'cursor-agent' && runtime?.transport !== 'native') child(identity, 'small', '', 'Premium quota · Grok 4.5–4.7 & Composer 2.5');
     if (!runtime?.enabled) child(identity, 'small', '', 'Unavailable · check Settings');
-    const remove = child(chip, 'button', 'compare-agent-remove', '×'); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = configuring;
+    const remove = setCloseIcon(child(chip, 'button', 'compare-agent-remove'), 13); remove.type = 'button'; remove.hidden = worktreeMode(); remove.disabled = configuring;
     remove.setAttribute('aria-label', `Remove ${chatRuntimeNames[id]} from ${discussing ? 'Discuss' : 'comparison'}`);
     remove.onclick = () => changeCompareAgents(ids.filter(selected => selected !== id));
     if (reopen === id) {
@@ -2611,7 +2612,7 @@ function toast(text, { actionLabel, onAction, duration = 6000, tone } = {}) {
     action.type = 'button';
     action.onclick = () => { dismissToast(entry, false); void (async () => onAction())().finally(nextToast); };
   }
-  const close = child(item, 'button', 'toast-close', '×');
+  const close = setCloseIcon(child(item, 'button', 'toast-close'), 13);
   close.type = 'button';
   close.setAttribute('aria-label', 'Dismiss notification');
   close.onclick = () => dismissToast(entry);
@@ -2918,7 +2919,7 @@ function renderNavigation() {
     remove.type = 'button';
     remove.title = 'Delete folder';
     remove.setAttribute('aria-label', 'Delete folder');
-    remove.innerHTML = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
+    setCloseIcon(remove, 13);
     remove.onclick = event => {
       event.preventDefault();
       event.stopPropagation();
@@ -4243,8 +4244,8 @@ function render() {
     $('roomSubtitle').textContent = 'Create a conversation or open an archived one';
     $('roomSubtitle').hidden = false;
     $('messages').replaceChildren();
-    const empty = child($('messages'), 'div', 'empty');
-    child(empty, 'p', '', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
+    const empty = child($('messages'), 'div', 'empty empty-state is-plain');
+    child(empty, 'p', 'empty-state-text', 'Start a new chat, use + to create a conversation, or restore one from Archived.');
     $('participants').replaceChildren();
     $('linkedTaskBanner').hidden = true;
     renderResearchViews();
@@ -5105,9 +5106,9 @@ function renderAttentionInboxList() {
 
   list.replaceChildren();
   if (!visible.length) {
-    const empty = child(list, 'div', 'attention-empty');
-    child(empty, 'p', 'attention-empty-title', inboxFilter === 'all' ? 'All caught up' : 'Nothing in this view');
-    child(empty, 'p', 'attention-empty-sub', inboxFilter === 'all'
+    const empty = child(list, 'div', 'attention-empty empty-state');
+    child(empty, 'p', 'attention-empty-title empty-state-title', inboxFilter === 'all' ? 'All caught up' : 'Nothing in this view');
+    child(empty, 'p', 'attention-empty-sub empty-state-text', inboxFilter === 'all'
       ? 'Approvals, finished background runs, paused discussions, and errors will appear here.'
       : 'Switch to All to see other items waiting on you.');
   } else {
@@ -5171,7 +5172,7 @@ function renderAttentionInboxList() {
           openBtn.onclick = () => openConversationFromInbox(item);
         }
         if (item.dismissible) {
-          const dismissBtn = child(actions, 'button', 'icon-button attention-dismiss-btn', '×');
+          const dismissBtn = setCloseIcon(child(actions, 'button', 'icon-button attention-dismiss-btn'), 13);
           dismissBtn.type = 'button';
           dismissBtn.title = 'Dismiss';
           dismissBtn.setAttribute('aria-label', `Dismiss ${item.roomTitle}`);
@@ -5434,7 +5435,7 @@ function renderAttachmentTray() {
         } catch (error) { toast(error.message, { tone: 'error' }); }
       };
     }
-    const remove = child(chip, 'button', 'attachment-remove', '×');
+    const remove = setCloseIcon(child(chip, 'button', 'attachment-remove'), 13);
     remove.type = 'button'; remove.title = 'Remove'; remove.setAttribute('aria-label', `Remove ${item.name}`);
     remove.onclick = () => { composerFiles = composerFiles.filter(file => file !== item); renderAttachmentTray(); $('draft').focus(); };
   }
@@ -5470,7 +5471,7 @@ function renderQuoteTray() {
     const card = child(tray, 'div', 'quote-card');
     card.setAttribute('role', 'listitem');
     child(card, 'span', 'quote-text', text).title = text;
-    const remove = child(card, 'button', 'attachment-remove', '×');
+    const remove = setCloseIcon(child(card, 'button', 'attachment-remove'), 13);
     const label = typeof quote === 'string' ? 'Remove quote' : 'Remove review comment';
     remove.type = 'button'; remove.title = label; remove.setAttribute('aria-label', label);
     remove.onclick = () => { setComposerQuotes(composerQuotes.filter((_, i) => i !== index)); $('draft').focus(); };
@@ -5561,7 +5562,7 @@ function renderQueueTray() {
       if (removed.sentFiles?.length) setComposerFiles([...composerFiles, ...removed.sentFiles]);
       saveDraft(); growComposer(); syncSendButton(); $('draft').focus();
     };
-    const remove = child(row, 'button', 'attachment-remove', '×');
+    const remove = setCloseIcon(child(row, 'button', 'attachment-remove'), 13);
     remove.type = 'button'; remove.title = 'Remove queued message'; remove.setAttribute('aria-label', 'Remove queued message');
     remove.onclick = () => {
       const list = messageQueues.get(id) || [];

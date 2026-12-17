@@ -460,10 +460,10 @@ export function installBrief({
 
     // Empty onboarding state when no teammates and no actionable items exist yet
     if (!teammates.length && !actionableTotal) {
-      const empty = child(body, 'section', 'brief-empty-card');
-      child(empty, 'h3', '', 'Start with a persistent teammate');
-      child(empty, 'p', '', 'Pick a role to start. A teammate works quietly in the background on a schedule, writes drafts locally, remembers rules in RULES.md, and pauses with an exact Decision Card before any external action.');
-      const cta = child(empty, 'div', 'brief-empty-actions');
+      const empty = child(body, 'section', 'brief-empty-card empty-state');
+      child(empty, 'h3', 'empty-state-title', 'Start with a persistent teammate');
+      child(empty, 'p', 'empty-state-text', 'Pick a role to start. A teammate works quietly in the background on a schedule, writes drafts locally, remembers rules in RULES.md, and pauses with an exact Decision Card before any external action.');
+      const cta = child(empty, 'div', 'brief-empty-actions empty-state-actions');
       TEAMMATE_TEMPLATES.slice(0, 3).forEach((template, index) => {
         const btn = child(cta, 'button', index === 0 ? 'send-button' : 'secondary-button', template.label);
         btn.type = 'button';

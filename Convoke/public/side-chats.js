@@ -58,7 +58,7 @@ export function installSideChats({ drawer, title, quote, list, form, input, send
     quote.hidden = !current.sideChat?.quote;
     quote.textContent = current.sideChat?.quote || '';
     list.replaceChildren();
-    if (!items.length && !busy) child(list, 'p', 'side-chat-empty', 'Ask a question about the selected text. The main conversation is not changed.');
+    if (!items.length && !busy) child(list, 'p', 'side-chat-empty empty-state is-compact', 'Ask a question about the selected text. The main conversation is not changed.');
     for (const message of items) {
       const mine = message.senderId === 'you';
       const row = child(list, 'div', `side-chat-message ${mine ? 'mine' : 'theirs'}${message.kind === 'error' ? ' error' : ''}`);

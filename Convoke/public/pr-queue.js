@@ -42,7 +42,7 @@ export function installPullRequestQueue({ body, child, request, toast, openLinke
     const block = child(body, 'section', 'pr-queue-section');
     const head = child(block, 'h2', 'pr-queue-heading', title);
     child(head, 'span', 'pr-queue-count', String(count));
-    if (!count) child(block, 'p', 'pr-queue-empty', empty);
+    if (!count) child(block, 'p', 'pr-queue-empty empty-state is-compact', empty);
     return child(block, 'div', 'pr-queue-list');
   }
 
