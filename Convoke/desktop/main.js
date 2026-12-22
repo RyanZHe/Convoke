@@ -774,6 +774,13 @@ Also \(x_i^2\) and \[y = x + 1\].
         }, 'Ask did not create a worktree and capture its turn');
         await waitFor(() => byId('projectChip').textContent.startsWith('convoke/ask-'), 'Worktree branch was not shown in the composer');
         (await waitFor(() => byId('messages').querySelector('.turn-changes-button'), 'Turn changes button missing')).click();
+        // Toasts fade after a few seconds, so note what the click did right away for the failure report.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const afterClick = {
+          toasts: [...document.querySelectorAll('.toast-message')].map(node => node.textContent),
+          preferredTab: localStorage.getItem('convoke-inspector-tab'),
+          selectedTab: document.querySelector('[role="tab"][id^="inspectorTab"][aria-selected="true"]')?.id,
+        };
         await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open').catch(async error => {
           // Report what the panel showed so an intermittent failure can be traced from the CI log.
           const turn = (await fetch('/api/state').then(response => response.json())).messages.find(item => item.conversationId === askWorktreeId && item.workspaceChanges);
@@ -787,6 +794,8 @@ Also \(x_i^2\) and \[y = x + 1\].
             tabs: [...document.querySelectorAll('[role="tab"][id^="inspectorTab"]')].map(tab => tab.id + (tab.hidden ? ':hidden' : '') + (tab.getAttribute('aria-selected') === 'true' ? ':selected' : '')),
             diffHidden: byId('inspectorDiff')?.hidden,
             toasts: [...document.querySelectorAll('.toast-message')].map(node => node.textContent),
+            afterClick,
+            roomProject: (await fetch('/api/state').then(response => response.json())).conversations.find(item => item.id === askWorktreeId)?.project?.path,
             gitStatus: await fetch('/api/project/git-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: turn?.workspaceChanges.folder }) }).then(response => response.json()).catch(error => String(error)),
           }));
         });
