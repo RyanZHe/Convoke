@@ -109,7 +109,7 @@ test('pull request selectors and repository matching for the review queue', () =
 
 test('a worktree from a pull request links it, pushes to its branch, wakes the agent on new feedback, and merges the reviewed commit', async t => {
   if (!hasGit) return t.skip('git not installed');
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-pr-watch-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-pr-watch-')));
   const remote = path.join(root, 'upstream.git');
   const repo = path.join(root, 'repo');
   git(root, 'init', '--bare', '-b', 'main', remote);
@@ -233,7 +233,7 @@ test('a worktree from a pull request links it, pushes to its branch, wakes the a
 });
 
 test('snoozing hides a conversation until a time within the next year', async t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-snooze-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-snooze-')));
   const store = new Store(path.join(root, 'state.json'));
   store.data = seededData();
   const room = newConversation(store.data, 'Later');

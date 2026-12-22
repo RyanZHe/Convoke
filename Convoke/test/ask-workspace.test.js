@@ -13,7 +13,7 @@ function git(folder, ...args) {
 }
 
 test('Ask worktrees keep their checkout, review turns and commits, and restore a prompt checkpoint', async t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-ask-workspace-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-ask-workspace-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
@@ -122,7 +122,7 @@ test('Ask worktrees keep their checkout, review turns and commits, and restore a
 });
 
 test('a turn diff keeps local edits and omits files brought in unchanged by a rebase', async t => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-turn-rebase-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'convoke-turn-rebase-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const repo = path.join(root, 'repo');
   const objects = path.join(root, 'objects');
