@@ -774,7 +774,16 @@ Also \(x_i^2\) and \[y = x + 1\].
         }, 'Ask did not create a worktree and capture its turn');
         await waitFor(() => byId('projectChip').textContent.startsWith('convoke/ask-'), 'Worktree branch was not shown in the composer');
         (await waitFor(() => byId('messages').querySelector('.turn-changes-button'), 'Turn changes button missing')).click();
-        await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open');
+        await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open').catch(async error => {
+          // Report what the panel showed so an intermittent failure can be traced from the CI log.
+          const turn = (await fetch('/api/state').then(response => response.json())).messages.find(item => item.conversationId === askWorktreeId && item.workspaceChanges);
+          throw new Error(error.message + ': ' + JSON.stringify({
+            body: byId('diffBody').textContent.slice(0, 300),
+            sources: [...byId('diffSources').querySelectorAll('select')].map(select => select.value),
+            changed: turn?.workspaceChanges.changed, folder: turn?.workspaceChanges.folder,
+            project: byId('projectChip').textContent,
+          }));
+        });
         byId('inspectorTabFiles').click();
         (await waitFor(() => byId('inspectorFiles').querySelector('.workspace-file-item'), 'Workspace files did not load')).click();
         const lineButtons = await waitFor(() => {
