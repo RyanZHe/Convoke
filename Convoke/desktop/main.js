@@ -1934,32 +1934,38 @@ Also \(x_i^2\) and \[y = x + 1\].
       presetPopover.hidePopover();
     })()`);
     await window.webContents.executeJavaScript(`(async () => {
-      const waitFor = async (check) => {
+      const waitFor = async (check, step = '') => {
         const deadline = Date.now() + 5000;
         while (!check()) {
-          if (Date.now() > deadline) throw new Error('Conversation action did not complete');
+          if (Date.now() > deadline) throw new Error('Conversation action did not complete' + (step ? ': ' + step : ''));
           await new Promise(resolve => setTimeout(resolve, 30));
         }
       };
-      document.getElementById('archiveRoom').click();
-      await waitFor(() => document.querySelectorAll('#archiveList button').length === 1);
+      // Archive and Delete stay disabled while the previous conversation request finishes, and a pushed
+      // state update can redraw the sidebar before that, so wait for the button before each click.
+      const clickWhenEnabled = async id => {
+        await waitFor(() => !document.getElementById(id).disabled, id + ' stayed disabled');
+        document.getElementById(id).click();
+      };
+      await clickWhenEnabled('archiveRoom');
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 1, 'archived chat not listed');
       document.querySelector('#archiveList button').click();
       if (document.getElementById('archiveRoom').textContent !== 'Restore' || !document.querySelector('.compose-area').hidden) throw new Error('Archive did not open read-only');
-      document.getElementById('archiveRoom').click();
-      await waitFor(() => document.querySelectorAll('#archiveList button').length === 0);
+      await clickWhenEnabled('archiveRoom');
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 0, 'restored chat still listed');
       // A pushed state update can redraw the sidebar before the restore request returns and re-renders the composer.
       await waitFor(() => !document.querySelector('.compose-area').hidden).catch(() => { throw new Error('Restore did not enable composer'); });
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
       document.getElementById('cancelDeleteRoom').click();
       if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Cancel deleted conversation');
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('deleteRoomDialog').open);
       // Deleting a conversation returns to the new-chat screen.
       await waitFor(() => !document.getElementById('chatHero').hidden);
       document.querySelector('#roomList button').click();
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('chatHero').hidden && !document.querySelector('#roomList button'));
       document.getElementById('addRoom').click();
