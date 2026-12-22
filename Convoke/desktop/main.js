@@ -381,7 +381,8 @@ async function openWindow() {
       window.setSize(1440, 960);
       const hoverCss = await window.webContents.executeJavaScript(`(() => [...document.styleSheets].flatMap(sheet => [...sheet.cssRules].map(rule => rule.cssText)).join('\\n'))()`);
       const snippet = hoverCss.slice(Math.max(0, hoverCss.indexOf('window-controls')), hoverCss.indexOf('window-controls') + 700);
-      if (!/window-controls button:hover/.test(hoverCss) || !/#465066|rgb\(70,\s*80,\s*102\)/.test(hoverCss)) throw new Error('Minimize and maximize have no hover highlight: ' + snippet);
+      // The hover background comes from the theme (--theme-surface-hover) since interface controls were unified.
+      if (!/window-controls button:hover\s*\{[^}]*background:\s*(?:var\(--theme-surface-hover\b|#465066|rgb\(70,\s*80,\s*102\))/.test(hoverCss)) throw new Error('Minimize and maximize have no hover highlight: ' + snippet);
       if (!/windowClose:hover/.test(hoverCss) || !/#e81123|rgb\(232,\s*17,\s*35\)/.test(hoverCss)) throw new Error('Close button has no hover highlight: ' + snippet);
     }
     const result = await window.webContents.executeJavaScript(`(async () => {

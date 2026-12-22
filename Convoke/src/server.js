@@ -21,7 +21,7 @@ import { createServer } from 'node:http';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { browserPassword, runtimeProof } from './runtime-connection.js';
 import { readFile } from 'node:fs/promises';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1779,7 +1779,8 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (recording && !recording.overlap && !parseWslPath(folder) && existsSync(path.join(folder, '.git'))) {
         try {
           const root = await gitWorkTreeRoot(folder);
-          if (root && !path.relative(root, folder)) before = await captureWorkspace(folder, checkpointObjects(room));
+          // Compare canonical paths: Git reports the resolved folder (/private/var on macOS, long names on Windows).
+          if (root && !path.relative(realpathSync.native(root), realpathSync.native(folder))) before = await captureWorkspace(folder, checkpointObjects(room));
         } catch { /* A snapshot failure does not prevent the requested run. */ }
       }
       try { return await run(); }
