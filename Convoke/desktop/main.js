@@ -782,6 +782,12 @@ Also \(x_i^2\) and \[y = x + 1\].
             sources: [...byId('diffSources').querySelectorAll('select')].map(select => select.value),
             changed: turn?.workspaceChanges.changed, folder: turn?.workspaceChanges.folder,
             project: byId('projectChip').textContent,
+            inspectorExpanded: byId('toggleInfo')?.getAttribute('aria-expanded'),
+            hash: location.hash,
+            tabs: [...document.querySelectorAll('[role="tab"][id^="inspectorTab"]')].map(tab => tab.id + (tab.hidden ? ':hidden' : '') + (tab.getAttribute('aria-selected') === 'true' ? ':selected' : '')),
+            diffHidden: byId('inspectorDiff')?.hidden,
+            toasts: [...document.querySelectorAll('.toast-message')].map(node => node.textContent),
+            gitStatus: await fetch('/api/project/git-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: turn?.workspaceChanges.folder }) }).then(response => response.json()).catch(error => String(error)),
           }));
         });
         byId('inspectorTabFiles').click();
