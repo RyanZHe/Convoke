@@ -14,3 +14,12 @@ updates:
     groups:
       npm-minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # React previews load the UMD builds from react and react-dom
+      # (src/react-artifacts.js). React 19 ships no UMD files and drops
+      # ReactDOM.render, so major bumps need a planned migration, and
+      # separate react/react-dom PRs can't install because their peers differ.
+      - dependency-name: react
+        update-types: ['version-update:semver-major']
+      - dependency-name: react-dom
+        update-types: ['version-update:semver-major']
