@@ -262,7 +262,13 @@ async function openWindow() {
       await new Promise(resolve => setTimeout(resolve, 50));
     }
     if (savedPosition?.x !== windowPosition[0] || savedPosition?.y !== windowPosition[1]) throw new Error('Dragging an avatar did not save its position: ' + JSON.stringify({ saved: savedPosition, window: windowPosition }));
-    const greeting = await dragged.webContents.executeJavaScript(`({ scene: document.body.dataset.scene, text: document.getElementById('bubble').textContent })`);
+    // The greeting also arrives asynchronously after the drop, so wait for it rather than reading once.
+    let greeting;
+    for (const deadline = Date.now() + 3000; ;) {
+      greeting = await dragged.webContents.executeJavaScript(`({ scene: document.body.dataset.scene, text: document.getElementById('bubble').textContent })`);
+      if ((greeting.scene === 'wave' && greeting.text === 'Hello!') || Date.now() > deadline) break;
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
     if (greeting.scene !== 'wave' || greeting.text !== 'Hello!') throw new Error('Nearby avatars did not greet after dragging: ' + JSON.stringify(greeting));
     // An avatar another agent turned to shows its answer mark and move, even over its own pose.
     dragged.webContents.send('avatar:scene', { pose: 'done', motion: 'wiggle', mark: '🎉', priority: true, until: Date.now() + 3500, bubble: null, direction: 1 });

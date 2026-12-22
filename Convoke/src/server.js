@@ -108,6 +108,11 @@ import { createAgentNetworkWake } from './agent-network-wake.js';
 import { createAgentNetworkOwnerApi } from './agent-network-owner-api.js';
 import { networkDiscoveryPath, writeNetworkDiscovery, removeNetworkDiscovery } from './agent-network-discovery.js';
 
+// Git reports resolved folders (/private/var on macOS, long names instead of 8.3 short names on Windows),
+// so compare folders by their canonical paths.
+const canonicalPath = value => { try { return realpathSync.native(value); } catch { return path.resolve(value); } };
+const samePath = (a, b) => !path.relative(canonicalPath(a), canonicalPath(b));
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const APPROVAL_TIMEOUT_MS = 10 * 60000;
 const canSynthesizeWithout = error => error.code === ACP_TIMEOUT || synthesisUnavailable(error);
@@ -1779,8 +1784,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
       if (recording && !recording.overlap && !parseWslPath(folder) && existsSync(path.join(folder, '.git'))) {
         try {
           const root = await gitWorkTreeRoot(folder);
-          // Compare canonical paths: Git reports the resolved folder (/private/var on macOS, long names on Windows).
-          if (root && !path.relative(realpathSync.native(root), realpathSync.native(folder))) before = await captureWorkspace(folder, checkpointObjects(room));
+          if (root && samePath(root, folder)) before = await captureWorkspace(folder, checkpointObjects(room));
         } catch { /* A snapshot failure does not prevent the requested run. */ }
       }
       try { return await run(); }
@@ -4194,7 +4198,7 @@ export function createApp({ store, env = process.env, fetchImpl = fetch, detectR
         const folder = result.root;
         const revisionId = url.searchParams.get('revision');
         const savedTurns = folder && !parseWslPath(folder) ? storage.data.messages.filter(message =>
-          message.conversationId === conversation.id && message.workspaceChanges?.folder && !path.relative(message.workspaceChanges.folder, folder)) : [];
+          message.conversationId === conversation.id && message.workspaceChanges?.folder && samePath(message.workspaceChanges.folder, folder)) : [];
         let commits = [];
         let branchBase = null;
         if (result.repo && folder && url.searchParams.has('source') && !parseWslPath(folder)) {
