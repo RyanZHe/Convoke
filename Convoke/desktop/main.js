@@ -773,7 +773,12 @@ Also \(x_i^2\) and \[y = x + 1\].
           return askWorktreeId && state.messages.some(item => item.conversationId === askWorktreeId && item.workspaceChanges);
         }, 'Ask did not create a worktree and capture its turn');
         await waitFor(() => byId('projectChip').textContent.startsWith('convoke/ask-'), 'Worktree branch was not shown in the composer');
-        (await waitFor(() => byId('messages').querySelector('.turn-changes-button'), 'Turn changes button missing')).click();
+        // Prompt actions stay disabled until the turn's operation finishes, which can be a moment after
+        // its workspace changes are saved, and click() on a disabled button does nothing.
+        (await waitFor(() => {
+          const button = byId('messages').querySelector('.turn-changes-button');
+          return button && !button.disabled && button;
+        }, 'Turn changes button missing or disabled')).click();
         // Toasts fade after a few seconds, so note what the click did right away for the failure report.
         await new Promise(resolve => setTimeout(resolve, 500));
         const afterClick = {
