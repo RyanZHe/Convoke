@@ -773,8 +773,37 @@ Also \(x_i^2\) and \[y = x + 1\].
           return askWorktreeId && state.messages.some(item => item.conversationId === askWorktreeId && item.workspaceChanges);
         }, 'Ask did not create a worktree and capture its turn');
         await waitFor(() => byId('projectChip').textContent.startsWith('convoke/ask-'), 'Worktree branch was not shown in the composer');
-        (await waitFor(() => byId('messages').querySelector('.turn-changes-button'), 'Turn changes button missing')).click();
-        await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open');
+        // Prompt actions stay disabled until the turn's operation finishes, which can be a moment after
+        // its workspace changes are saved, and click() on a disabled button does nothing.
+        (await waitFor(() => {
+          const button = byId('messages').querySelector('.turn-changes-button');
+          return button && !button.disabled && button;
+        }, 'Turn changes button missing or disabled')).click();
+        // Toasts fade after a few seconds, so note what the click did right away for the failure report.
+        await new Promise(resolve => setTimeout(resolve, 500));
+        const afterClick = {
+          toasts: [...document.querySelectorAll('.toast-message')].map(node => node.textContent),
+          preferredTab: localStorage.getItem('convoke-inspector-tab'),
+          selectedTab: document.querySelector('[role="tab"][id^="inspectorTab"][aria-selected="true"]')?.id,
+        };
+        await waitFor(() => byId('diffBody').textContent.includes('No changes in this selection.'), 'Turn diff did not open').catch(async error => {
+          // Report what the panel showed so an intermittent failure can be traced from the CI log.
+          const turn = (await fetch('/api/state').then(response => response.json())).messages.find(item => item.conversationId === askWorktreeId && item.workspaceChanges);
+          throw new Error(error.message + ': ' + JSON.stringify({
+            body: byId('diffBody').textContent.slice(0, 300),
+            sources: [...byId('diffSources').querySelectorAll('select')].map(select => select.value),
+            changed: turn?.workspaceChanges.changed, folder: turn?.workspaceChanges.folder,
+            project: byId('projectChip').textContent,
+            inspectorExpanded: byId('toggleInfo')?.getAttribute('aria-expanded'),
+            hash: location.hash,
+            tabs: [...document.querySelectorAll('[role="tab"][id^="inspectorTab"]')].map(tab => tab.id + (tab.hidden ? ':hidden' : '') + (tab.getAttribute('aria-selected') === 'true' ? ':selected' : '')),
+            diffHidden: byId('inspectorDiff')?.hidden,
+            toasts: [...document.querySelectorAll('.toast-message')].map(node => node.textContent),
+            afterClick,
+            roomProject: (await fetch('/api/state').then(response => response.json())).conversations.find(item => item.id === askWorktreeId)?.project?.path,
+            gitStatus: await fetch('/api/project/git-status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: turn?.workspaceChanges.folder }) }).then(response => response.json()).catch(error => String(error)),
+          }));
+        });
         byId('inspectorTabFiles').click();
         (await waitFor(() => byId('inspectorFiles').querySelector('.workspace-file-item'), 'Workspace files did not load')).click();
         const lineButtons = await waitFor(() => {
@@ -1905,32 +1934,38 @@ Also \(x_i^2\) and \[y = x + 1\].
       presetPopover.hidePopover();
     })()`);
     await window.webContents.executeJavaScript(`(async () => {
-      const waitFor = async (check) => {
+      const waitFor = async (check, step = '') => {
         const deadline = Date.now() + 5000;
         while (!check()) {
-          if (Date.now() > deadline) throw new Error('Conversation action did not complete');
+          if (Date.now() > deadline) throw new Error('Conversation action did not complete' + (step ? ': ' + step : ''));
           await new Promise(resolve => setTimeout(resolve, 30));
         }
       };
-      document.getElementById('archiveRoom').click();
-      await waitFor(() => document.querySelectorAll('#archiveList button').length === 1);
+      // Archive and Delete stay disabled while the previous conversation request finishes, and a pushed
+      // state update can redraw the sidebar before that, so wait for the button before each click.
+      const clickWhenEnabled = async id => {
+        await waitFor(() => !document.getElementById(id).disabled, id + ' stayed disabled');
+        document.getElementById(id).click();
+      };
+      await clickWhenEnabled('archiveRoom');
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 1, 'archived chat not listed');
       document.querySelector('#archiveList button').click();
       if (document.getElementById('archiveRoom').textContent !== 'Restore' || !document.querySelector('.compose-area').hidden) throw new Error('Archive did not open read-only');
-      document.getElementById('archiveRoom').click();
-      await waitFor(() => document.querySelectorAll('#archiveList button').length === 0);
+      await clickWhenEnabled('archiveRoom');
+      await waitFor(() => document.querySelectorAll('#archiveList button').length === 0, 'restored chat still listed');
       // A pushed state update can redraw the sidebar before the restore request returns and re-renders the composer.
       await waitFor(() => !document.querySelector('.compose-area').hidden).catch(() => { throw new Error('Restore did not enable composer'); });
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       if (!document.getElementById('deleteRoomDialog').open) throw new Error('Delete confirmation missing');
       document.getElementById('cancelDeleteRoom').click();
       if (document.getElementById('roomTitle').textContent !== 'Chat') throw new Error('Cancel deleted conversation');
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('deleteRoomDialog').open);
       // Deleting a conversation returns to the new-chat screen.
       await waitFor(() => !document.getElementById('chatHero').hidden);
       document.querySelector('#roomList button').click();
-      document.getElementById('deleteRoom').click();
+      await clickWhenEnabled('deleteRoom');
       document.getElementById('deleteRoomForm').requestSubmit();
       await waitFor(() => !document.getElementById('chatHero').hidden && !document.querySelector('#roomList button'));
       document.getElementById('addRoom').click();
