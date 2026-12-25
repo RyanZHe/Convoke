@@ -33,6 +33,52 @@ const smokeTest = process.argv.includes('--smoke-test');
 // The smoke test checks the commercial-safe built-in avatars unless CONVOKE_AVATAR_ART=characters asks for the sprites.
 const smokeAvatarArt = process.env.CONVOKE_AVATAR_ART === 'characters' ? 'characters' : 'builtin';
 app.setPath('userData', smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-profile-${process.pid}`) : desktopProfilePath(app.getPath('appData')));
+// A smoke run logs each startup step, and stops with a report if it stalls, so a hang in CI shows where it stopped.
+const smokeStartedAt = Date.now();
+let smokeStageLabel = 'loading the main process';
+function smokeStage(label) {
+  if (!smokeTest) return;
+  smokeStageLabel = label;
+  console.error(`[smoke +${((Date.now() - smokeStartedAt) / 1000).toFixed(1)}s] ${label}`);
+}
+function smokeWindowReport() {
+  try {
+    return BrowserWindow.getAllWindows().map(item => item.isDestroyed() ? { id: item.id, destroyed: true } : {
+      id: item.id, title: item.getTitle(), visible: item.isVisible(), url: item.webContents.getURL(),
+      loading: item.webContents.isLoading(), crashed: item.webContents.isCrashed(),
+    });
+  } catch (error) { return `could not list windows: ${error.message}`; }
+}
+if (smokeTest) {
+  const limit = Number(process.env.CONVOKE_SMOKE_TIMEOUT_MS) || 6 * 60_000;
+  setTimeout(() => {
+    console.error(`Smoke test stalled: no finish after ${Math.round(limit / 1000)}s. Last startup step: ${smokeStageLabel} (later checks print their own lines above)`);
+    console.error('Windows:', JSON.stringify(smokeWindowReport()));
+    console.error('Pending work:', JSON.stringify(process.getActiveResourcesInfo?.()));
+    process.exitCode = 1;
+    app.exit(1);
+  }, limit).unref();
+  smokeStage(`main process loaded (pid ${process.pid}, ${smokeAvatarArt} art)`);
+}
+// Waits for a window's page to finish loading, and says why if it never does.
+function smokePageLoaded(contents, label) {
+  if (!contents.isLoading()) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => done(new Error(`${label} was still loading after 20s: ${contents.getURL()}`)), 20_000);
+    const done = error => {
+      clearTimeout(timer);
+      for (const [name, handler] of handlers) contents.removeListener(name, handler);
+      if (error) reject(error); else resolve();
+    };
+    const handlers = [
+      ['did-finish-load', () => done()],
+      ['did-fail-load', (_event, code, description, url, isMainFrame) => { if (isMainFrame) done(new Error(`${label} failed to load (${code} ${description}): ${url}`)); }],
+      ['render-process-gone', (_event, details) => done(new Error(`${label} renderer went away while loading: ${JSON.stringify(details)}`))],
+      ['destroyed', () => done(new Error(`${label} was closed while loading`))],
+    ];
+    for (const [name, handler] of handlers) contents.on(name, handler);
+  });
+}
 let server;
 let window;
 let baseUrl;
@@ -200,8 +246,11 @@ async function openWindow() {
   if (smokeTest) window.webContents.on('console-message', event => {
     if (startupErrors && event.level === 'error') console.error('Renderer error:', event.message, event.sourceId, event.lineNumber);
   });
+  smokeStage('loading the main window');
   await window.loadURL(baseUrl);
+  smokeStage('main window loaded; opening avatars');
   await desktopAvatars.sync();
+  if (smokeTest) smokeStage(`avatars opened: ${[...desktopAvatars.windows().keys()].join(',') || 'none'}`);
   if (smokeTest) {
     // On initial launch (no hash), Convoke lands cleanly on Today's Brief.
     const briefLanding = await window.webContents.executeJavaScript(`(async () => {
@@ -215,13 +264,16 @@ async function openWindow() {
       };
     })()`);
     startupErrors = false;
+    smokeStage('main window landed on the brief');
     if (!briefLanding.briefVisible || !briefLanding.chatHidden || !briefLanding.hasNewTeammateBtn || !briefLanding.openBriefActive) {
       throw new Error('Launch did not land cleanly on Today’s Brief: ' + JSON.stringify(briefLanding));
     }
     const avatarWindows = desktopAvatars.windows();
     if ([...avatarWindows.keys()].join(',') !== 'codex,claude,cursor-agent') throw new Error('Desktop avatars do not match the enabled agents: ' + [...avatarWindows.keys()]);
     for (const [id, avatarWindow] of avatarWindows) {
-      if (avatarWindow.webContents.isLoading()) await new Promise(resolve => avatarWindow.webContents.once('did-finish-load', resolve));
+      smokeStage(`waiting for the ${id} avatar page${avatarWindow.webContents.isLoading() ? ' (still loading)' : ''}`);
+      await smokePageLoaded(avatarWindow.webContents, `The ${id} avatar page`);
+      smokeStage(`checking the ${id} avatar`);
       const avatar = await avatarWindow.webContents.executeJavaScript(`(async () => {
         const deadline = Date.now() + 5000;
         while (!document.body.dataset.ready) {
@@ -250,6 +302,7 @@ async function openWindow() {
           && avatar.pfp.face && avatar.pfp.round && avatar.pfp.inside && /: Idle$/.test(avatar.pfp.label) && avatar.pfp.hue && /^rgb/.test(avatar.pfp.fill);
       if (avatar.error || avatar.agent !== id || avatar.pose !== 'idle' || !artOk || !avatar.fits || !avatar.bridge || avatar.nodeAvailable) throw new Error(`Desktop avatar ${id} failed: ${JSON.stringify(avatar)}`);
     }
+    smokeStage('avatar pages checked; dragging');
     // Dragging reports no coordinates from the page: the window follows the cursor and its place is saved.
     const dragged = avatarWindows.get('codex');
     await dragged.webContents.executeJavaScript(`convokeAvatar.dragStart(); convokeAvatar.drag(); convokeAvatar.dragEnd()`);
@@ -283,6 +336,7 @@ async function openWindow() {
       const described = await dragged.webContents.executeJavaScript(`new Promise(resolve => setTimeout(() => { const pfp = document.querySelector('.tm-pfp'); const mouth = pfp.querySelector('.tm-pfp-mouth'); resolve({ face: pfp.dataset.face, state: pfp.dataset.state, mouth: Boolean(mouth?.getBBox().height), fill: mouth && getComputedStyle(mouth).fill, cheeks: pfp.querySelectorAll('.tm-pfp-cheek').length }); }, 100))`);
       if (described.face !== 'brow=0.5 eyes=1 mouth=-0.5 open=0.8' || described.state !== 'done' || !described.mouth || !/^rgb/.test(described.fill) || described.cheeks) throw new Error('A described avatar face did not show: ' + JSON.stringify(described));
     }
+    smokeStage('avatar expressions checked; resizing and lining up');
     server.avatars.update({ interactions: false });
     await desktopAvatars.sync();
     const stopped = await dragged.webContents.executeJavaScript(`document.body.dataset.scene`);
@@ -298,6 +352,7 @@ async function openWindow() {
     await desktopAvatars.sync();
     const lined = [...desktopAvatars.windows().values()].map(item => item.getBounds());
     if (lined.some(item => item.y !== lined[0].y) || !(lined[0].x > lined[1].x && lined[1].x > lined[2].x)) throw new Error('Avatars did not line up: ' + JSON.stringify(lined));
+    smokeStage('turning avatars off and on from Settings');
     // Turn avatars off the way a person does: the switch on the Settings page.
     const hidden = await window.webContents.executeJavaScript(`(async () => {
       location.hash = '#settings';
@@ -2048,11 +2103,14 @@ Also \(x_i^2\) and \[y = x + 1\].
     await verifyBackgroundRuntime(terminalRepo);
     await verifyHeadlessAttach();
     console.log('Desktop smoke test passed:', JSON.stringify(result));
+    smokeStage('quitting');
     app.quit();
   }
 }
 
 if (!app.requestSingleInstanceLock()) {
+  // A smoke run has its own profile, so another instance holding the lock means something is wrong.
+  if (smokeTest) fail(new Error('Another Convoke instance holds the single-instance lock'));
   app.quit();
 } else {
   app.on('second-instance', (_event, argv) => {
@@ -2072,7 +2130,9 @@ if (!app.requestSingleInstanceLock()) {
       else app.setAsDefaultProtocolClient('convoke');
     } catch (error) { console.error('Could not register convoke:// links:', error.message); }
   }
+  smokeStage('waiting for Electron to be ready');
   app.whenReady().then(async () => {
+    smokeStage('Electron ready; writing the test workspace');
     app.setAppUserModelId('com.convoke.workspace');
     const dataDir = smokeTest ? path.join(app.getPath('temp'), `convoke-smoke-${process.pid}`) : app.getPath('userData');
     await mkdir(dataDir, { recursive: true });
@@ -2192,8 +2252,10 @@ if (!app.requestSingleInstanceLock()) {
         },
       } : {}),
     });
+    smokeStage('starting the workspace server');
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
     baseUrl = `http://127.0.0.1:${server.address().port}`;
+    smokeStage(`workspace server listening at ${baseUrl}`);
     }
     session.defaultSession.webRequest.onBeforeSendHeaders({ urls: [`${baseUrl}/*`] }, (details, callback) => {
       if (URL.parse(details.url)?.origin !== baseUrl) return callback({ requestHeaders: details.requestHeaders });

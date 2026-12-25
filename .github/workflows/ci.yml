@@ -134,12 +134,21 @@ jobs:
           cache: npm
           cache-dependency-path: Convoke/package-lock.json
       - run: npm ci
+      # Each pass takes about 2 minutes on Windows. The smoke test stops itself with a report after 6;
+      # the step timeout catches a hang that keeps it from doing so.
       - name: Test desktop renderer and API
         run: npm run test:desktop
+        timeout-minutes: 8
+      # A pass once hung on Windows before printing anything: list what the first pass left running.
+      - name: List processes left by the first pass
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Get-Process | Where-Object { $_.ProcessName -match 'electron|node|git|convoke' } | Format-Table Id, ProcessName, StartTime, CPU -AutoSize | Out-String -Width 200
       # The free GitHub releases are non-commercial, so they keep the CC BY-NC-SA character avatars.
       # Builds without this flag ship only the first-party built-in pictures (see electron-builder.cjs).
       - name: Test desktop avatars with character art
         run: npm run test:desktop
+        timeout-minutes: 8
         env:
           CONVOKE_AVATAR_ART: characters
       - name: Build installers
